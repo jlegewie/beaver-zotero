@@ -54,6 +54,25 @@ export interface RequestOptions {
     etagCache?: boolean;
 }
 
+export interface PostOptions extends RequestOptions {
+    /** Bind both the initial token and any refreshed token to the originating account. */
+    expectedAccountId?: string;
+    /** Withhold even malformed response bodies from diagnostics. */
+    sensitiveResponse?: boolean;
+}
+
+interface DispatchOptions extends PostOptions {
+    rawBody?: Uint8Array;
+    headers?: Record<string, string>;
+    acceptNotModified?: boolean;
+}
+
+function checkAccount(expected: string | undefined, actual: string | undefined): void {
+    if (expected !== undefined && actual !== expected) {
+        throw Object.assign(new Error('The account changed during this operation'), { code: 'ACCOUNT_CHANGED' });
+    }
+}
+
 export const MAX_ETAG_CACHE_ENTRIES = 64;
 /** Maximum UTF-16 byte budget held across all ETag entries per ApiService instance. */
 export const MAX_ETAG_CACHE_BYTES = 4 * 1024 * 1024;
@@ -214,7 +233,7 @@ export class ApiService {
         return this.createSessionRefreshError('Session refresh failed');
     }
 
-    private async refreshAccessToken(context: string): Promise<string> {
+    private async refreshAccessToken(context: string, expectedAccountId?: string): Promise<string> {
         try {
             const refreshResult = await credentials.refreshSession();
 
@@ -229,6 +248,7 @@ export class ApiService {
                 throw new SessionExpiredError('Session expired and refresh failed');
             }
 
+            checkAccount(expectedAccountId, refreshResult.data.session?.user?.id);
             return token;
         } catch (error) {
             if ((error as any)?.code === 'ACCOUNT_CHANGED') throw error;
@@ -246,12 +266,7 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: {
-            rawBody?: Uint8Array;
-            headers?: Record<string, string>;
-            assertDispatch?: () => void;
-            acceptNotModified?: boolean;
-        },
+        options?: DispatchOptions,
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const configurationError = getTransportConfigurationError();
@@ -272,12 +287,7 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: {
-            rawBody?: Uint8Array;
-            headers?: Record<string, string>;
-            assertDispatch?: () => void;
-            acceptNotModified?: boolean;
-        },
+        options?: DispatchOptions,
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const bodyText = body === undefined ? undefined : JSON.stringify(body);
@@ -324,7 +334,7 @@ export class ApiService {
             }
         };
 
-        let headers = await this.getAuthHeaders();
+        let headers = await this.getAuthHeaders(options?.expectedAccountId);
         throwIfDeadlineExpired();
         logger(logMessage);
 
@@ -332,7 +342,7 @@ export class ApiService {
         throwIfDeadlineExpired();
         if (response.status === 401) {
             logger(`${method}: Received 401 for ${endpoint}. Refreshing session and retrying once.`, 2);
-            const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`);
+            const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`, options?.expectedAccountId);
             throwIfDeadlineExpired();
             headers = this.buildAuthHeaders(refreshedToken);
             response = await makeRequest(headers);
@@ -346,7 +356,7 @@ export class ApiService {
 
         throwIfDeadlineExpired();
         if (!response.ok && !(options?.acceptNotModified && response.status === 304)) {
-            await this.handleApiError(response, generation);
+            await this.handleApiError(response, generation, options?.sensitiveResponse);
         }
 
         // Every successful REST call proves Beaver's regular HTTPS API was
@@ -359,13 +369,14 @@ export class ApiService {
         return response;
     }
 
-    private async parseJsonResponse<T>(response: Response, method: HttpMethod): Promise<T> {
+    private async parseJsonResponse<T>(response: Response, method: HttpMethod, sensitive = false): Promise<T> {
         const responseText = await response.text();
         const generation = this.responseGenerations.get(response);
         if (generation !== undefined) assertCredentialGeneration(generation);
         try {
             return JSON.parse(responseText) as T;
         } catch (parseError) {
+            if (sensitive) throw new Error('Invalid JSON response.');
             logger(`${method}: JSON parse error. Response text: ${responseText}`);
             throw parseError;
         }
@@ -376,7 +387,7 @@ export class ApiService {
     * This method leverages credentials.getSession() to ensure a valid
     * access token is available, automatically handling token refreshes.
     */
-    async getAuthHeaders(): Promise<Record<string, string>> {
+    async getAuthHeaders(expectedAccountId?: string): Promise<Record<string, string>> {
         const { data, error } = await credentials.getSession();
 
         if (error) {
@@ -388,11 +399,12 @@ export class ApiService {
             throw new SessionExpiredError('User not authenticated');
         }
 
+        checkAccount(expectedAccountId, data.session.user?.id);
         // Defense-in-depth: refresh if the token expires within 30s
         const expiresAt = data.session.expires_at;
         if (expiresAt && expiresAt - Math.floor(Date.now() / 1000) < 30) {
             logger('Access token expired or near-expiry, refreshing session');
-            const refreshedToken = await this.refreshAccessToken('getAuthHeaders');
+            const refreshedToken = await this.refreshAccessToken('getAuthHeaders', expectedAccountId);
             return this.buildAuthHeaders(refreshedToken);
         }
         
@@ -422,12 +434,12 @@ export class ApiService {
     /**
     * Handles API response errors and throws appropriate custom errors
     */
-    private async handleApiError(response: Response, generation: number): Promise<never> {
+    private async handleApiError(response: Response, generation: number, sensitive = false): Promise<never> {
         let errorBody = '';
         try {
             errorBody = await response.text();
             assertCredentialGeneration(generation);
-            logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
+            if (!sensitive) logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
             const errorJson = JSON.parse(errorBody);
             const detail = errorJson.detail;
             if (response.status === 403 && typeof detail === 'string' && CREDENTIALS_BLOCKED_DETAILS.has(detail)) {
@@ -450,7 +462,7 @@ export class ApiService {
         } catch (e) {
             assertCredentialGeneration(generation);
             if (isApiError(e)) throw e;
-            logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
+            if (!sensitive) logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
             if (response.status >= 500) {
                 throw new ServerError(`Server error: ${response.status} - ${response.statusText}`);
             }
@@ -537,12 +549,14 @@ export class ApiService {
     /**
     * Performs a POST request
     */
-    async post<T>(endpoint: string, body: any, options?: RequestOptions): Promise<T> {
+    async post<T>(endpoint: string, body: any, options?: PostOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             const response = await this.request(endpoint, 'POST', body, deadline, {
                 assertDispatch: options?.assertDispatch,
+                expectedAccountId: options?.expectedAccountId,
+                sensitiveResponse: options?.sensitiveResponse,
             });
-            return await this.parseJsonResponse<T>(response, 'POST');
+            return await this.parseJsonResponse<T>(response, 'POST', options?.sensitiveResponse);
         });
     }
 

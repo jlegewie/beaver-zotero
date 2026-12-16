@@ -39,6 +39,7 @@
     "./src/protocol/agentProtocol.ts",
     "./src/protocol/duplicates.ts",
     "./src/protocol/wordProtocol.ts",
+    "./src/protocol/prepareCitation.ts",
     "./src/transport/connectionFailure.ts",
     "./src/extract/document/dom/schema.ts",
     "./src/extract/document/epub/schema.ts",

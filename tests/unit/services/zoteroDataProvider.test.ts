@@ -85,6 +85,23 @@ describe('connected-app library access', () => {
         vi.unstubAllGlobals();
     });
 
+    it('offers citation preparation only on the development provider socket', () => {
+        try {
+            vi.stubEnv('NODE_ENV', 'development');
+            vi.stubEnv('BUILD_ENV', '');
+            const connected = () => createZoteroDataProvider({ source: 'provider' }).prepare_citation_request;
+            expect(connected()).toBeDefined();
+            expect(createZoteroDataProvider().prepare_citation_request).toBeUndefined();
+            vi.stubEnv('BUILD_ENV', 'staging');
+            expect(connected()).toBeUndefined();
+            vi.stubEnv('NODE_ENV', 'production');
+            vi.stubEnv('BUILD_ENV', '');
+            expect(connected()).toBeUndefined();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('rejects action validation and execution before touching the local operation or sync queue', async () => {
         const operationContext = vi.fn();
         const provider = createZoteroDataProvider({ source: 'provider', operationContext });

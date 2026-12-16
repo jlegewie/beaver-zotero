@@ -1,4 +1,5 @@
 import { handleDuplicatesRequest } from './duplicates/discovery';
+import { handlePrepareCitationRequest, citationFailure } from './agentDataProvider/handlePrepareCitationRequest';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
@@ -441,6 +442,12 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
     // Return the expected terminal frame even to an older relay. Omitting the
     // handlers would leave pending requests waiting for a timeout.
     const provider: AgentDataProviderMap = Object.assign(Object.create(null), reads);
+    if (process.env.NODE_ENV === 'development' && (!process.env.BUILD_ENV || process.env.BUILD_ENV === 'development')) {
+        provider.prepare_citation_request = {
+            handle: handlePrepareCitationRequest,
+            errorResponse: event => citationFailure(event),
+        };
+    }
     for (const [name, { errorResponse }] of Object.entries(localOnly)) {
         provider[name] = {
             handle: async event => errorResponse(event, 'Connected apps have read-only library access.'),

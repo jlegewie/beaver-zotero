@@ -7,6 +7,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 // Busy context resolves to `{}` by default (no provider registered in this
 // test environment), so it needs no mock.
 
+import { logger } from '@beaver/agent-core/platform/logger';
 import { ProviderConnection } from '@beaver/agent-core/transport/providerConnection';
 import { setTransportConfig } from '@beaver/agent-core/transport/config';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
@@ -157,6 +158,28 @@ describe('ProviderConnection', () => {
         });
     });
 
+    it('sends prepared citations only to the requesting socket and never logs the payload', async () => {
+        const reply = { type: 'prepare_citation', request_id: 'id', data: { field_code: 'private' } };
+        const handle = vi.fn().mockResolvedValue(reply);
+        const conn = new ProviderConnection(undefined, {
+            prepare_citation_request: { handle, errorResponse: vi.fn() },
+        });
+        const sent = installFakeSocket(conn);
+        const request = { event: 'prepare_citation_request', request_id: 'id', params: { locator: 'private' } };
+        await dispatchProviderMessage(conn, request);
+        expect(JSON.parse(sent[0])).toMatchObject(reply);
+
+        let settle!: (result: typeof reply) => void;
+        handle.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+        await dispatchProviderMessage(conn, request);
+        (conn as any).resetConnectionState();
+        const next = installFakeSocket(conn);
+        settle(reply);
+        await Promise.resolve();
+        expect(next).toEqual([]);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+    });
+
     describe('auth handshake identity', () => {
         beforeEach(() => {
             vi.useFakeTimers();
@@ -164,6 +187,17 @@ describe('ProviderConnection', () => {
 
         afterEach(() => {
             vi.useRealTimers();
+        });
+
+        it('advertises citation preparation without mutating shared chat features', async () => {
+            const clientFeatures = ['portable_ids'];
+            setClientIdentityProvider(() => ({ frontendVersion: '0.32.0', clientType: 'zotero-plugin', clientFeatures }));
+            const conn = new ProviderConnection('http://localhost', {
+                prepare_citation_request: { handle: vi.fn(), errorResponse: vi.fn() },
+            });
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.client_features).toEqual(['portable_ids', 'prepare_citation_v1']);
+            expect(clientFeatures).toEqual(['portable_ids']);
         });
 
         it('builds the auth message from the registered client identity provider', async () => {

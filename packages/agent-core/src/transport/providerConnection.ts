@@ -18,6 +18,7 @@
  */
 
 import { getApiBaseUrl } from './config';
+import { PREPARE_CITATION_FEATURE } from '../protocol/prepareCitation';
 import { logger } from '../platform/logger';
 import { resolveClientIdentity } from './clientIdentity';
 import {
@@ -187,7 +188,9 @@ export class ProviderConnection {
                 token,
                 frontend_version: identity.frontendVersion,
                 client_type: identity.clientType,
-                client_features: identity.clientFeatures,
+                client_features: this.dataProvider?.prepare_citation_request
+                    ? [...identity.clientFeatures, PREPARE_CITATION_FEATURE]
+                    : identity.clientFeatures,
                 zotero_instance: identity.zoteroInstance,
                 ...(identity.extractSchemaVersions
                     ? { extract_schema_versions: identity.extractSchemaVersions }
@@ -387,7 +390,9 @@ export class ProviderConnection {
         if ('result' in sanitized && sanitized.type === 'zotero_document') {
             sanitized.result = '[stripped for log]';
         }
-        logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
+        if (sanitized.type !== 'prepare_citation') {
+            logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
+        }
         this.ws.send(
             isPreparedJsonMessage(data)
                 ? materializePreparedJsonMessage(data)
@@ -484,8 +489,8 @@ export class ProviderConnection {
         if (typeof rawData !== 'string' || !rawData) return null;
         try {
             return JSON.parse(rawData);
-        } catch (error) {
-            logger(`ProviderConnection: Failed to parse message: ${error}`, 1);
+        } catch {
+            logger('ProviderConnection: Failed to parse message', 1);
             return null;
         }
     }
@@ -532,22 +537,28 @@ export class ProviderConnection {
                 this.requestsServed++;
                 this.lastRequestAt = Date.now();
                 const requestConnectionId = this.connectionId;
-                    const context: AgentDataRequestContext = {
-                        assertCurrent: () => {
-                            if (this.connectionId !== requestConnectionId) {
-                                throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
-                            }
-                        },
+                const context: AgentDataRequestContext = {
+                    assertCurrent: () => {
+                        if (this.connectionId !== requestConnectionId) {
+                            throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
+                        }
+                    },
                     receivedAt,
                     reportPhase: (phase) => keepalive.setPhase(phase),
                 };
                 const runRequest = () => {
                     keepalive.setPhase('running');
                     return entry.handle(event, context)
-                        .then(res => { keepalive.stop(); this.send(res); })
+                        .then(res => {
+                            keepalive.stop();
+                            if (this.connectionId === requestConnectionId) this.send(res);
+                        })
                         .catch(err => {
                             keepalive.stop();
-                            logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
+                            if (this.connectionId !== requestConnectionId) return;
+                            if (eventName !== 'prepare_citation_request') {
+                                logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
+                            }
                             this.send(entry.errorResponse(event, err));
                         });
                 };
