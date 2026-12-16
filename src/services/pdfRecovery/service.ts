@@ -35,11 +35,11 @@
  *
  * The user's library (`library/`), when one is connected, is a target of its
  * own beside the sites, named `library` in a job's items: papers no free
- * source gave. Its part of a job comes first, in its own cookie container
+ * source gave. Card searches finish the publisher routes before starting
+ * institutional access. This uses its own cookie container
  * and its own queue: a sign-in window when the library needs one, then the
  * papers whose library attempt met a site check, downloaded in that window,
- * then the rest in the background. The sites' checks follow in a window of
- * their own.
+ * then the rest in the background.
  *
  * Any host that answers an unattended download with a bot check, recovery
  * site or not, is skipped by the others for a while (`noteChallenge`):
@@ -136,6 +136,7 @@ export interface PdfRecoveryJobSnapshot {
     key: string;
     phase: PdfRecoveryPhase;
     items: PdfRecoveryItemSnapshot[];
+    queued?: boolean;
     /** While `checking`: the site whose check the job waits on. */
     checking?: PdfRecoveryCheckingSite;
     /** The library's sign-in window ran out of time; its papers wait. */
@@ -147,7 +148,7 @@ export type PdfRecoveryFetchResult =
     /** The item has a PDF now; `downloaded` when this download saved it from the site itself. */
     | { status: 'added'; attachmentKey: string; downloaded: boolean; created?: boolean }
     /** No PDF; `challenged` when the site's check stopped it. */
-    | { status: 'failed'; challenged: boolean; reason?: string }
+    | { status: 'failed'; challenged: boolean; reason?: string; detail?: string }
     /** The item is gone, or its library may no longer be written. */
     | { status: 'unavailable' };
 
@@ -190,7 +191,6 @@ export interface PdfRecoveryDeps {
 
 interface Job extends PdfRecoveryJobSnapshot {
     ui?: CardWindow;
-    queued?: boolean;
     generation: number | undefined;
     /** A check window went before the job was through with it: closed by the user, or timed out. */
     checkLeft?: boolean;
@@ -235,6 +235,7 @@ export class InstancePdfRecovery {
     findMissing(scope: Selection): void {
         if (this.disposed) return;
         for (const job of this.jobs.values()) {
+            if (job.ui) continue;
             if (!this.windows.has(job.key) && !this.isSigningIn(job.key)) continue;
             this.focus(job.key);
             return;
@@ -243,7 +244,8 @@ export class InstancePdfRecovery {
     }
 
     /** A confirmed selection shares the queue with chat recovery, without a chat receipt. */
-    async runSelection(task: () => Promise<void>): Promise<void> {
+    async runSelection(task: () => Promise<void>, waiting?: () => void): Promise<void> {
+        if ([...this.jobs.values()].some(job => job.phase === 'checking' || job.phase === 'downloading')) waiting?.();
         const turn = this.jobTurn.then(() => { if (!this.disposed) return task(); });
         this.jobTurn = turn.catch(() => {});
         await turn;
@@ -302,7 +304,8 @@ export class InstancePdfRecovery {
      * out. The card's earlier papers that were added or failed keep their
      * place in the job, so its receipt keeps them; one it left waiting and
      * does not ask for again leaves the job, and one it asks for again goes
-     * on from the site it had reached. A `pageUrl` that does not lead to its
+     * on from the site it had reached unless a new checklist supplies
+     * fresh routes. A `pageUrl` that does not lead to its
      * site is dropped. A job already running for `key` is returned as
      * it is.
      */
@@ -313,6 +316,8 @@ export class InstancePdfRecovery {
         const wanted = new Map(items.flatMap((item) => {
             const copies = targetCopies([item, ...(item.fallbacks ?? [])], libraryOffered);
             if (copies.length === 0) return [];
+            // Institutional sign-in must not block independent publisher or repository copies.
+            if (ui) copies.sort((a, b) => Number(a.siteHost === LIBRARY_TARGET_ID) - Number(b.siteHost === LIBRARY_TARGET_ID));
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
                 actionId: origin === 'import-card' ? item.actionId : undefined,
@@ -332,8 +337,8 @@ export class InstancePdfRecovery {
             const again = wanted.get(refKey(item));
             if (again) {
                 wanted.delete(refKey(item));
-                // A paper left waiting resumes from the site it had moved on to.
-                return [item.state === 'waiting' && item.actionId === again.actionId ? { ...item, inRun: true } : again];
+                // A confirmed checklist owns the current routes, including newly connected institutions.
+                return [!ui && item.state === 'waiting' && item.actionId === again.actionId ? { ...item, inRun: true } : again];
             }
             return item.state === 'added' || item.state === 'failed' ? [{ ...item, inRun: false }] : [];
         });
@@ -534,6 +539,7 @@ export class InstancePdfRecovery {
 
     private async run(job: Job): Promise<void> {
         job.queued = false;
+        if (job.ui && this.current(job)) this.publish(job);
         // Cancelled, or the account changed, while it waited for its turn.
         if (!this.current(job)) return;
         // A paper its site does not give moves on to its next site (`fail`),
@@ -541,8 +547,8 @@ export class InstancePdfRecovery {
         let sites = this.waitingSites(job);
         while (sites.length > 0 || this.hasWaitingLibrary(job)) {
             const siteAtStart = new Map(job.items.filter((item) => item.state === 'waiting').map((item) => [item, item.siteHost]));
-            // The library's part first: its window is the sign-in, which the user expects first.
-            if (this.hasWaitingLibrary(job)) {
+            const deferLibrary = job.ui && sites.length > 0;
+            if (!deferLibrary && this.hasWaitingLibrary(job)) {
                 await this.runLibrary(job);
                 if (!this.current(job)) return;
                 if (job.checkLeft) break;
@@ -558,11 +564,14 @@ export class InstancePdfRecovery {
                 await this.downloadInBackground(job, site, passed.has(site.host));
                 if (!this.current(job)) return;
             }
-            // A check the user left unfinished: its papers are offered again,
-            // and no other window opens. Otherwise papers that moved on to
-            // their next site in this pass get that site in the next one; a
-            // paper still on the site it started the pass on ends the job.
-            if (job.checkLeft || job.items.some((item) => item.state === 'waiting' && siteAtStart.get(item) === item.siteHost)) break;
+            // Stop cycling through a publisher whose check could not finish. In the
+            // shared window, independent institution papers still get their turn.
+            // Closing that window or pressing Stop already ended the job above.
+            if (job.checkLeft || job.items.some((item) => item.state === 'waiting'
+                && !(deferLibrary && item.siteHost === LIBRARY_TARGET_ID) && siteAtStart.get(item) === item.siteHost)) {
+                if (deferLibrary && this.hasWaitingLibrary(job)) await this.runLibrary(job);
+                break;
+            }
             sites = this.waitingSites(job);
         }
         this.finish(job, job.items.some((item) => item.state === 'waiting') ? 'interrupted' : 'done');
@@ -1001,6 +1010,7 @@ export class InstancePdfRecovery {
         return {
             key: job.key,
             phase: job.phase,
+            ...(job.queued && job.ui ? { queued: true } : {}),
             items: job.items.map((item) => ({ ...item })),
             ...(job.checking && job.phase === 'checking' ? { checking: { ...job.checking } } : {}),
             ...(job.signInTimedOut && job.phase !== 'checking' ? { signInTimedOut: true } : {}),

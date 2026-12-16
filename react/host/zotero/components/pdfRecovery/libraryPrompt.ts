@@ -1,5 +1,6 @@
 import { setPref } from '../../../../../src/utils/prefs';
-import { openPreferencesWindow } from '../../../../ui/openPreferencesWindow';
+import { openLibrarySettings as openSettings } from '../../../../../src/ui/openPreferencesWindow';
+import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 
 /** What the preferences window shows first when it opens on the library's settings. */
 const LIBRARY_SETTINGS_FOCUS = 'library-link';
@@ -9,9 +10,8 @@ const LIBRARY_SETTINGS_FOCUS = 'library-link';
  * scrolled to the library link (`takeLibrarySettingsFocus`).
  */
 export function openLibrarySettings(): void {
-    // Read by the preferences window, which may not exist yet; it outlives no restart.
-    (Zotero as any).__beaverPreferencesFocus = LIBRARY_SETTINGS_FOCUS;
-    openPreferencesWindow('sync');
+    const owner = tryGetWindowRuntime()?.hostWindow;
+    if (owner && !owner.closed) openSettings(owner);
 }
 
 /** Whether the preferences window was opened on the library's settings; asking clears it. */

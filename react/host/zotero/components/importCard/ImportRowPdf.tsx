@@ -69,7 +69,7 @@ export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRe
         : view?.kind === 'open' ? CheckmarkCircleSolidIcon
         : onRecheck || view?.kind === 'article' || view?.kind === 'retry' ? AlertCircleIcon : PdfIcon;
     const actionIcon = action === 'Sign in' ? undefined : action === 'Try again' || onRecheck ? RepeatIcon
-        : action === 'Get PDF' || view?.kind === 'get' ? DownloadIcon : ArrowUpRightIcon;
+        : action === 'Find PDF' || view?.kind === 'get' ? DownloadIcon : ArrowUpRightIcon;
     return (
         <div className="import-row-pdf" data-kind={view?.kind}>
             <Icon icon={statusIcon} aria-hidden="true" />

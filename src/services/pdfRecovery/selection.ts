@@ -28,6 +28,7 @@ export interface Paper extends PdfRecoveryItemRef {
 export interface Discovery {
     papers: Paper[];
     skipped: Map<string, number>;
+    skippedItems: { title: string; reason: string }[];
     canRetry: boolean;
 }
 
@@ -45,13 +46,13 @@ export const unavailable = 'No longer available';
 export function accessIssue(libraryId: number, generation: number | undefined): string | undefined {
     const account = Zotero.Beaver.account;
     if (!account?.getSnapshot().session || generation !== account.getGeneration()) return 'Sign in to Beaver and try again';
-    if (!Zotero.Beaver.libraryScopeInitialized) return 'Library access is still loading';
-    if (!libraryRefForLibraryID(libraryId)) return 'Library unavailable';
-    if (!Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) return 'Library excluded';
+    if (!Zotero.Beaver.libraryScopeInitialized) return 'Zotero libraries are still loading';
+    if (!libraryRefForLibraryID(libraryId)) return 'Zotero library unavailable';
+    if (!Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) return 'Zotero library excluded';
     try {
         pdfSaveAccessCheck(libraryId)();
     } catch {
-        return 'Library is read-only or unavailable';
+        return 'Zotero library is read-only or unavailable';
     }
 }
 
@@ -103,7 +104,16 @@ export async function discover(selection: Selection, generation: number | undefi
     const papers: Paper[] = [];
     const skipped = new Map<string, number>();
     const seen = new Set<string>();
-    const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
+    const skippedItems: Discovery['skippedItems'] = [];
+    const skip = (reason: string, item?: Zotero.Item) => {
+        skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
+        // Only read titles from accessible libraries with loaded metadata.
+        if (!item || accessIssue(item.libraryID, generation)) return;
+        try {
+            const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim();
+            skippedItems.push({ title: title || 'Untitled item', reason });
+        } catch { /* The counted reason is still available. */ }
+    };
     async function check(items: Zotero.Item[]) {
         for (let i = 0; i < items.length && !signal.aborted; i += chunk) {
             await systemDelay(0);
@@ -118,8 +128,8 @@ export async function discover(selection: Selection, generation: number | undefi
                 await withTimeout(Zotero.Items.loadDataTypes(batch, ['itemData', 'childItems', 'creators']), 15_000, 'Paper metadata');
                 const results = await Promise.all(batch.map(item =>
                     withTimeout(inspect(item, generation, hasRoute), 15_000, 'Paper').catch(() => unknown)));
-                for (const result of results) {
-                    if (typeof result === 'string') skip(result);
+                for (const [index, result] of results.entries()) {
+                    if (typeof result === 'string') skip(result, batch[index]);
                     else papers.push(result);
                 }
             } catch {
@@ -136,21 +146,21 @@ export async function discover(selection: Selection, generation: number | undefi
             if (group.retry) canRetry = true;
         }
     }
-    return { papers, skipped, canRetry: canRetry || skipped.has(unknown) };
+    return { papers, skipped, skippedItems, canRetry: canRetry || skipped.has(unknown) };
 }
 
-/** Reveal only this run's attachment, still under the same parent and account. */
-export async function revealAttachment(paper: Paper, generation: number | undefined): Promise<boolean> {
+/** Reveal the saved attachment or the original paper for an unsuccessful search. */
+export async function revealResult(paper: Paper, generation: number | undefined): Promise<boolean> {
     const { attachmentKey, libraryId } = paper;
     const sameAccount = () => generation === Zotero.Beaver.account?.getGeneration();
-    if (!attachmentKey || !sameAccount()) return false;
+    if (!sameAccount()) return false;
     try {
-        const file = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, attachmentKey);
-        if (!file || file.deleted || !file.isAttachment() || file.parentKey !== paper.itemKey
-            || !attachmentDocumentType(file) || !sameAccount()) return false;
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, attachmentKey ?? paper.itemKey);
+        if (!item || item.deleted || !sameAccount()) return false;
+        if (attachmentKey && (!item.isAttachment() || item.parentKey !== paper.itemKey || !attachmentDocumentType(item))) return false;
         const win = Zotero.getMainWindow();
         if (!win?.ZoteroPane) return false;
-        if (await win.ZoteroPane.selectItem(file.id) === false) return false;
+        if (await win.ZoteroPane.selectItem(item.id) === false) return false;
         win.focus();
         return true;
     } catch {

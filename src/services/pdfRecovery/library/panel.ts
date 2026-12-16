@@ -26,7 +26,7 @@ import type { PageWindow } from '../checkWindow';
 import { watchPageResponses, type PageResponse } from '../pageResponses';
 import { windowSiteBrowser } from '../siteBrowserSource';
 import { isLibraryTestArticle } from './access';
-import { libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
+import { countdown, libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
 const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
@@ -113,24 +113,49 @@ export class LibraryPanel {
 
     /** A selection owns the window through review and results, across browser holds. */
     async present(onDismiss: () => void): Promise<Document | null> {
+        if (this.onDismiss) {
+            const root = this.win?.document.getElementById('pdf-selection');
+            if (root?.hasAttribute('data-running')) {
+                const notice = root.querySelector('.busy-notice');
+                if (notice) notice.textContent = 'A PDF search is already running. Finish or stop it before starting another.';
+                this.activate();
+                return null;
+            }
+            // A fresh command replaces a review or report, including its listeners.
+            this.onDismiss();
+            this.win?.restore?.();
+            this.activate();
+        }
         this.snapshot = null;
         this.showingPublisher = false;
         this.onDismiss = onDismiss;
+        if (this.win && !this.win.closed && !this.ready) {
+            try {
+                this.ready = Promise.resolve(this.createBrowser(this.win.document));
+            } catch {
+                this.close();
+                return null;
+            }
+        }
         if (!await this.open()) {
             if (this.onDismiss !== onDismiss) return null;
             this.close();
             return null;
         }
-        return this.win?.document ?? null;
+        return this.onDismiss === onDismiss ? this.win?.document ?? null : null;
     }
 
-    focusIfOpen(): boolean {
+    focusIfOpen(explain = false): boolean {
         if (!this.win || this.win.closed) return false;
         // An explicit new search can dismiss a finished countdown, never an active
         // hold or the selection's persistent review and results.
         if (!this.onDismiss && !this.current && this.idle() && (this.closeTimer || this.closePaused())) {
             this.close();
             return false;
+        }
+        if (explain) {
+            const notice = this.win.document.getElementById('beaver-library-busy');
+            if (notice) notice.textContent = 'Finish this step before starting another PDF search.';
         }
         this.activate();
         return true;
@@ -173,6 +198,8 @@ export class LibraryPanel {
             this.followAddress(browser);
             this.renderAddress();
             doc.documentElement.setAttribute('data-mode', 'working');
+            doc.documentElement.setAttribute('data-sign-in', 'false');
+            doc.getElementById('beaver-library-deadline').textContent = '';
             doc.getElementById('beaver-library-status').textContent = 'Complete the publisher check if asked.';
             doc.getElementById('beaver-library-detail').textContent = '';
             this.activate();
@@ -193,6 +220,7 @@ export class LibraryPanel {
         this.stopFollowingAddress = null;
         this.element?.remove();
         this.element = null;
+        this.ready = null;
     }
 
     /** Loaded on first use: the window's timers outlive any one Zotero window. */
@@ -306,6 +334,7 @@ export class LibraryPanel {
             // One-line slots cut long text off: the whole of it shows on hover.
             node.setAttribute('title', value ?? '');
         };
+        if (!this.current && this.idle()) text('beaver-library-busy', null);
         text('beaver-library-headline', view.headline);
         text('beaver-library-count', view.count);
         text('beaver-library-tally', view.tally);
@@ -322,7 +351,13 @@ export class LibraryPanel {
             detail.removeAttribute('role');
             detail.removeAttribute('aria-live');
         }
-        text('beaver-library-status', view.status);
+        const signingIn = !!this.onDismiss && this.state().activity?.step === 'sign_in';
+        doc.documentElement.setAttribute('data-sign-in', String(signingIn));
+        text('pdf-sign-in', signingIn ? view.status : null);
+        text('beaver-library-status', signingIn ? null : view.status);
+        const left = this.current && !confirming ? this.current.givesUpAt - now : null;
+        text('beaver-library-deadline', this.onDismiss && left !== null && left > 0 && left <= 60_000
+            ? `Times out in ${countdown(left)} if no new page loads.` : null);
         text('beaver-library-detail', view.detail);
         if (!this.onDismiss) text('beaver-library-footer-text', view.footer);
         text('beaver-library-timer', this.onDismiss ? null : view.timer);
@@ -478,6 +513,28 @@ export class LibraryPanel {
         }
     }
 
+    /** Each retry gets a new browser in the same isolated container. */
+    private createBrowser(doc: any) {
+        const element = doc.createXULElement('browser');
+        for (const [name, value] of [
+            ['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
+            ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
+        ]) element.setAttribute(name, value);
+        doc.getElementById('beaver-library-page').append(element);
+        element.browsingContext.customUserAgent = this.deps.userAgent();
+        this.element = element;
+        this.followAddress(element);
+        // The page's responses, by container: the browser may change process as pages load.
+        this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response, _channel, cached) => {
+            // Only the destination may come from cache. The sign-in itself must be observed on the network.
+            if (cached && (this.state().kind !== 'saml' || !isLibraryTestArticle(response.url))) return;
+            this.lastResponse = response;
+            this.changedAt = Date.now();
+            this.current?.options.onResponse?.(response);
+        }, { cached: true });
+        return element;
+    }
+
     /** Open the window, or return the open one's browser. Settles with null if the window goes first. */
     private open(): Promise<any> {
         if (this.ready && this.win && !this.win.closed) return this.ready;
@@ -511,26 +568,10 @@ export class LibraryPanel {
                 try {
                     const doc = win.document;
                     if (this.onDismiss) doc.documentElement.setAttribute('data-selection', 'panel');
-                    const element = doc.createXULElement('browser');
-                    for (const [name, value] of [
-                        ['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
-                        ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
-                    ]) element.setAttribute(name, value);
-                    doc.getElementById('beaver-library-page').append(element);
                     const banner = doc.getElementById('beaver-library-banner');
                     banner?.addEventListener('mouseenter', () => this.pointerMoved(true));
                     banner?.addEventListener('mouseleave', () => this.pointerMoved(false));
-                    element.browsingContext.customUserAgent = this.deps.userAgent();
-                    this.element = element;
-                    this.followAddress(element);
-                    // The page's responses, by container: the browser may change process as pages load.
-                    this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response, _channel, cached) => {
-                        // Only the destination may come from cache. The sign-in itself must be observed on the network.
-                        if (cached && (this.state().kind !== 'saml' || !isLibraryTestArticle(response.url))) return;
-                        this.lastResponse = response;
-                        this.changedAt = Date.now();
-                        this.current?.options.onResponse?.(response);
-                    }, { cached: true });
+                    const element = this.createBrowser(doc);
                     this.render();
                     this.activate();
                     if (!this.onDismiss) this.startTicking();

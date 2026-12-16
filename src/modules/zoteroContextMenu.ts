@@ -14,6 +14,7 @@
  * importing only from safe sources (builtinActions, actions types, prefs).
  */
 
+import { supportedPaper } from '../services/pdfRecovery/selection';
 import { selectedItems } from '../services/pdfRecovery/selectionInput';
 import { resolveChatWindow } from '../runtime/navigation';
 
@@ -310,9 +311,10 @@ function registerMenus(): void {
             l10nID: 'beaver-context-menu-find-pdfs',
             icon: FIND_PDFS_ICON,
             onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
-                context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) =>
-                    item.isRegularItem() && !item.deleted && !item.isFeedItem
-                ));
+                context.setVisible(!!Zotero.Beaver.pdfRecovery && !!Zotero.Beaver.account?.getSnapshot().session
+                    && !!context.items?.some((item: Zotero.Item) =>
+                        supportedPaper(item) && !item.deleted && !item.isFeedItem
+                    ));
             }),
             onCommand: (_event: any, context: any) => {
                 if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));

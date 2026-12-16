@@ -12,7 +12,8 @@ import { itemDoi } from './itemPage';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './library/types';
 import type { createLibraryAccess } from './library/zotero';
 import { isCheckPage, watchPageResponses, type PageResponse } from './pageResponses';
-import { attached, discover, recheck, revealAttachment, supportedPaper, unavailable, unknown, type Paper, type Selection } from './selection';
+import { attached, discover, recheck, revealResult, supportedPaper, unavailable, unknown, type Paper, type Selection } from './selection';
+import { paperReferences } from './selectionInput';
 import { SelectionView } from './selectionView';
 import type { InstancePdfRecovery, PdfRecoveryFetchResult } from './service';
 import { isSitePage, isOtherSitePage, OFF_SITE_MS, pdfRecoverySite, type PdfRecoverySite } from './sites';
@@ -24,12 +25,28 @@ type LibraryFetch = (history: PdfFetchHistory, paper: Paper, signal: AbortSignal
 
 const saved = 'Saved';
 const missing = 'No PDF found';
-const cancelled = 'Cancelled';
-const libraryNotTried = 'Library not tried';
+const cancelled = 'Stopped';
+const libraryNotTried = 'Institution not tried';
 const limit = 'Daily limit reached';
 const signIn = 'Sign-in needed';
 const failedSave = 'Could not save PDF';
 const failed = 'Search failed';
+
+const freeFailures = new Set([failed, 'Timed out', 'Download refused', 'Publisher check needed', 'Publisher check incomplete']);
+
+export function sourceProblem(reason: string): string | undefined {
+    switch (reason) {
+        case 'bot_challenge':
+        case 'captcha_skipped':
+        case 'forbidden': return 'Download refused';
+        case 'timeout': return 'Timed out';
+        case 'network_error':
+        case 'server_error':
+        case 'http_error':
+        case 'error':
+        case 'rate_limited': return failed;
+    }
+}
 
 /** Stop before a request, a paced retry or a queued write if the local check went stale. */
 function guard(paper: Paper, generation: number | undefined, signal: AbortSignal) {
@@ -118,22 +135,21 @@ async function freeCopy(paper: Paper, history: PdfFetchHistory, recovery: Instan
         }
         const site = [...diagnostics.challengedHosts()].map(pdfRecoverySite).find(Boolean);
         if (!site || !canOpenCheckWindow()) {
-            if (threw) return failed;
-            const reason = diagnostics.failureReason({ threw });
-            if (['network_error', 'server_error', 'error', 'rate_limited', 'timeout'].includes(reason)) return failed;
-            return;
+            if (site) return 'Publisher check needed';
+            return sourceProblem(diagnostics.failureReason({ threw })) ?? (threw ? failed : undefined);
         }
         assertCurrent();
         showBrowser();
         // A timed-out resolver stops its tracker. Keep the completed attempts and
         // start a fresh tracker only when the publisher check leads to a retry.
+        let checked = false;
         const retry = (next: PdfSource, stop: AbortSignal) => {
+            checked = true;
             history.sources(diagnostics, threw);
             diagnostics = createPdfFetchDiagnostics();
             threw = false;
             return attempt(next, stop);
         };
-        const initialError = threw;
         const outcome = await recovery.probe(site, () => library.selection.publisher(async browser => {
             const controller = new AbortController();
             const stop = () => controller.abort();
@@ -152,7 +168,10 @@ async function freeCopy(paper: Paper, history: PdfFetchHistory, recovery: Instan
                 signal.removeEventListener('abort', stop);
             }
         }));
-        return outcome ?? (initialError ? failed : undefined);
+        if (outcome) return outcome;
+        if (signal.aborted) return cancelled;
+        if (!checked) return 'Publisher check incomplete';
+        return sourceProblem(diagnostics.failureReason({ threw }));
     } catch {
         threw = true;
         if (signal.aborted) return cancelled;
@@ -166,15 +185,28 @@ export function libraryResult(result: PdfRecoveryFetchResult): string {
     if (result.status === 'added') return result.downloaded ? saved : attached;
     if (result.status === 'unavailable') return unavailable;
     switch (result.reason) {
-        case 'not_enabled': return 'Library link disabled';
+        case 'browser_unavailable': return 'Could not open browser';
+        case 'not_enabled': return 'Institution link disabled';
         case 'not_saved': return failedSave;
         case 'library_limit': return limit;
         case 'needs_sign_in':
         case 'sign_in_failed': return signIn;
         case 'needs_check': return 'Publisher check needed';
-        case 'no_pdf': return missing;
-        default: return failed;
     }
+    switch (result.detail) {
+        case 'no_direct_link': return 'No institution link for this publisher';
+        case 'doi_lookup_failed': return 'DOI lookup failed';
+        case 'not_set_up':
+        case 'not_provided': return 'Publisher unavailable through institution';
+        case 'not_saved': return failedSave;
+        case 'load_stalled':
+        case 'timed_out': return 'Timed out';
+        case 'page_not_loaded':
+        case 'not_article': return 'Could not open article';
+        case 'pdf_link_no_answer':
+        case 'pdf_link_refused': return 'Download failed';
+    }
+    return result.reason === 'no_pdf' ? missing : sourceProblem(result.reason ?? '') ?? failed;
 }
 
 /** Stop immediately while queued. Once admitted, wait for any active save to settle. */
@@ -200,17 +232,14 @@ export async function takeTurn(signal: AbortSignal, enqueue: (task: () => Promis
 /** Process free sources first. Only unresolved papers take a turn in the institution's queue. */
 export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, library: Access, fetch: LibraryFetch,
     view: SelectionView, signal: AbortSignal, generation: number | undefined, version: number | undefined) {
-    let done = 0;
     let count = 0;
     let unfinished = failed;
     const waiting = new Map<Paper, PdfFetchHistory>();
     const current = () => !signal.aborted && generation === Zotero.Beaver.account?.getGeneration();
     const institution = () => library.connected() && library.connectionVersion === version;
-    const advance = (paper: Paper, status?: string) => view.advance(paper, done, count, !!status, status);
     const finish = (paper: Paper, outcome: string) => {
         paper.outcome = outcome;
-        view.complete(paper, outcome === saved || outcome === attached);
-        done++;
+        view.complete(paper, outcome === saved, outcome === attached);
         if (outcome === saved) count++;
         if (outcome === attached) waiting.get(paper)?.alreadyAttached();
         waiting.get(paper)?.finish(outcome === cancelled || outcome === libraryNotTried);
@@ -223,46 +252,51 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
         return true;
     };
     try {
-        for (const paper of papers) {
+        for (const [index, paper] of papers.entries()) {
             if (!current()) break;
-            advance(paper);
+            view.advance(paper, index, count);
             const skip = await recheck(paper, generation);
             if (!current()) break;
             if (skip) { finish(paper, skip); continue; }
             const history = new PdfFetchHistory(paper, 'manual', generation);
             waiting.set(paper, history);
-            const outcome = await freeCopy(paper, history, recovery, library, signal, generation, () => advance(paper, 'Checking the publisher site'));
+            const outcome = await freeCopy(paper, history, recovery, library, signal, generation, () => view.advance(paper, index, count, true, 'Checking the publisher site'));
             if (outcome === saved) paper.source = 'Free source';
-            else if (current() && (!outcome || outcome === failed)) paper.freeResult = outcome ? 'Free search failed' : 'No free copy found';
+            else if (current()) paper.freeResult = outcome === failed ? 'Free search failed' : outcome ?? 'No free copy found';
             if (outcome === saved || outcome === attached || outcome === failedSave) finish(paper, outcome);
             else if (!current()) break;
-            else if (outcome && outcome !== failed) finish(paper, outcome);
+            else if (outcome && !freeFailures.has(outcome)) finish(paper, outcome);
             else if (version === undefined) finish(paper, outcome ?? missing);
             else if (!institution()) finish(paper, 'Institution unavailable');
             else atLimit(paper, history);
         }
         if (!current() || !waiting.size) return;
-        view.waiting(done, count, 'Waiting for your institution…');
-        const started = await takeTurn(signal, library.useSelectionPanel, async () => {
+        const institutionTotal = waiting.size;
+        view.waiting(papers.length, count, 'Waiting for institution access…');
+        const started = await takeTurn(signal, task => library.useSelectionPanel(task, signal), async () => {
             let window: PageWindow | undefined;
             const close = () => library.closeWindow();
             signal.addEventListener('abort', close);
             try {
                 for (const [paper, history] of waiting) {
                     if (!current() || !institution()) break;
-                    advance(paper, 'Checking library access');
+                    const advance = (browser: boolean) => view.advance(paper, institutionTotal - waiting.size, count,
+                        browser, 'Checking institution access', institutionTotal);
+                    advance(false);
                     const skip = await recheck(paper, generation);
                     if (!current() || !institution()) break;
                     if (skip) { finish(paper, skip); continue; }
                     if (atLimit(paper, history)) continue;
+                    advance(true);
                     if (!window && library.kind() !== 'saml' && library.state() !== 'live') {
                         const url = library.signInLink();
                         const login = url ? await library.signInHere(url) : null;
                         if (!current() || library.connectionVersion !== version) break;
                         if (!login || !['signed_in', 'unconfirmed'].includes(login.outcome)) {
-                            const reason = login?.outcome === 'not_enabled' ? 'Library link disabled' : signIn;
+                            const reason = login?.outcome === 'not_enabled' ? 'Institution link disabled'
+                                : login?.outcome === 'timed_out' ? 'Sign-in timed out' : signIn;
                             for (const [pending, record] of waiting) {
-                                if (reason === signIn) record.library(library).record({ status: 'failed', reason: 'needs_sign_in', host: null });
+                                if (reason === signIn || reason === 'Sign-in timed out') record.library(library).record({ status: 'failed', reason: 'needs_sign_in', host: null });
                                 finish(pending, reason);
                             }
                             break;
@@ -287,7 +321,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
                     } else if (!current()) break;
                     else if (!institution()) break;
                     else if (window.signal.aborted) {
-                        finish(paper, library.signInTimedOut() ? signIn : 'Timed out');
+                        finish(paper, library.signInTimedOut() ? 'Sign-in timed out' : 'Timed out');
                         unfinished = libraryNotTried;
                         break;
                     } else finish(paper, await recheck(paper, generation) ?? libraryResult(result));
@@ -325,8 +359,8 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
         if (advice.removedSave) {
             paper.review = { checked: false, reason: 'Previously saved PDF is missing' };
         } else if (advice.retry === 'suggest') {
-            const reason = advice.newRoute ? 'New library access available'
-                : advice.cleared ? 'Library access available again' : 'Previous search had a temporary problem';
+            const reason = advice.newRoute ? 'New institution available'
+                : advice.cleared ? 'Institution access available again' : 'Previous search had a temporary problem';
             paper.review = { checked: true, reason };
         } else if (advice.previous?.outcome === 'no_pdf'
             || (!connected && freeMiss(advice.failure?.reason))) {
@@ -341,7 +375,8 @@ export async function findMissing(scope: Selection, recovery: InstancePdfRecover
         remaining: () => library.connected() ? library.remainingToday() : null,
         async run(papers, view, signal, generation) {
             const version = library.connected() ? library.connectionVersion : undefined;
-            const started = await takeTurn(signal, task => recovery.runSelection(task),
+            const started = await takeTurn(signal, task => recovery.runSelection(task,
+                () => view.waiting(0, 0, 'Waiting for another PDF search to finish…')),
                 () => retrieve(papers, recovery, library, fetch, view, signal, generation, version));
             if (!started && view.open()) {
                 for (const paper of papers) paper.outcome = cancelled;
@@ -355,18 +390,22 @@ export async function findMissing(scope: Selection, recovery: InstancePdfRecover
 /** The window owns the review and Stop button. Only confirmation starts a transfer. */
 export async function presentSelection(scope: Selection, library: Access, options: {
     hasRoute?: boolean;
-    guidance?: string;
+    usesFree?(paper: Paper): boolean;
     defaults?(papers: Paper[], generation: number | undefined): Promise<void>;
     remaining(): number | null;
     usesLibrary?(paper: Paper): boolean;
     run(papers: Paper[], view: SelectionView, signal: AbortSignal, generation: number | undefined): Promise<void>;
 }) {
     const panel = library.selection;
-    if (panel.focusIfOpen() || library.standard.focusIfOpen()) return;
+    if (library.standard.focusIfOpen(true)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const generation = Zotero.Beaver.account?.getGeneration();
-    const doc = await panel.present(() => controller.abort());
+    const cleanup: (() => void)[] = [];
+    const doc = await panel.present(() => {
+        controller.abort();
+        for (const dispose of cleanup) dispose();
+    });
     if (!doc || signal.aborted) return;
     if (generation !== Zotero.Beaver.account?.getGeneration()) { panel.close(); return; }
     const unsubscribe = Zotero.Beaver.account?.subscribe(snapshot => {
@@ -376,20 +415,45 @@ export async function presentSelection(scope: Selection, library: Access, option
     const view = new SelectionView(doc, scope.label, () => panel.close(), () => {
         view.stopping();
         controller.abort();
-    }, paper => revealAttachment(paper, generation));
+    }, paper => revealResult(paper, generation));
+    const connect = () => {
+        if (generation !== Zotero.Beaver.account?.getGeneration()) return;
+        const settings = library.openLibrarySettings();
+        const win = doc.defaultView;
+        if (!settings || !win) return;
+        // The always-on-top search would otherwise cover the institution form.
+        win.minimize?.();
+        const restore = (event: Event) => {
+            if ((event.target as Document)?.URL === 'about:blank') return;
+            settings.removeEventListener('unload', restore);
+            if (win.closed) return;
+            win.restore?.();
+            win.focus();
+        };
+        settings.addEventListener('unload', restore);
+        cleanup.push(() => settings.removeEventListener('unload', restore));
+    };
+    view.retry = failed => {
+        if (!view.open() || generation !== Zotero.Beaver.account?.getGeneration()) return;
+        const retry = paperReferences(failed, scope.label);
+        void presentSelection({ ...retry, intent: 'batch' }, library, { ...options, defaults: undefined })
+            .catch(() => Zotero.logError(Error('Could not retry the PDF search')));
+    };
     const refresh = () => view.refreshReview?.();
     const stopWatching = Zotero.Beaver.runtime?.subscribe?.(LIBRARY_ACCESS_CHANGED_EVENT, refresh);
     doc.defaultView?.addEventListener('focus', refresh);
-    doc.defaultView?.addEventListener('unload', () => {
+    cleanup.push(() => {
         unsubscribe?.();
         stopWatching?.();
-    }, { once: true });
+        doc.defaultView?.removeEventListener('focus', refresh);
+    });
     const check = async () => {
         view.checking();
         const found = await discover(scope, generation, signal, options.hasRoute);
         if (signal.aborted) return;
         const start = (papers: Paper[]) => {
             if (signal.aborted || !papers.length) return;
+            view.connect = !library.connected() && library.kind() !== 'vpn' ? connect : undefined;
             view.working(papers);
             void options.run(papers, view, signal, generation).catch(() => {
                 Zotero.logError(Error('Could not get selected PDFs'));
@@ -402,7 +466,12 @@ export async function presentSelection(scope: Selection, library: Access, option
         if (scope.intent === 'single' && found.papers.length === 1) start(found.papers);
         else {
             await options.defaults?.(found.papers, generation);
-            if (!signal.aborted) await view.review(found, options.remaining, () => void check(), start, options.guidance, options.usesLibrary);
+            if (!signal.aborted) await view.review(found, options.remaining, () => void check(), start, {
+                usesInstitution: options.usesLibrary,
+                usesFree: options.usesFree,
+                connect,
+                vpn: () => library.kind() === 'vpn',
+            });
         }
     };
     await check();

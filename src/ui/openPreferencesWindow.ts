@@ -12,3 +12,9 @@ import type { ActionsListFilter } from '@beaver/agent-core/types/actions';
 export function openPreferencesWindow(tab?: PreferencePageTab, actionsFilter?: ActionsListFilter, actionId?: string, window?: Window): void {
     BeaverUIFactory.openPreferencesWindow(tab, actionsFilter, actionId, window);
 }
+
+/** Open the same institution setup from a card or the PDF search window. */
+export function openLibrarySettings(owner?: Window): Window | undefined {
+    (Zotero as any).__beaverPreferencesFocus = 'library-link';
+    return BeaverUIFactory.openPreferencesWindow('sync', undefined, undefined, owner);
+}

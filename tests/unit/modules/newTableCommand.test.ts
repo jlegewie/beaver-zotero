@@ -191,10 +191,11 @@ describe('the menu entries', () => {
         expect(collections.some(find)).toBe(false);
         expect(collections.some(entry => entry.l10nID === 'beaver-context-menu-add-action')).toBe(true);
         const previous = Z.Beaver.pdfRecovery;
+        const account = Z.Beaver.account;
         const findMissing = vi.fn();
         try {
             const menu = menuState();
-            const paper = { isRegularItem: () => true };
+            const paper = { isRegularItem: () => true, itemType: 'journalArticle' };
             const note = { isRegularItem: () => false };
             const deleted = { ...paper, deleted: true };
             const feed = { ...paper, isFeedItem: true };
@@ -202,11 +203,15 @@ describe('the menu entries', () => {
             item.onShowing(null, { ...menu, items: [paper] });
             expect(menu.state.visible).toBe(false);
             Z.Beaver.pdfRecovery = { findMissing };
+            Z.Beaver.account = { getSnapshot: () => ({ session: null }) };
+            item.onShowing(null, { ...menu, items: [paper] });
+            expect(menu.state.visible).toBe(false);
+            Z.Beaver.account = { getSnapshot: () => ({ session: {} }) };
             for (const items of [[paper], [note, paper], [deleted, paper], [feed, paper]]) {
                 item.onShowing(null, { ...menu, items });
                 expect(menu.state.visible).toBe(true);
             }
-            for (const items of [[note], [deleted], [feed], [deleted, note]]) {
+            for (const items of [[note], [deleted], [feed], [deleted, note], [{ ...paper, itemType: 'book' }]]) {
                 item.onShowing(null, { ...menu, items });
                 expect(menu.state.visible).toBe(false);
             }
@@ -217,6 +222,7 @@ describe('the menu entries', () => {
             expect(source.intent).toBe('batch');
             expect((await source.read().next()).value).toEqual(items);
         } finally {
+            Z.Beaver.account = account;
             Z.Beaver.pdfRecovery = previous;
         }
     });

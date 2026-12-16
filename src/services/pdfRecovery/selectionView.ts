@@ -1,6 +1,13 @@
 import { LIBRARY_DAILY_LIMIT } from './library/types';
-import type { Discovery, Paper } from './selection';
+import { attached, type Discovery, type Paper } from './selection';
 import { systemDelay } from '../../utils/systemTimers';
+
+interface ReviewAccess {
+    usesInstitution?(paper: Paper): boolean;
+    usesFree?(paper: Paper): boolean;
+    connect?(): void;
+    vpn?(): boolean;
+}
 
 /** Trusted chrome only. No metadata or control is injected into a publisher's document. */
 export class SelectionView {
@@ -15,6 +22,9 @@ export class SelectionView {
     private current?: Paper;
     private readonly count: HTMLElement;
     refreshReview?: () => void;
+    retry?: (papers: Paper[]) => void;
+    connect?: () => void;
+    private readonly notice: HTMLElement;
 
     constructor(private doc: Document, scope: string, private close: () => void, private cancel: () => void,
         private reveal?: (paper: Paper) => Promise<boolean>) {
@@ -28,7 +38,10 @@ export class SelectionView {
         this.title = this.node('h1', 'Checking for missing PDFs…');
         this.title.setAttribute('role', 'status');
         const top = this.node('div');
-        top.append(caption, this.title);
+        const signIn = this.node('h1');
+        signIn.id = 'pdf-sign-in';
+        signIn.setAttribute('role', 'status');
+        top.append(caption, this.title, signIn);
         heading.append(logo, top);
         this.detail = this.node('p');
         this.body = this.node('section');
@@ -37,9 +50,12 @@ export class SelectionView {
         this.progress.className = 'paper-progress';
         this.progress.hidden = true;
         this.progress.setAttribute('role', 'progressbar');
-        this.progress.setAttribute('aria-label', 'Papers finished');
+        this.progress.setAttribute('aria-label', 'PDF search progress');
         this.count = this.node('strong');
-        this.root.append(heading, this.detail, this.progress, this.body, this.footer);
+        this.notice = this.node('div');
+        this.notice.className = 'busy-notice';
+        this.notice.setAttribute('role', 'status');
+        this.root.replaceChildren(heading, this.detail, this.progress, this.body, this.notice, this.footer);
         this.panel();
     }
 
@@ -78,20 +94,23 @@ export class SelectionView {
         const row = this.node(box ? 'label' : 'div');
         row.className = 'paper';
         const description = this.node('div');
+        description.append(this.node('b', paper.title));
+        if (paper.byline) description.append(this.node('small', paper.byline));
         const reveal = this.reveal;
-        if (!box && paper.attachmentKey && reveal) {
-            const link = this.button(paper.title, async () => {
+        if (!box && reveal) {
+            const link = this.button('Show in Zotero', async () => {
                 if (!await reveal(paper)) {
                     link.disabled = true;
-                    description.append(this.node('small', 'Could not show this attachment in Zotero'));
+                    link.textContent = 'Could not show in Zotero';
+                } else if (link.isConnected) {
+                    // Keep the report available without covering the highlighted row.
+                    this.doc.defaultView?.minimize?.();
                 }
             });
             link.className = 'reveal';
-            link.title = 'Show attachment in Zotero';
-            link.setAttribute('aria-label', 'Show attachment in Zotero — ' + paper.title);
+            link.setAttribute('aria-label', 'Show in Zotero — ' + paper.title);
             description.append(link);
-        } else description.append(this.node('b', paper.title));
-        if (paper.byline) description.append(this.node('small', paper.byline));
+        }
         if (box && paper.review) description.append(this.node('small', paper.review.reason));
         if (box) row.append(box);
         row.append(description);
@@ -101,55 +120,93 @@ export class SelectionView {
             const result = this.node('div');
             result.className = 'outcome';
             result.append(status);
-            const source = paper.source ?? (paper.outcome === 'Cancelled' || paper.outcome === 'Library not tried' ? paper.freeResult : undefined);
+            const source = paper.source ?? (paper.outcome === 'Stopped' || paper.outcome === 'Institution not tried' || paper.outcome === 'Daily limit reached' ? paper.freeResult : undefined);
             if (source) result.append(this.node('small', source));
             row.append(result);
         }
         return row;
     }
 
-    private allowance(remaining: number | null, selected: number, guidance: string) {
-        const warn = remaining !== null && selected > remaining;
+    private connectButton(connect: () => void) {
+        const button = this.button('Connect your institution', connect);
+        button.className = 'reveal';
+        return button;
+    }
+
+    private allowance(remaining: number | null, requests: number, free: number, selected: number, connect?: () => void) {
+        const warn = remaining !== null && requests > remaining;
+        const expanded = this.detail.querySelector('details')?.open;
         this.detail.className = warn ? 'review-allowance allowance-warning' : 'review-allowance';
+        const first = free && requests && remaining ? ' first' : '';
+        const freeSearch = free ? `Beaver will check ${free === 1 ? '1 paper' : `${free} papers`} for free copies${first}.` : '';
         if (remaining === null) {
-            this.detail.textContent = guidance;
+            this.detail.textContent = free ? 'Beaver will look for free copies. ' : '';
+            if (connect) this.detail.append(this.connectButton(connect));
             return;
         }
-        const left = remaining === 0 ? 'No library requests left today' :
-            `${remaining} library request${remaining === 1 ? '' : 's'} left today`;
+        const institutionOnly = selected - free;
+        const sources = institutionOnly && free
+            ? freeSearch + ` ${institutionOnly === 1 ? '1 paper needs' : `${institutionOnly} papers need`} institution access.`
+            : freeSearch;
+        const left = remaining === 0 ? 'No institution requests left today' :
+            `${remaining} institution request${remaining === 1 ? '' : 's'} left today`;
         if (!warn) {
-            this.detail.textContent = `${left}. ${guidance}`;
+            this.detail.textContent = [requests ? left + '.' : '', sources].filter(Boolean).join(' ');
             return;
         }
         const heading = this.node('strong', left);
-        const message = 'Publishers may restrict access after unusually high download activity. '
-            + `To protect library access, Beaver makes up to ${LIBRARY_DAILY_LIMIT} PDF requests a day through your library. `
-            + 'Failed attempts count toward this limit. ';
-        const next = remaining === 0 ? 'Library requests resume tomorrow. ' : '';
-        this.detail.replaceChildren(heading, message, this.node('span', next + guidance));
+        const why = this.node('details');
+        why.open = !!expanded;
+        why.append(this.node('summary', 'Why this limit?'),
+            'Publishers may restrict access after unusually high download activity. '
+            + `To protect access, Beaver makes up to ${LIBRARY_DAILY_LIMIT} PDF requests a day through your institution. Failed attempts count toward this limit.`);
+        const next = remaining ? `Up to ${remaining} ${remaining === 1 ? 'paper' : 'papers'} can be tried through your institution.`
+            : 'Institution requests resume tomorrow.';
+        this.detail.replaceChildren(heading, [sources, next].filter(Boolean).join(' '), why);
     }
 
-    async review({ papers, skipped, canRetry }: Discovery, remaining: () => number | null, retry: () => void, start: (chosen: Paper[]) => void,
-        guidance = 'Beaver checks free sources for every selected paper first.', usesLibrary?: (paper: Paper) => boolean) {
+    async review({ papers, skipped, skippedItems, canRetry }: Discovery, remaining: () => number | null, retry: () => void,
+        start: (chosen: Paper[]) => void, access: ReviewAccess = {}) {
         const size = papers.length;
-        this.title.textContent = size ? `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF` : 'No eligible papers';
         const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
         this.body.replaceChildren();
+        this.detail.className = '';
         if (skippedCount) {
-            const summary = this.node('p');
+            const group = this.node('details');
+            group.open = !size;
+            const summary = this.node('summary');
             summary.className = 'skipped';
             summary.append(this.node('strong', `${skippedCount} skipped`), this.node('span', reasons));
-            this.body.append(summary);
+            group.append(summary);
+            for (const [index, { title, reason }] of skippedItems.entries()) {
+                if (index && index % 100 === 0) {
+                    await systemDelay(0);
+                    if (this.doc.defaultView?.closed || !this.body.isConnected) return;
+                }
+                const row = this.node('div');
+                row.className = 'skip-item';
+                row.append(this.node('b', title), this.node('small', reason));
+                group.append(row);
+            }
+            this.body.append(skippedItems.length ? group : summary);
         }
         const again = this.button('Check again', retry);
         if (!size) {
-            this.detail.textContent = skippedCount ? '' : 'There are no papers to check.';
+            const allAttached = skipped.size === 1 && skipped.has(attached);
+            const noDoi = skipped.size === 1 && skipped.has('No valid DOI');
+            this.title.textContent = allAttached ? (skippedCount === 1 ? 'This paper already has an attachment' : `All ${skippedCount} papers already have attachments`)
+                : noDoi ? (skippedCount === 1 ? 'This paper needs a valid DOI' : 'These papers need valid DOIs')
+                : skipped.size === 1 ? [...skipped.keys()][0] : 'No papers to search';
+            this.detail.textContent = noDoi ? 'Add the DOI in Zotero, then check again.'
+                : skipped.has('Unsupported item type') ? 'Select journal articles, conference papers or preprints with a DOI.'
+                : skippedCount ? '' : 'There are no papers to check.';
             const done = this.button('Done', this.close, true);
-            this.footer.replaceChildren(again, done);
+            this.footer.replaceChildren(...(canRetry || skipped.has('No valid DOI') || skipped.has('Download in progress') ? [again] : []), done);
             done.focus();
             return;
         }
+        this.title.textContent = `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF`;
         const boxes: HTMLInputElement[] = [];
         const all = this.node('input');
         all.type = 'checkbox';
@@ -167,8 +224,13 @@ export class SelectionView {
             const n = boxes.filter(box => box.checked).length;
             selected.textContent = `${n} of ${size} selected`;
             find.disabled = !n;
-            const requests = usesLibrary ? papers.filter((p, i) => boxes[i].checked && usesLibrary(p)).length : n;
-            this.allowance(remaining(), requests, guidance);
+            const count = (uses?: (paper: Paper) => boolean) => uses ? papers.filter((p, i) => boxes[i].checked && uses(p)).length : n;
+            const requests = count(access.usesInstitution);
+            const vpn = access.vpn?.();
+            if (requests && vpn) {
+                this.detail.className = 'review-allowance';
+                this.detail.textContent = 'Connect to your university VPN before starting the search.';
+            } else this.allowance(remaining(), requests, count(access.usesFree), n, vpn ? undefined : access.connect);
             all.checked = n === size;
             all.indeterminate = n > 0 && n < size;
         };
@@ -200,10 +262,10 @@ export class SelectionView {
         this.refreshReview = undefined;
         this.detail.className = 'current-paper';
         this.detail.textContent = '';
-        this.title.textContent = 'Waiting for PDF retrieval…';
+        this.root.setAttribute('data-running', 'true');
+        this.title.textContent = 'Starting PDF search…';
         this.body.replaceChildren();
         this.progress.hidden = papers.length < 2;
-        this.progress.setAttribute('aria-valuemax', String(papers.length));
         this.progress.style.setProperty('--papers', String(papers.length));
         for (const paper of papers) {
             const element = this.node('span');
@@ -217,33 +279,33 @@ export class SelectionView {
         this.stop.focus();
     }
 
-    complete(paper: Paper, added: boolean) {
+    complete(paper: Paper, added: boolean, existing = false) {
         const segment = this.segments.get(paper);
         if (!segment) return;
-        const state = added ? 'added' : 'failed';
+        const state = existing ? 'existing' : added ? 'added' : 'failed';
         if (segment.dataset.state !== state) segment.dataset.state = state;
     }
 
     waiting(done: number, saved: number, status: string) {
         this.panel();
-        this.title.textContent = status;
+        if (this.title.textContent !== status) this.title.textContent = status;
         this.updateProgress(done, saved);
         this.detail.textContent = '';
         this.detail.removeAttribute('title');
     }
 
-    advance(paper: Paper, done: number, saved: number, browser = false, status = 'Checking free sources') {
-        this.title.textContent = status;
+    advance(paper: Paper, done: number, saved: number, browser = false, status = 'Checking free sources', institutionTotal?: number) {
+        if (this.title.textContent !== status) this.title.textContent = status;
         if (this.current !== paper) {
             this.detail.replaceChildren(this.node('strong', 'Current paper'), this.node('cite', paper.title));
             this.detail.title = paper.title;
         }
-        this.updateProgress(done, saved, paper);
+        this.updateProgress(done, saved, paper, institutionTotal);
         if (browser) this.doc.documentElement.setAttribute('data-selection', 'browser');
         else this.panel();
     }
 
-    private updateProgress(done: number, saved: number, current?: Paper) {
+    private updateProgress(done: number, saved: number, current?: Paper, institutionTotal?: number) {
         // A free search can leave a paper waiting for a second pass through the library.
         if (this.current !== current) {
             const previous = this.current && this.segments.get(this.current);
@@ -252,12 +314,18 @@ export class SelectionView {
             if (active) active.dataset.state = 'current';
             this.current = current;
         }
-        this.count.textContent = `${done} of ${this.segments.size} finished · ${saved} saved`;
+        const total = institutionTotal ?? this.segments.size;
+        // Papers still to resolve can outnumber the requests left today.
+        const left = total - done;
+        const progress = institutionTotal ? `${left} ${left === 1 ? 'paper' : 'papers'} left` : `${done} of ${total} checked`;
+        this.count.textContent = `${progress} · ${saved} saved`;
+        this.progress.setAttribute('aria-valuemax', String(total));
         this.progress.setAttribute('aria-valuenow', String(done));
         this.progress.setAttribute('aria-valuetext', this.count.textContent);
     }
 
     stopping() {
+        this.panel();
         this.title.textContent = 'Stopping…';
         if (this.stop) this.stop.disabled = true;
     }
@@ -269,28 +337,55 @@ export class SelectionView {
         this.segments.clear();
         this.current = undefined;
         this.detail.className = '';
-        this.title.textContent = papers.length === 1 ? papers[0].outcome! : `${saved} of ${papers.length} PDFs saved`;
-        const hints = [];
-        if (papers.some(p => p.outcome === 'Daily limit reached')) hints.push('Library requests resume tomorrow.');
-        if (papers.some(p => p.outcome === 'Library link disabled')) hints.push('Check your library link in Beaver Settings.');
+        this.root.removeAttribute('data-running');
+        this.notice.textContent = '';
+        const single = papers.length === 1;
+        const counts = new Map<string, number>();
+        for (const { outcome } of papers) {
+            if (outcome && outcome !== 'Saved') counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+        }
+        const outcome = papers[0]?.outcome;
+        this.title.textContent = single ? outcome === 'Saved' ? 'PDF saved' : outcome === 'Stopped' ? 'Search stopped'
+            : outcome === attached ? 'PDF already attached' : outcome ?? 'Search finished'
+            : `${saved} of ${papers.length} PDFs saved`;
+        const hints: string[] = [];
+        if (!single && counts.size && !(counts.size === 1 && counts.has('Stopped'))) {
+            const labels: Record<string, string> = {
+                'No PDF found': 'not found', 'Daily limit reached': 'reached the daily limit',
+                'Sign-in needed': 'awaiting sign-in', 'Search failed': 'failed', 'Could not save PDF': 'could not be saved',
+                'DOI lookup failed': 'with a DOI lookup error', 'Sign-in timed out': 'with a sign-in timeout',
+            };
+            const summary = [...counts].map(([reason, n]) => `${n} ${labels[reason] ?? reason.toLowerCase()}`);
+            hints.push(summary.join(' · ') + '.');
+        }
+        if (counts.has('Daily limit reached')) hints.push('Institution requests resume tomorrow. Choose Try again to review unsaved papers.');
+        if (counts.has('Institution link disabled')) hints.push('Check your institution in Beaver Settings.');
+        if (counts.has('Sign-in timed out') || counts.has('Sign-in needed')) hints.push('Try again to sign in.');
         this.detail.textContent = hints.join(' ');
+        if (this.connect && papers.some(p => p.outcome !== 'Saved' && p.outcome !== attached)) {
+            this.detail.append(' ', this.connectButton(this.connect));
+        }
         this.detail.removeAttribute('title');
         this.body.replaceChildren();
         this.body.tabIndex = 0;
-        const stopped = papers.filter(p => p.outcome === 'Cancelled');
+        const stopped = single ? [] : papers.filter(p => p.outcome === 'Stopped');
         for (const paper of papers) if (paper.outcome === 'Saved') this.body.append(this.row(paper));
         for (const paper of papers) {
-            if (paper.outcome !== 'Saved' && paper.outcome !== 'Cancelled') this.body.append(this.row(paper));
+            if (paper.outcome !== 'Saved' && (single || paper.outcome !== 'Stopped')) this.body.append(this.row(paper));
         }
         if (stopped.length) {
             const group = this.node('details');
-            group.append(this.node('summary', `${stopped.length} cancelled`));
+            group.append(this.node('summary', `${stopped.length} stopped`));
+            group.open = stopped.length === papers.length;
             for (const paper of stopped) group.append(this.row(paper));
             this.body.append(group);
         }
         this.body.scrollTop = 0;
         const done = this.button('Done', this.close, true);
-        this.footer.replaceChildren(done);
+        const retry = this.retry;
+        const eligible = papers.filter(p => p.outcome !== 'Saved' && p.outcome !== attached && p.outcome !== 'No longer available');
+        this.footer.replaceChildren(...(retry && eligible.length
+            ? [this.button(`Try again (${eligible.length})`, () => retry(eligible))] : []), done);
         done.focus();
     }
 }

@@ -1,8 +1,8 @@
 import { openCheckWindow } from './checkWindow';
 import { LIBRARY_TARGET_ID } from './library/link';
 import type { createLibraryAccess } from './library/zotero';
-import { attached } from './selection';
-import { importedPapers } from './selectionInput';
+import { attached, type Paper } from './selection';
+import { paperReferences } from './selectionInput';
 import { libraryResult, presentSelection, takeTurn } from './selectionJob';
 import type { InstancePdfRecovery, PdfRecoveryItemRef, PdfRecoveryJobItem } from './service';
 import { pdfRecoverySite } from './sites';
@@ -15,22 +15,34 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
     const refs = new Map(items.map(item => [id(item), item]));
     const libraryItems = new Set(items.filter(item => item.siteHost === LIBRARY_TARGET_ID
         || item.fallbacks?.some(copy => copy.siteHost === LIBRARY_TARGET_ID)).map(id));
+    // Only add a new fallback when the user sets up access from this checklist.
+    const startedDisconnected = !library.connected() && library.kind() !== 'vpn';
+    const usesLibrary = (paper: Paper) => libraryItems.has(id(paper))
+        || (startedDisconnected && !!paper.doi && (library.connected() || library.kind() === 'vpn'));
     const panel = library.selection;
-    await presentSelection(importedPapers(items), library, {
+    await presentSelection(paperReferences(items), library, {
         hasRoute: true,
-        guidance: 'Beaver will retry the sources available for the selected papers.',
-        usesLibrary: paper => libraryItems.has(id(paper)),
-        remaining: () => library.connected() && libraryItems.size ? library.remainingToday() : null,
+        usesFree: paper => {
+            const item = refs.get(id(paper))!;
+            return item.siteHost !== LIBRARY_TARGET_ID || !!item.fallbacks?.some(copy => copy.siteHost !== LIBRARY_TARGET_ID);
+        },
+        usesLibrary,
+        remaining: () => library.connected() ? library.remainingToday() : null,
         async run(papers, view, signal) {
             const chosen = new Map(papers.map(paper => [id(paper), paper]));
             const outcomes = new Map<string, string>();
             const version = library.connectionVersion;
-            let interrupted = 'Not tried';
-            const job = await recovery.runCard(key, papers.map(paper => refs.get(id(paper))!), {
+            let interrupted = 'Institution not tried';
+            const requests = papers.map(paper => {
+                const item = refs.get(id(paper))!;
+                if (!usesLibrary(paper) || libraryItems.has(id(paper))) return item;
+                return { ...item, fallbacks: [...(item.fallbacks ?? []), { siteHost: LIBRARY_TARGET_ID }] };
+            });
+            const job = await recovery.runCard(key, requests, {
                 signal,
                 openCheck: (url, site) => openCheckWindow(url, site, panel.openPublisher()),
                 libraryTurn: async run => {
-                    const entered = await takeTurn(signal, library.useSelectionPanel, async () => {
+                    const entered = await takeTurn(signal, task => library.useSelectionPanel(task, signal), async () => {
                         if (library.connectionVersion !== version) return;
                         await run();
                     });
@@ -49,17 +61,25 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                     let done = 0;
                     let saved = 0;
                     for (const item of entries) {
+                        // A fallback can fail before its own download starts.
+                        if (item.state === 'waiting') outcomes.delete(id(item));
                         if (item.state !== 'added' && item.state !== 'failed') continue;
                         done++;
-                        if (item.state === 'added' && outcomes.get(id(item)) === 'Saved') saved++;
-                        view.complete(chosen.get(id(item))!, item.state === 'added');
+                        const created = item.state === 'added' && outcomes.get(id(item)) === 'Saved';
+                        if (created) saved++;
+                        view.complete(chosen.get(id(item))!, created, item.state === 'added' && !created);
                     }
                     const current = entries.find(item => item.state === 'downloading')
                         ?? entries.find(item => item.state === 'waiting' && item.siteHost === snapshot.checking?.host);
-                    if (!current) return view.waiting(done, saved, 'Finding PDFs…');
-                    const status = current.siteHost === LIBRARY_TARGET_ID ? 'Checking library access'
+                    if (!current) {
+                        const waiting = entries.some(item => item.state === 'waiting' && item.siteHost !== LIBRARY_TARGET_ID);
+                        return view.waiting(done, saved, snapshot.queued ? 'Waiting for another PDF search to finish…'
+                            : waiting ? 'Checking free sources' : 'Waiting for institution access…');
+                    }
+                    const status = current.siteHost === LIBRARY_TARGET_ID ? 'Checking institution access'
                         : `Checking ${pdfRecoverySite(current.siteHost)?.name ?? 'the publisher site'}`;
-                    view.advance(chosen.get(id(current))!, done, saved, !!snapshot.checking, status);
+                    view.advance(chosen.get(id(current))!, done, saved, !!snapshot.checking, status,
+                        current.siteHost === LIBRARY_TARGET_ID ? entries.length : undefined);
                 },
             });
             if (!view.open()) return;
@@ -74,9 +94,9 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                     if (paper.outcome === 'Saved') paper.source = entry.siteHost === LIBRARY_TARGET_ID
                         ? library.kind() === 'vpn' ? 'Network' : 'Institution' : 'Publisher or repository';
                 } else if (entry.state === 'failed') paper.outcome = outcome ?? 'Search failed';
-                else if (signal.aborted || job?.phase === 'cancelled') paper.outcome = 'Cancelled';
-                else if (entry.siteHost !== LIBRARY_TARGET_ID) paper.outcome = 'Not tried';
-                else if (job?.signInTimedOut) paper.outcome = 'Sign-in needed';
+                else if (signal.aborted || job?.phase === 'cancelled') paper.outcome = 'Stopped';
+                else if (entry.siteHost !== LIBRARY_TARGET_ID) paper.outcome = 'Publisher check incomplete';
+                else if (job?.signInTimedOut) paper.outcome = 'Sign-in timed out';
                 else paper.outcome = interrupted;
             }
             panel.clearPage();

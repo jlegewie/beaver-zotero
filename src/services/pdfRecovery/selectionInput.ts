@@ -36,10 +36,10 @@ export function collectionItems(collections: Zotero.Collection[]): Selection {
     };
 }
 
-/** Resolve the card's references locally, retaining the intent of the original click. */
-export function importedPapers(refs: PdfRecoveryItemRef[]): Selection {
+/** Resolve import or retry references locally, retaining the intent of the original click. */
+export function paperReferences(refs: PdfRecoveryItemRef[], label = refs.length === 1 ? 'Imported paper' : 'Imported papers'): Selection {
     return {
-        label: refs.length === 1 ? 'Imported paper' : 'Imported papers',
+        label,
         intent: refs.length === 1 ? 'single' : 'batch',
         async *read(generation, signal) {
             for (let i = 0; i < refs.length && !signal.aborted; i += 50) {

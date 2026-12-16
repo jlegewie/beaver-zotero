@@ -14,7 +14,7 @@ import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
 import { getCardPdfs } from './cardSelection';
-import { findMissing } from './selectionJob';
+import { findMissing, sourceProblem } from './selectionJob';
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
@@ -92,7 +92,7 @@ async function fetchLibraryPdf(
         if (!doi || !library.connected()) return { status: 'failed', challenged: false };
         const title = String(item.getField('title') || '') || null;
         const element = await options.window.browser();
-        if (!element) return { status: 'failed', challenged: false };
+        if (!element) return { status: 'failed', challenged: false, reason: 'browser_unavailable' };
         const browser = windowSiteBrowser(element);
         // Saved within the attempt, so the window counts a PDF only once Zotero has it.
         const attempt = history.library(library);
@@ -133,6 +133,7 @@ async function fetchLibraryPdf(
         }
         if (!received) attempt.record(result);
         return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check',
+            detail: result.status === 'failed' ? result.detail : undefined,
             reason: received ? 'not_saved' : result.status === 'failed' ? result.reason : result.status };
     } catch {
         logger('pdfRecovery: PDF fetch failed', 2);
@@ -156,6 +157,8 @@ async function fetchRecoveryPdf(
 ): Promise<PdfRecoveryFetchResult> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     const diagnostics = createPdfFetchDiagnostics();
+    let saving = false;
+    let threw = false;
     try {
         try {
             assertAccess();
@@ -173,7 +176,7 @@ async function fetchRecoveryPdf(
         }
         // The window's download goes in the window or not at all.
         const window = options.window ? await options.window.browser() : undefined;
-        if (options.window && !window) return { status: 'failed', challenged: false };
+        if (options.window && !window) return { status: 'failed', challenged: false, reason: 'browser_unavailable' };
         // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
         const source: PdfSource = site?.pdfLink
             ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl, version: ref.version })
@@ -181,7 +184,11 @@ async function fetchRecoveryPdf(
             : zoteroResolverSource(buildPdfResolvers(item, {}), { userAsked: !site });
         let outcome;
         try {
-            outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
+            outcome = await fetchPdfAttachment(item, [async context => {
+                const file = await source(context);
+                saving = !!file;
+                return file;
+            }], signal, assertAccess, diagnostics);
         } finally {
             history.sources(diagnostics, !outcome);
         }
@@ -193,10 +200,16 @@ async function fetchRecoveryPdf(
             return { status: 'added', attachmentKey: outcome.attachment.key, created: 'accessMethod' in outcome, downloaded: 'accessMethod' in outcome && fromSite };
         }
     } catch (error) {
+        threw = true;
         logger('pdfRecovery: PDF fetch failed', 2);
     }
     // Only the site's own check asks for the site's window.
-    return { status: 'failed', challenged: !!site && [...diagnostics.challengedHosts()].some((host) => pdfRecoverySite(host) === site) };
+    const challenged = !!site && [...diagnostics.challengedHosts()].some(host => pdfRecoverySite(host) === site);
+    const failure = diagnostics.failureReason({ threw });
+    if (signal.aborted) return { status: 'unavailable' };
+    const reason = saving ? 'not_saved' : challenged ? 'needs_check'
+        : threw || sourceProblem(failure) ? failure : 'no_pdf';
+    return { status: 'failed', challenged, reason };
 }
 
 export function createInstancePdfRecovery(): InstancePdfRecovery {

@@ -3,6 +3,7 @@
  * its hidden browser for attempts that ask nothing of the user, and its window (`LibraryPanel`) for the user's.
  */
 
+import { openLibrarySettings } from '../../../ui/openPreferencesWindow';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref, setPref } from '../../../utils/prefs';
 import { systemDelay } from '../../../utils/systemTimers';
@@ -166,10 +167,10 @@ export function createLibraryAccess() {
     settings?.start(library);
     const access = library;
     return Object.assign(access, {
-        standard, selection,
+        standard, selection, openLibrarySettings,
         /** Only the owner of the library queue can direct sign-in to its own window. */
-        useSelectionPanel: (run: () => Promise<void>) => access.exclusive(async () => {
-            if (standard.focusIfOpen()) return;
+        useSelectionPanel: (run: () => Promise<void>, signal?: AbortSignal) => access.exclusive(async () => {
+            if (signal?.aborted || standard.focusIfOpen()) return;
             panel = selection;
             try {
                 await run();

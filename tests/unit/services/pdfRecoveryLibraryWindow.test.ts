@@ -32,6 +32,7 @@ function fakeWindow() {
         const own: Record<string, Array<() => void>> = {};
         const attributes = new Map<string, string>();
         return {
+            hasAttribute: (key: string) => attributes.has(key),
             hidden: false, textContent: '', style: {}, append: vi.fn(), replaceChildren: vi.fn(), parentElement: null,
             setAttribute: vi.fn((key: string, value: string) => attributes.set(key, value)),
             getAttribute: (key: string) => attributes.get(key) ?? null,
@@ -49,7 +50,7 @@ function fakeWindow() {
             getElementById: (id: string) => (nodes[id] ??= node()),
             createElementNS: () => node(),
             createXULElement: () => (win.browser = {
-                setAttribute: vi.fn(),
+                setAttribute: vi.fn(), remove: vi.fn(),
                 browsingContext: {},
                 currentURI: null as any,
                 securityUI: { state: 0 },
@@ -96,6 +97,37 @@ describe('LibraryPanel', () => {
         resetSession: vi.fn(),
         // A proxied page shows as its publisher's.
         displayHost: (host: string) => (host === 'www-wiley-com.ezproxy.example.edu' ? 'www.wiley.com' : host),
+    });
+
+    it('replaces reviews and reports but protects an active search and recreates the isolated browser on retry', async () => {
+        const host = panel();
+        const dismiss = vi.fn();
+        const opened = host.present(dismiss);
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        expect(await opened).toBe(win.document);
+        const original = win.browser;
+        const stop = vi.fn();
+        await host.present(stop);
+        expect(dismiss).toHaveBeenCalledOnce();
+        const main = win.document.getElementById('pdf-selection');
+        const notice = { textContent: '' };
+        main.querySelector = () => notice;
+        main.setAttribute('data-running', 'true');
+        expect(await host.present(vi.fn())).toBeNull();
+        expect(stop).not.toHaveBeenCalled();
+        expect(notice.textContent).toContain('already running');
+        const hold = host.hold({ timeoutMs: 45_000 });
+        host.render();
+        expect(win.document.getElementById('beaver-library-deadline').textContent).toContain('Times out in');
+        host.clearPage();
+        expect(hold.signal.aborted).toBe(true);
+        expect(original.remove).toHaveBeenCalledOnce();
+        main.removeAttribute('data-running');
+        expect(await host.present(vi.fn())).toBe(win.document);
+        expect(stop).toHaveBeenCalledOnce();
+        expect(win.browser).not.toBe(original);
+        expect(win.browser.setAttribute).toHaveBeenCalledWith('usercontextid', '4000001');
+        expect(await host.hold({ timeoutMs: 10_000 }).browser()).toBe(win.browser);
     });
 
     it('sets the window up once its own document loads, not ending the hold when the blank one unloads', async () => {
