@@ -1,0 +1,1221 @@
+// @vitest-environment jsdom
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
+import { BeaverDB } from '../../../src/services/database';
+import { triedLocally } from '../../../src/services/pdfRecovery/historyEvidence';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { discover, recheck, type Paper } from '../../../src/services/pdfRecovery/selection';
+import { collectionItems, selectedItems } from '../../../src/services/pdfRecovery/selectionInput';
+import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/types';
+import { findMissing, libraryResult, retrieve } from '../../../src/services/pdfRecovery/selectionJob';
+import * as checks from '../../../src/services/pdfRecovery/checkWindow';
+import { getCardPdfs } from '../../../src/services/pdfRecovery/cardSelection';
+import { InstancePdfRecovery, type PdfRecoveryDeps } from '../../../src/services/pdfRecovery/service';
+import { SelectionView } from '../../../src/services/pdfRecovery/selectionView';
+
+const mock = vi.hoisted(() => ({ download: vi.fn(), report: vi.fn(), resolved: vi.fn(), save: vi.fn(), read: vi.fn(), busy: vi.fn() }));
+vi.mock('../../../src/services/pdfAttachmentFetch', () => ({
+    fetchPdfAttachment: mock.download, zoteroResolverSource: () => vi.fn(),
+}));
+vi.mock('../../../src/utils/backgroundTasks', () => ({ isPdfFetchInProgress: mock.busy }));
+vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({ agentActionsService: { reportPdfFetch: mock.report, reportAttachmentResolved: mock.resolved } }));
+
+const route = '11111111-1111-4111-8111-111111111111';
+const pdf = (key: string) => ({ key, isAttachment: () => true, attachmentContentType: 'application/pdf' });
+let items: any[];
+let files: any[];
+let generation: number;
+let library: any;
+let controller: AbortController;
+let fixture: any;
+let view: SelectionView;
+const paper = (key: string, fields: Record<string, string> = {}) => ({
+    libraryID: 1, key, itemType: 'journalArticle', deleted: false, isRegularItem: () => true,
+    getField: (field: string) => ({ DOI: '10.1234/' + key, firstCreator: 'Green', date: '2025-01', title: key, ...fields })[field],
+    getAttachments: () => [] as number[],
+});
+const collection = (members: any[]) => ({ name: 'Reading', libraryID: 1, loadDataType: vi.fn(), getChildItems: () => members });
+const check = () => discover(selectedItems(items), 1, controller.signal);
+const buttons = () => Array.from(document.querySelectorAll('#pdf-selection button')) as HTMLButtonElement[];
+const run = (papers: Paper[], fetch = vi.fn()) => {
+    view.working(papers);
+    return retrieve(papers, fixture, library, fetch, view, controller.signal, 1, library.connected() ? 1 : undefined);
+};
+const progress = () => Array.from(document.querySelectorAll('.paper-progress .bl-segment'),
+    segment => (segment as HTMLElement).dataset.state ?? 'pending');
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    generation = 1;
+    controller = new AbortController();
+    files = [];
+    items = [paper('A'), paper('B'), paper('C')];
+    const get = (_id: number, key: string) => items.find(item => item.key === key);
+    vi.stubGlobal('Zotero', {
+        Users: { getLocalUserKey: () => 'profile', getCurrentUserID: () => 1 },
+        Beaver: { db: { pdfHistory: { save: mock.save, read: mock.read } }, runtime: { publish: vi.fn() },
+            account: { userId: 'test', getGeneration: () => generation, getSnapshot: () => ({ session: {} }), subscribe: vi.fn() },
+            libraryScopeInitialized: true, searchableLibraryIds: [1] },
+        Items: {
+            getByLibraryAndKey: get, getByLibraryAndKeyAsync: get, loadDataTypes: vi.fn().mockResolvedValue(undefined),
+            getIDFromLibraryAndKey: (_: number, key: string) => 1000 + items.findIndex(item => item.key === key),
+            getAsync: async (ids: number[]) => ids.map(id => files[id]), get: (id: number) => id >= 1000 ? items[id - 1000] : files[id],
+        },
+        Utilities: { cleanDOI: (doi: string) => /^10\.\d{4}\/\S+$/.test(doi) && doi },
+        Libraries: { get: () => ({ editable: true, filesEditable: true }), userLibraryID: 1 },
+        Attachments: { getFileResolvers: () => [], LINK_MODE_LINKED_URL: 3 },
+    });
+    document.body.innerHTML = '<main id="pdf-selection"></main><button id="pdf-stop"></button><span id="beaver-library-footer-text"></span>';
+    view = new SelectionView(document, 'Reading', vi.fn(), vi.fn());
+    library = {
+        name: () => 'Example University', settings: { activeId: route }, state: () => 'unknown', connected: () => true, kind: () => 'saml', remainingToday: () => 1, dailyLimitReached: () => false,
+        connectionVersion: 1, useSelectionPanel: (run: any) => run(),
+        selection: { setPinned: vi.fn().mockResolvedValue(true), clearPage: vi.fn(), close: vi.fn(), focusIfOpen: vi.fn(), present: () => document },
+        standard: { focusIfOpen: vi.fn() },
+        openWindow: vi.fn(() => ({ window: { keepOpen: vi.fn(), close: vi.fn(), signal: controller.signal } })),
+    };
+    fixture = { runSelection: (run: any) => run() };
+    mock.save.mockResolvedValue(undefined);
+    mock.read.mockResolvedValue(new Map());
+    mock.download.mockImplementation(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.recordSourceAttempt('doi', 'example.org', { status: 404 });
+        return { attachment: null };
+    });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it('checks overlapping collections locally in bounded groups, including Extra and supplementary files', async () => {
+    const extra = paper('Extra', { DOI: 'invalid', extra: 'Other: text\nDOI: 10.2345/valid' });
+    extra.getAttachments = () => [0, 1];
+    files = ['text/html', 'text/csv'].map(attachmentContentType => ({ attachmentContentType, isAttachment: () => true }));
+    items = [extra, ...Array.from({ length: 120 }, (_, i) => paper(String(i)))];
+    const result = await discover(collectionItems([collection(items), collection([extra])] as any), 1, controller.signal);
+    expect(result.papers).toHaveLength(121);
+    expect(result.papers[0]).toMatchObject({ doi: '10.2345/valid', byline: 'Green · 2025' });
+    expect(vi.mocked(Zotero.Items.loadDataTypes).mock.calls.every(([batch]) => batch.length <= 50)).toBe(true);
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('gives Zotero the valid DOI from Extra for free sources without changing the parent', async () => {
+    items = [paper('Extra', { DOI: 'invalid', extra: 'DOI: 10.2345/valid' })];
+    const doi = vi.fn();
+    Object.assign(Zotero.Attachments, { getFileResolvers(item: Zotero.Item) { doi(item.getField('DOI')); return []; } });
+    library.connected = () => false;
+    await run((await check()).papers);
+    expect(doi).toHaveBeenCalledWith('10.2345/valid');
+    expect(items[0].getField('DOI')).toBe('invalid');
+    expect(mock.download.mock.calls[0][0]).toBe(items[0]);
+});
+
+it('rejects trash, invalid DOI, unsupported types, missing linked files, pending sync, incomplete reads and competing downloads', async () => {
+    items = [paper('A', { DOI: '' }), paper('B'), paper('C'), paper('D'), paper('E'), paper('F'), paper('G')];
+    items[1].deleted = true;
+    items[2].itemType = 'book';
+    files = [1, 2].map(attachmentLinkMode => ({ attachmentLinkMode, attachmentContentType: 'application/x-pdf', isAttachment: () => true, fileExists: () => false }));
+    for (const i of [3, 4, 5]) items[i].getAttachments = () => [i - 3];
+    mock.busy.mockImplementation((_, key) => key === 'G');
+    const { papers, skipped } = await check();
+    expect(papers).toEqual([]);
+    expect(Object.fromEntries(skipped)).toEqual({ 'No valid DOI': 1, 'In Trash': 1, 'Unsupported item type': 1,
+        'Already attached': 2, 'Could not check attachments': 1, 'Download in progress': 1 });
+});
+
+it('revalidates account, library scope, writing, files, DOI and activity after review', async () => {
+    const [a] = (await check()).papers;
+    generation++;
+    expect(await recheck(a, 1)).toContain('Sign in');
+    generation--;
+    Zotero.Beaver.searchableLibraryIds = [];
+    expect(await recheck(a, 1)).toBe('Zotero library excluded');
+    Zotero.Beaver.searchableLibraryIds = [1];
+    const get = vi.spyOn(Zotero.Libraries, 'get').mockReturnValueOnce({ editable: true, filesEditable: false } as any);
+    expect(await recheck(a, 1)).toContain('read-only');
+    get.mockRestore();
+    mock.busy.mockReturnValueOnce(true);
+    expect(await recheck(a, 1)).toBe('Download in progress');
+    items[0] = paper('A', { DOI: '10.2345/changed' });
+    expect(await recheck(a, 1)).toBe('DOI changed');
+    items[0] = paper('A');
+    items[0].getAttachments = () => [0];
+    files = [{ isAttachment: () => true, attachmentContentType: 'application/pdf' }];
+    await run([a]);
+    expect(a.outcome).toBe('Already attached');
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('reviews a collection with one candidate and a mixed selection, lets the user cancel before searching', async () => {
+    for (const selection of [
+        collectionItems([collection([items[0]])] as any),
+        selectedItems([items[0], paper('D', { DOI: '' })]),
+        { label: 'From another source', intent: 'batch' as const, async *read() { yield [items[0]]; } },
+    ]) {
+        document.getElementById('pdf-selection')!.replaceChildren();
+        await findMissing(selection, fixture, library, vi.fn());
+        expect(document.querySelector('header')?.textContent).toContain(selection.label);
+        expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
+        expect(buttons().at(-1)?.textContent).toBe('Find PDF');
+        buttons().at(-2)?.click();
+    }
+    expect(library.selection.close).toHaveBeenCalledTimes(3);
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('skips confirmation for one explicit paper and focuses a competing job without taking it over', async () => {
+    library.standard.focusIfOpen.mockReturnValueOnce(true);
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(mock.download).not.toHaveBeenCalled();
+    mock.download.mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Saved'));
+    expect(mock.download).toHaveBeenCalledOnce();
+    expect(mock.read).not.toHaveBeenCalled();
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('takes a snapshot and keeps batch intent even after deduplication', async () => {
+    const input = [items[0], items[0]];
+    const source = selectedItems(input);
+    input.splice(0, 2, items[1]);
+    expect(source.intent).toBe('batch');
+    expect((await discover(source, 1, controller.signal)).papers.map(p => p.itemKey)).toEqual(['A']);
+});
+
+it('summarizes skipped items separately from the papers the user can select', async () => {
+    const found = await check();
+    found.skipped = new Map([['No valid DOI', 9], ['Already attached', 2], ['Unsupported item type', 3]]);
+    await view.review(found, () => null, vi.fn(), vi.fn());
+    expect(document.querySelector('.skipped strong')?.textContent).toBe('14 skipped');
+    expect(document.querySelector('.skipped span')?.textContent)
+        .toBe('No valid DOI (9) · Already attached (2) · Unsupported item type (3)');
+    expect(document.querySelector('footer strong')?.textContent).toBe('3 of 3 selected');
+});
+
+it('keeps every paper in place through the free pass and library fallback, then retires the bar', async () => {
+    const seen: string[][] = [];
+    const labels: string[] = [];
+    const fetch = vi.fn(async () => {
+        seen.push(progress());
+        labels.push(document.querySelector('.current-paper strong')!.textContent!);
+        return { status: 'failed', reason: 'no_pdf' };
+    });
+    mock.download.mockResolvedValueOnce({ attachment: null })
+        .mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    await run((await check()).papers, fetch);
+    expect(seen).toEqual([['current', 'added', 'checked'], ['failed', 'added', 'current']]);
+    expect(labels).toEqual(['Current paper', 'Current paper']);
+    expect(document.querySelector<HTMLElement>('[role="progressbar"]')?.hidden).toBe(true);
+    expect(document.querySelector('.current-paper')).toBeNull();
+});
+
+it('advances the title and count before a slow library recheck', async () => {
+    const { papers } = await check();
+    const get = Zotero.Items.getByLibraryAndKeyAsync;
+    const snapshots: unknown[] = [];
+    const fetch = vi.fn(async () => ({ status: 'added', downloaded: true }));
+    Zotero.Items.getByLibraryAndKeyAsync = async (libraryId, key) => {
+        if (fetch.mock.calls.length === 1 && key === 'B') {
+            snapshots.push([document.querySelector('cite')?.textContent, progress(), document.querySelector('footer strong')?.textContent]);
+        }
+        return get(libraryId, key);
+    };
+    await run(papers, fetch);
+    expect(snapshots).toEqual([['B', ['added', 'current', 'checked'], '2 papers left · 1 saved']]);
+});
+
+it('preselects every paper and updates the warning, count and action at the limit and at zero selected', async () => {
+    const found = await check();
+    const start = vi.fn();
+    await view.review(found, () => 1, vi.fn(), start);
+    const boxes = document.querySelectorAll<HTMLInputElement>('input');
+    const count = () => document.querySelector('footer strong')?.textContent;
+    const warning = () => document.querySelector('.allowance-warning')?.textContent;
+    expect(count()).toBe('3 of 3 selected');
+    expect(warning()).toContain('1 PDF request left through your institution today');
+    expect(warning()).toContain(`${LIBRARY_DAILY_LIMIT} PDF requests`);
+    expect(warning()).toContain('Failed attempts count');
+    expect(warning()).toContain('3 papers for free copies');
+    expect(boxes[0].checked).toBe(true);
+    const find = buttons().at(-1)!;
+    boxes[0].click();
+    expect(count()).toBe('0 of 3 selected');
+    expect(find.disabled).toBe(true);
+    find.click();
+    expect(start).not.toHaveBeenCalled();
+    boxes[3].click();
+    expect(count()).toBe('1 of 3 selected');
+    expect(find.textContent).toBe('Find PDF');
+    expect(warning()).toBeUndefined();
+    expect(boxes[0].indeterminate).toBe(true);
+    boxes[2].click();
+    expect(warning()).toBeDefined();
+    expect(count()).toBe('2 of 3 selected');
+    expect(find.textContent).toBe('Find PDFs');
+    find.click();
+    expect(start).toHaveBeenCalledWith(found.papers.slice(1));
+});
+
+it('checks a large batch for free copies with no institution and no warning', async () => {
+    items = Array.from({ length: 125 }, (_, i) => paper(String(i)));
+    library.connected = () => false;
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(mock.read).toHaveBeenCalledOnce();
+    expect(mock.read.mock.calls[0][0]).toHaveLength(125);
+    expect(document.querySelectorAll('.paper input:checked')).toHaveLength(125);
+    expect(document.querySelector('footer strong')?.textContent).toBe('125 of 125 selected');
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    expect(document.body.textContent).not.toContain('institution request');
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('reflects an exhausted allowance during review and still checks every free source without opening sign-in', async () => {
+    let remaining = 3;
+    library.remainingToday = () => remaining;
+    library.dailyLimitReached = () => remaining === 0;
+    const fetch = vi.fn();
+    await findMissing(selectedItems(items), fixture, library, fetch);
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    expect(document.body.textContent).toContain('then try Example University. You have 3 PDF requests left today');
+    remaining = 0;
+    window.dispatchEvent(new Event('focus'));
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('Daily limit reached for Example University');
+    expect(document.querySelectorAll('.paper input:checked')).toHaveLength(3);
+    mock.download.mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(mock.download).toHaveBeenCalledTimes(3);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(library.openWindow).not.toHaveBeenCalled();
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    expect(Array.from(document.querySelectorAll('.paper strong'), el => el?.textContent)).toEqual(['Saved', 'Daily limit reached', 'Daily limit reached']);
+    expect(document.body.textContent).toContain('You can try Example University again tomorrow');
+    expect(mock.save).toHaveBeenCalledTimes(3);
+    expect(mock.save.mock.calls[1][1]).toMatchObject({
+        library_outcome: 'daily_limit', library_skipped: true, failure_reason: 'not_found',
+    });
+});
+
+it('finishes free searches before the library, rechecks allowance and credits only actual saves', async () => {
+    const papers = (await check()).papers;
+    mock.download.mockResolvedValueOnce({ attachment: null }).mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    const fetch = vi.fn(async () => {
+        expect(mock.download).toHaveBeenCalledTimes(3);
+        library.dailyLimitReached = () => true;
+        return { status: 'added', downloaded: false };
+    });
+    await run(papers, fetch);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(papers.map(p => p.outcome)).toEqual(['Already attached', 'Saved', 'Daily limit reached']);
+    expect(document.querySelector('h1')!.textContent).toBe('1 of 3 PDFs saved');
+    expect(mock.save.mock.calls.find(([target]) => target.itemKey === 'A')?.[1].failure_reason).toBe('attachment_present');
+    expect(mock.report).not.toHaveBeenCalled();
+});
+
+it('uses the allowance at confirmation and distinguishes failed saves from skipped requests', async () => {
+    const fetch = vi.fn(async () => {
+        library.dailyLimitReached = () => true;
+        return { status: 'failed' as const, challenged: false, reason: 'not_saved' };
+    });
+    library.connected = () => false;
+    await findMissing(selectedItems(items), fixture, library, fetch);
+    library.connected = () => true;
+    library.connectionVersion++;
+    window.dispatchEvent(new Event('focus'));
+    expect(document.querySelector('.allowance-warning')).not.toBeNull();
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(Array.from(document.querySelectorAll('.paper strong'), el => el?.textContent)).toEqual(['Could not save PDF', 'Daily limit reached', 'Daily limit reached']);
+    expect(document.body.textContent).toContain('You can try Example University again tomorrow');
+});
+
+it('keeps an in-flight save after stop, leaves remaining work cancelled and never starts sign-in', async () => {
+    const papers = (await check()).papers;
+    mock.download.mockImplementationOnce(async () => {
+        controller.abort();
+        return { attachment: pdf('SAVED'), accessMethod: 'oa' };
+    });
+    await run(papers);
+    expect(papers.map(p => p.outcome)).toEqual(['Saved', 'Stopped', 'Stopped']);
+    expect(mock.save).toHaveBeenCalledOnce();
+    expect(mock.save.mock.calls[0][1]).toMatchObject({ status: 'saved', attachment_key: 'SAVED' });
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('offers a publisher check even if a later free resolver throws', async () => {
+    Object.assign(Zotero, { VersionHeader: { getPlainFirefoxUA: vi.fn() }, openInViewer: vi.fn() });
+    library.connected = () => false;
+    library.selection.publisher = vi.fn().mockResolvedValue(undefined);
+    fixture.probe = vi.fn((_site, task) => task());
+    mock.download.mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.recordSourceAttempt('doi', 'www.sciencedirect.com', Error('BrowserRequest: challenge'));
+        diagnostics.markTimeout();
+        throw Error('Resolver timed out');
+    });
+    const [a] = (await check()).papers;
+    await run([a]);
+    expect(a.outcome).toBe('Publisher check incomplete');
+    expect(library.selection.publisher).toHaveBeenCalledOnce();
+    expect(mock.save).toHaveBeenCalledOnce();
+    expect(mock.save.mock.calls[0][1].attempts[0].outcome).toBe('bot_challenge');
+});
+
+it('appends a successful retry without overwriting the challenge that preceded a timeout', async () => {
+    Object.assign(Zotero, { VersionHeader: { getPlainFirefoxUA: vi.fn() }, openInViewer: vi.fn() });
+    library.connected = () => false;
+    library.selection.publisher = (run: (browser: object) => Promise<unknown>) => run({});
+    fixture.probe = (_site: unknown, task: () => Promise<unknown>) => task();
+    mock.download.mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.onAccessMethodStart('doi');
+        diagnostics.onBeforeRequest('https://academic.oup.com/article');
+        diagnostics.onRequestError(Error('BrowserRequest: challenge'));
+        diagnostics.markTimeout();
+        throw Error('timeout');
+    }).mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.onAccessMethodStart('site_browser');
+        diagnostics.onBeforeRequest('https://academic.oup.com/file');
+        diagnostics.markSucceeded();
+        return { attachment: pdf('NEW'), accessMethod: 'site_browser' };
+    });
+    await run((await check()).papers.slice(0, 1));
+    expect(mock.save).toHaveBeenCalledOnce();
+    expect(mock.save.mock.calls[0][1]).toMatchObject({ status: 'saved', attempts: [
+        { access_method: 'doi', outcome: 'bot_challenge' }, { access_method: 'site_browser', outcome: 'ok' },
+    ] });
+});
+
+it('keeps a free-only batch free if a library connects during the search', async () => {
+    library.connected = () => false;
+    mock.download.mockImplementationOnce(async () => {
+        library.connectionVersion++;
+        library.connected = () => true;
+        return { attachment: null };
+    });
+    const papers = (await check()).papers;
+    await run(papers);
+    expect(papers.map(p => p.outcome)).toEqual(['No PDF found', 'No PDF found', 'No PDF found']);
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('reports save failures separately from misses and sign-in failures', async () => {
+    const papers = (await check()).papers;
+    const fetch = vi.fn().mockResolvedValueOnce({ status: 'failed', reason: 'not_saved' })
+        .mockResolvedValueOnce({ status: 'failed', reason: 'no_pdf' })
+        .mockResolvedValueOnce({ status: 'failed', reason: 'needs_sign_in' });
+    await run(papers, fetch);
+    expect(papers.map(p => p.outcome)).toEqual(['Could not save PDF', 'No PDF found', 'Sign-in needed']);
+});
+
+it('uses only positive evidence for review defaults and honors manual overrides even at zero allowance', async () => {
+    const failed = (reason: string, id = route, skipped = false, detail?: string) => ({
+        status: 'failed', failure_reason: reason, library_config_id: id, library_skipped: skipped, library_outcome: reason, library_detail: detail,
+        attempts: [{ access_method: 'library', library_config_id: id, outcome: reason, skipped, detail }],
+    });
+    const history = [
+        [], [{ status: 'cancelled', attempts: [] }], [failed('no_pdf', 'old')], [failed('no_pdf')],
+        [{ status: 'saved', attachment_key: 'GONE', attempts: [] }], [failed('needs_sign_in', route, true)],
+        [failed('no_pdf', route, false, 'timed_out')], [failed('daily_limit', route, true)],
+        [failed('no_pdf', 'old', false, 'timed_out'), failed('no_pdf')],
+    ];
+    items = history.map((_, i) => paper(String(i)));
+    mock.read.mockResolvedValue(new Map(history.map((rows, i) => ['1-' + i, rows])));
+    library.state = () => 'live';
+    library.dailyLimitReached = () => true;
+    library.remainingToday = () => 0;
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    const boxes = Array.from(document.querySelectorAll('.paper input')) as HTMLInputElement[];
+    expect(boxes.map(box => box.checked)).toEqual([true, true, true, false, false, true, true, true, false]);
+    expect(document.querySelector('footer strong')?.textContent).toBe('6 of 9 selected');
+    expect(document.body.textContent).toContain('New access through Example University');
+    expect(document.body.textContent).toContain('Access through Example University available again');
+    expect(document.body.textContent).toContain('temporary problem');
+    expect(document.body.textContent).toContain('Previously saved');
+    expect(document.body.textContent).not.toContain('daily_limit');
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+    const all = document.querySelector<HTMLInputElement>('aside input')!;
+    all.click();
+    all.click();
+    boxes[4].click();
+    window.dispatchEvent(new Event('focus'));
+    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 9 selected');
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(mock.save).toHaveBeenCalledOnce());
+    expect(mock.save.mock.calls[0][0].itemKey).toBe('4');
+});
+
+it('suggests a cleared daily gate without assuming sign-in has also cleared', async () => {
+    const skipped = (outcome: string) => [{
+        status: 'failed', library_skipped: true, library_outcome: outcome, failure_reason: 'not_found',
+        attempts: [{ access_method: 'library', library_config_id: route, outcome, skipped: true }],
+    }];
+    mock.read.mockResolvedValue(new Map([['1-A', skipped('daily_limit')], ['1-B', skipped('needs_sign_in')]]));
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    const rows = document.querySelectorAll('.paper');
+    expect(rows[0].textContent).toContain('available again');
+    expect(rows[1].textContent).not.toContain('available again');
+    expect(document.querySelectorAll('.paper input:checked')).toHaveLength(3);
+});
+
+it('leaves a settled free miss unchecked without treating an inconclusive search as exhausted', async () => {
+    library.connected = () => false;
+    const free = (failure_reason: string) => [{ status: 'failed', failure_reason, attempts: [{ access_method: 'doi', outcome: failure_reason }] }];
+    const mixed = { ...free('no_pdf')[0], library_outcome: 'no_pdf', library_config_id: route,
+        attempts: [...free('not_found')[0].attempts, { access_method: 'library', library_config_id: route, outcome: 'no_pdf' }] };
+    mock.read.mockResolvedValue(new Map([['1-A', free('no_pdf_found')], ['1-B', free('error')], ['1-C', [mixed]]]));
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 3 selected');
+    expect(document.querySelector('.paper')?.textContent).toContain('No PDF found last time');
+});
+
+it('keeps the full selection when local history is unavailable', async () => {
+    mock.read.mockRejectedValue(new Error('offline'));
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelectorAll('.paper input:checked')).toHaveLength(3);
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+const failLibrary = vi.fn(async (history) => {
+    const step = history.library(library);
+    step.hooks.onRequest();
+    step.record({ status: 'failed', reason: 'no_pdf', host: null });
+    return { status: 'failed', reason: 'no_pdf' };
+});
+
+it('retains a free timeout independently of a subsequent library miss and ignores truncated older trails', async () => {
+    mock.download.mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.recordSourceAttempt('doi', 'example.org', { status: 404 });
+        diagnostics.markTimeout();
+        throw Error('timeout');
+    });
+    await run((await check()).papers.slice(0, 1), failLibrary);
+    const row = mock.save.mock.calls[0][1];
+    expect(row).toMatchObject({ free_failure: 'timeout', failure_reason: 'no_pdf' });
+    library.connected = () => false;
+    mock.read.mockResolvedValue(new Map([
+        ['1-A', [row]], ['1-B', [{ ...row, free_failure: undefined, attempts_truncated: true }]],
+    ]));
+    document.getElementById('pdf-selection')!.replaceChildren();
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelector('footer strong')?.textContent).toBe('3 of 3 selected');
+    expect(document.querySelector('.paper')?.textContent).toContain('temporary problem');
+});
+
+it.each([true, false])('records one local search across both phases with a matching chat open = %s', async open => {
+    const action = { action_type: 'import_item', status: 'applied', id: 'known', result_data: { library_ref: 'u', zotero_key: 'A' } };
+    const list = vi.fn(() => open ? [{ sessionId: 'session' }] : []);
+    Object.assign(Zotero.Beaver, { agentRuns: { list, portOf: () => ({ get: () => [action] }) } });
+    const [a] = (await check()).papers;
+    await run([a], failLibrary);
+    expect(list).not.toHaveBeenCalled();
+    expect(mock.save).toHaveBeenCalledOnce();
+    const [target, result] = mock.save.mock.calls[0];
+    expect(target.itemKey).toBe('A');
+    expect(result).toMatchObject({ trigger: 'manual', status: 'failed', library_config_id: route,
+        attempts: [{ access_method: 'doi', outcome: 'not_found' }, { access_method: 'library', outcome: 'no_pdf' }] });
+    expect(result).not.toHaveProperty('action_id');
+    expect(mock.report).not.toHaveBeenCalled();
+    expect(mock.resolved).not.toHaveBeenCalled();
+});
+
+it('preserves a failed menu attempt through B across SQLite reopen for the import card', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'menu-history-'));
+    const path = join(dir, 'beaver.sqlite');
+    let db = new MockDBConnection(path);
+    try {
+        const store = new BeaverDB(db).pdfHistory;
+        await store.init();
+        mock.save.mockImplementation((target, row) => store.save(target, row));
+        const [a] = (await check()).papers;
+        await run([a], failLibrary);
+        await mock.save.mock.results[0].value;
+        await db.closeDatabase();
+        db = new MockDBConnection(path);
+        const rows = (await new BeaverDB(db).pdfHistory.read([a], 1)).get('1-A');
+        expect(rows).toHaveLength(1);
+        expect(triedLocally(rows, route)).toBe(true);
+        expect(triedLocally(rows, 'another')).toBe(false);
+        expect(mock.report).not.toHaveBeenCalled();
+    } finally {
+        await db.closeDatabase();
+        rmSync(dir, { recursive: true });
+    }
+});
+
+it('stops while queued without waiting on or closing a different sign-in', async () => {
+    const papers = (await check()).papers;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    library.useSelectionPanel = vi.fn(task => gate.then(task));
+    const fetch = vi.fn();
+    const pending = run(papers, fetch);
+    await vi.waitFor(() => expect(library.useSelectionPanel).toHaveBeenCalledOnce());
+    controller.abort();
+    await pending;
+    expect(papers.map(p => p.outcome)).toEqual(['Stopped', 'Stopped', 'Stopped']);
+    expect(mock.save).toHaveBeenCalledTimes(3);
+    for (const [, row] of mock.save.mock.calls) {
+        expect(row).toMatchObject({ status: 'cancelled', attempts: [{ access_method: 'doi', outcome: 'not_found' }] });
+        expect(row.library_outcome).toBeUndefined();
+    }
+    release();
+    await gate;
+    expect(fetch).not.toHaveBeenCalled();
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('drops delayed results when the account changes during a search', async () => {
+    const papers = (await check()).papers;
+    mock.download.mockImplementationOnce(async () => { generation++; return { attachment: null }; });
+    await run(papers);
+    expect(mock.download).toHaveBeenCalledOnce();
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('keeps an unrelated sign-in window and identifies unattempted fallbacks', async () => {
+    const papers = (await check()).papers;
+    library.useSelectionPanel = async () => {};
+    await run(papers);
+    expect(papers.map(p => p.outcome)).toEqual(['Institution busy', 'Institution busy', 'Institution busy']);
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('records only the free attempts on papers left waiting after a library timeout', async () => {
+    const papers = (await check()).papers;
+    const hold = new AbortController();
+    library.openWindow = () => ({ window: { keepOpen: vi.fn(), close: vi.fn(), signal: hold.signal } });
+    library.signInTimedOut = () => false;
+    await run(papers, vi.fn(async () => {
+        hold.abort();
+        return { status: 'failed' };
+    }));
+    expect(papers.map(p => p.outcome)).toEqual(['Timed out', 'Institution not tried', 'Institution not tried']);
+    expect(mock.report).not.toHaveBeenCalled();
+    expect(mock.save).toHaveBeenCalledTimes(3);
+    expect(mock.save.mock.calls[1][1]).toMatchObject({ status: 'cancelled', attempts: [{ access_method: 'doi' }] });
+});
+
+it.each([
+    ['not_enabled', 'Institution link disabled'],
+    ['closed', 'Institution unavailable'],
+])('distinguishes a refused sign-in from a replaced institution (%s)', async (outcome, reason) => {
+    const papers = (await check()).papers;
+    library.kind = () => 'openathens';
+    library.state = () => 'unknown';
+    library.signInLink = () => 'https://example.edu';
+    library.signInHere = async () => {
+        library.connected = () => false;
+        if (outcome === 'closed') library.connectionVersion++;
+        return { outcome, window: null };
+    };
+    await run(papers);
+    expect(papers.map(p => p.outcome)).toEqual([reason, reason, reason]);
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('leads with saved files, keeps attempted failures visible and expands cancelled work last', async () => {
+    items = Array.from({ length: 175 }, (_, i) => paper(String(i)));
+    const { papers } = await check();
+    for (const paper of papers) paper.outcome = 'Stopped';
+    papers[0].freeResult = 'No free copy found';
+    papers[150].outcome = 'Search failed';
+    for (const paper of papers.slice(-4)) paper.outcome = 'Saved';
+    view.results(papers, 4);
+    expect(document.querySelector('h1')!.textContent).toBe('4 of 175 PDFs saved');
+    expect(Array.from(document.querySelectorAll('section > .paper strong'), n => n?.textContent))
+        .toEqual(['Saved', 'Saved', 'Saved', 'Saved', 'Search failed']);
+    const group = document.querySelector('details')!;
+    expect(group.open).toBe(false);
+    expect(group.querySelector('summary')!.textContent).toBe('170 stopped');
+    group.querySelector('summary')!.click();
+    expect(group.open).toBe(true);
+    expect(group.querySelectorAll('.paper')).toHaveLength(170);
+    expect(group.querySelector('.paper')!.textContent).toContain('No free copy found');
+});
+
+it('reveals the exact saved file and refuses to follow a stale or moved attachment', async () => {
+    const selectItem = vi.fn();
+    const file = { ...pdf('SAVED'), parentKey: 'A', id: 71 };
+    items.push(file);
+    Object.assign(Zotero, { getMainWindow: () => ({ ZoteroPane: { selectItem }, focus: vi.fn() }) });
+    mock.download.mockResolvedValueOnce({ attachment: file, accessMethod: 'oa' });
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    const link = () => document.querySelector<HTMLButtonElement>('button.reveal')!;
+    await vi.waitFor(() => expect(link()?.textContent).toBe('Show in Zotero'));
+    Zotero.Beaver.searchableLibraryIds = [];
+    link().click();
+    await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(71));
+    file.parentKey = 'C';
+    link().click();
+    await vi.waitFor(() => expect(link().disabled).toBe(true));
+    expect(selectItem).toHaveBeenCalledOnce();
+});
+
+function cardFixture() {
+    document.getElementById('pdf-selection')!.replaceChildren();
+    const fetchLibrary = vi.fn().mockResolvedValue({ status: 'failed', reason: 'no_pdf', challenged: false });
+    const checkUrl = vi.fn<PdfRecoveryDeps['checkUrl']>(async () => 'https://example.org');
+    const finishFetch = vi.fn();
+    Object.assign(library, {
+        name: () => 'University', expect: vi.fn(), unexpect: vi.fn(), closeWindow: vi.fn(),
+        exclusive: vi.fn(() => { throw Error('nested queue'); }),
+    });
+    const deps: PdfRecoveryDeps = {
+        generation: () => generation, fetchLibrary, checkUrl, finishFetch, libraryLimited: vi.fn(),
+        openCheck: vi.fn(), fetch: vi.fn(), publish: vi.fn(), library, delay: vi.fn(), now: Date.now,
+        getPdfs: (key, items, recovery) => getCardPdfs(key, items, recovery, library),
+    };
+    const service = new InstancePdfRecovery(deps);
+    const refs = items.map(({ key }) => ({ libraryId: 1, itemKey: key, actionId: 'import-' + key, siteHost: 'library' }));
+    return { service, refs, fetchLibrary, checkUrl, finishFetch, deps };
+}
+
+it('reviews the import batch before any job or reporting, then runs only checked references with original action ids', async () => {
+    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
+    service.getPdfs('card', refs);
+    await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('3 of 3 selected'));
+    expect(service.job('card')).toBeNull();
+    expect(checkUrl).not.toHaveBeenCalled();
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('1 PDF request left through University today');
+    const boxes = document.querySelectorAll<HTMLInputElement>('.paper input');
+    boxes[0].click();
+    boxes[2].click();
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'FILE', downloaded: true });
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetchLibrary).toHaveBeenCalledOnce();
+    expect(fetchLibrary.mock.calls[0][0]).toMatchObject({ itemKey: 'B', actionId: 'import-B' });
+    expect(service.job('card')?.items).toMatchObject([{ itemKey: 'B', state: 'added' }]);
+    expect(document.querySelector('.reveal')?.textContent).toBe('Show in Zotero');
+    expect(library.exclusive).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('keeps import batch intent when one paper remains, and cancelling review starts nothing', async () => {
+    const { service, refs, checkUrl, finishFetch } = cardFixture();
+    items[1].deleted = true;
+    items[2].deleted = true;
+    await getCardPdfs('card', refs, service, library);
+    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
+    buttons().at(-2)!.click();
+    expect(library.selection.close).toHaveBeenCalledOnce();
+    expect(checkUrl).not.toHaveBeenCalled();
+    expect(finishFetch).not.toHaveBeenCalled();
+    expect(service.job('card')).toBeNull();
+});
+
+it('runs an explicit single card request directly and skips sign-in when the last allowance is gone', async () => {
+    const { service, refs, fetchLibrary, deps } = cardFixture();
+    library.dailyLimitReached = () => true;
+    await getCardPdfs('card', refs.slice(0, 1), service, library);
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Daily limit reached'));
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    expect(deps.libraryLimited).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'import-A' }));
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('keeps earlier saves and a committed in-flight attachment when the user stops an import batch', async () => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    let active: unknown;
+    fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'FILE1', downloaded: true })
+        .mockImplementationOnce(async (_item, signal) => {
+            active = [progress(), document.querySelector('cite')?.textContent,
+                document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')];
+            buttons().at(-1)!.click();
+            expect(signal.aborted).toBe(true);
+            return { status: 'added', attachmentKey: 'FILE2', downloaded: true };
+        });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('2 of 3 PDFs saved'));
+    expect(service.job('card')?.phase).toBe('cancelled');
+    expect(document.querySelector('summary')?.textContent).toBe('1 stopped');
+    expect(fetchLibrary).toHaveBeenCalledTimes(2);
+    expect(active).toEqual([['added', 'current', 'pending'], 'B', '1']);
+});
+
+it('keeps URL-only publisher candidates without counting them against the library allowance', async () => {
+    const { service, refs } = cardFixture();
+    items[0] = paper('A', { DOI: '' });
+    refs[0].siteHost = 'www.sciencedirect.com';
+    await getCardPdfs('card', refs.slice(0, 2), service, library);
+    expect(document.querySelector('footer strong')?.textContent).toBe('2 of 2 selected');
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+});
+
+it.each(['busy', 'stop'])('releases the sign-in hold when library admission ends before the job runs (%s)', async mode => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    const held = Symbol();
+    Object.assign(library, {
+        kind: () => 'ezproxy', holdForSignIn: vi.fn(() => held), releaseSignIn: vi.fn(),
+        useSelectionPanel: vi.fn(() => mode === 'stop' ? new Promise<void>(() => {}) : Promise.resolve()),
+    });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(library.useSelectionPanel).toHaveBeenCalledOnce());
+    if (mode === 'stop') buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(library.releaseSignIn).toHaveBeenCalledWith(held);
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    expect(document.querySelector('.paper strong')?.textContent).toBe(mode === 'busy' ? 'University busy' : 'Stopped');
+});
+
+it('tries the publisher first and finds an intervening attachment before using the institution', async () => {
+    const { service, refs, checkUrl, fetchLibrary, deps } = cardFixture();
+    (service as any).openUntil.set('www.sciencedirect.com', Infinity);
+    vi.mocked(deps.fetch).mockResolvedValue({ status: 'failed', challenged: false });
+    checkUrl.mockResolvedValueOnce({ attachmentKey: 'FILE' });
+    await getCardPdfs('card', [{ ...refs[0], fallbacks: [{ siteHost: 'www.sciencedirect.com' }] }], service, library);
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('PDF already attached'));
+    expect(service.job('card')?.items[0].attachmentKey).toBe('FILE');
+    expect(deps.fetch).toHaveBeenCalledOnce();
+    expect(fetchLibrary).not.toHaveBeenCalled();
+});
+
+it('saves independent papers before sign-in and retries only the timed-out paper with import attribution', async () => {
+    const { service, refs, deps, fetchLibrary } = cardFixture();
+    (service as any).openUntil.set('www.sciencedirect.com', Infinity);
+    vi.mocked(deps.fetch).mockResolvedValue({ status: 'added', attachmentKey: 'FILE', created: true, downloaded: true });
+    Object.assign(library, {
+        kind: () => 'ezproxy', holdForSignIn: vi.fn(), signInLink: () => 'https://example.org',
+        signInHere: vi.fn(async () => ({ outcome: 'timed_out', window: null })),
+    });
+    refs[1].siteHost = 'www.sciencedirect.com';
+    await getCardPdfs('card', refs.slice(0, 2), service, library);
+    expect(document.querySelector('.review-allowance')?.textContent).toContain('1 paper needs access through University.');
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(deps.fetch).toHaveBeenCalledBefore(library.signInHere);
+    expect([...document.querySelectorAll('.paper strong')].map(node => node?.textContent)).toEqual(['Saved', 'Sign-in timed out']);
+    buttons().find(b => b.textContent === 'Review retries (1)')!.click();
+    await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected'));
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    library.state = () => 'live';
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(fetchLibrary).toHaveBeenCalledOnce());
+    expect(fetchLibrary.mock.calls[0][0]).toMatchObject({ itemKey: 'A', actionId: 'import-A' });
+    expect(deps.fetch).toHaveBeenCalledOnce();
+});
+
+it('does not blame the items if the institution disconnects during review', async () => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    await getCardPdfs('card', refs, service, library);
+    library.connected = () => false;
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(document.querySelector('.paper strong')?.textContent).toBe('University unavailable');
+    expect(fetchLibrary).not.toHaveBeenCalled();
+});
+
+it('stops before a prior job finishes and never starts the cancelled card later', async () => {
+    const { service, refs, checkUrl } = cardFixture();
+    let release!: () => void;
+    const hold = service.runSelection(() => new Promise(resolve => { release = resolve; }));
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('summary')?.textContent).toBe('3 stopped'));
+    release();
+    await hold;
+    await service.runSelection(async () => {});
+    expect(checkUrl).not.toHaveBeenCalled();
+});
+
+it('shows each skipped item when nothing is eligible and rechecks a corrected DOI', async () => {
+    library.connected = () => false;
+    items = [paper('No identifier', { DOI: '' })];
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelector('h1')?.textContent).toBe('This paper needs a valid DOI');
+    expect(document.querySelector('details')).toBeNull();
+    expect(document.querySelector('.skip-item b')?.textContent).toBe('No identifier');
+    expect(document.body.textContent).not.toContain('No valid DOI');
+    const selectItem = vi.fn();
+    items[0].id = 43;
+    Object.assign(Zotero, { getMainWindow: () => ({ ZoteroPane: { selectItem }, focus: vi.fn() }) });
+    document.querySelector<HTMLButtonElement>('.skip-item .reveal')!.click();
+    await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(43));
+    expect(mock.download).not.toHaveBeenCalled();
+    Object.assign(items[0], paper('No identifier', { DOI: '10.1234/valid' }));
+    buttons().find(b => b.textContent === 'Check again')!.click();
+    await vi.waitFor(() => expect(mock.download).toHaveBeenCalledOnce());
+});
+
+it('opens institution setup and keeps the choices while refreshing the allowance', async () => {
+    library.connected = () => false;
+    library.openLibrarySettings = vi.fn();
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    document.querySelector<HTMLInputElement>('.paper input')!.click();
+    expect(document.querySelector('.review-allowance')?.textContent).toContain('Beaver will look for free copies.');
+    buttons().find(b => b.textContent === 'Connect your institution')!.click();
+    expect(library.openLibrarySettings).toHaveBeenCalledOnce();
+    library.connected = () => true;
+    window.dispatchEvent(new Event('focus'));
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('2 papers for free copies first');
+    expect(document.querySelectorAll('.paper input:checked')).toHaveLength(2);
+    expect(document.querySelector('.allowance-warning details')?.hasAttribute('open')).toBe(false);
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('keeps a stopped single paper visible, reveals its parent and rechecks before a manual retry', async () => {
+    const selectItem = vi.fn();
+    Object.assign(Zotero, { getMainWindow: () => ({ ZoteroPane: { selectItem }, focus: vi.fn() }) });
+    items[0].id = 42;
+    mock.download.mockImplementationOnce(async () => {
+        buttons().at(-1)!.click();
+        return { attachment: null };
+    });
+    await findMissing(selectedItems([items[0]]), fixture, library, vi.fn());
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Search stopped'));
+    expect(document.querySelector('details')).toBeNull();
+    expect(document.querySelector('.paper b')?.textContent).toBe('A');
+    buttons().find(b => b.textContent === 'Show in Zotero')!.click();
+    await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(42));
+    expect(library.selection.setPinned).toHaveBeenLastCalledWith(false, undefined);
+    files = [pdf('ALREADY')];
+    items[0].getAttachments = () => [0];
+    buttons().find(b => b.textContent === 'Try again')!.click();
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('This paper already has an attachment'));
+    expect(mock.download).toHaveBeenCalledOnce();
+    expect(mock.report).not.toHaveBeenCalled();
+});
+
+it.each([
+    ['doi_lookup_failed', 'DOI lookup failed'], ['no_direct_link', 'No institution link for this publisher'],
+    ['not_saved', 'Could not save PDF'], ['timed_out', 'Timed out'], ['no_pdf_link', 'No PDF found'],
+    ['not_article', 'Link did not lead to the paper'], ['pdf_link_refused', 'Download blocked'],
+    ['page_not_loaded', 'Could not open article'], ['pdf_link_no_answer', 'Download failed'],
+])('keeps %s distinct from a completed search', (detail, expected) => {
+    expect(libraryResult({ status: 'failed', reason: 'no_pdf', challenged: false, detail })).toBe(expected);
+});
+
+it('matches progress to the free pass, including while queued for the institution', async () => {
+    const snapshots: string[][] = [];
+    const record = () => {
+        const progress = document.querySelector('[role=progressbar]')!;
+        snapshots.push([progress.getAttribute('aria-valuenow')!, document.querySelector('footer strong')!.textContent!]);
+    };
+    mock.download.mockImplementation(async () => { record(); return { attachment: null }; });
+    library.useSelectionPanel = async () => { record(); };
+    await run((await check()).papers);
+    expect(snapshots).toEqual([0, 1, 2, 3].map(n => [String(n), `${n} of 3 checked · 0 saved`]));
+});
+
+it.each(['single', 'batch'])('uses a newly connected institution when retrying a stopped %s publisher search', async intent => {
+    const { service, refs, deps, fetchLibrary } = cardFixture();
+    library.connected = () => false;
+    (service as any).openUntil.set('www.sciencedirect.com', Infinity);
+    refs[0].siteHost = 'www.sciencedirect.com';
+    vi.mocked(deps.fetch).mockImplementationOnce(async () => {
+        buttons().at(-1)!.click();
+        return { status: 'failed', challenged: false };
+    }).mockResolvedValue({ status: 'failed', challenged: false });
+    const batch = intent === 'batch';
+    await getCardPdfs('card', refs.slice(0, batch ? 2 : 1), service, library);
+    if (batch) {
+        document.querySelectorAll<HTMLInputElement>('.paper input')[1].click();
+        buttons().at(-1)!.click();
+    }
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Search stopped'));
+    const retry = buttons().find(b => b.textContent === (batch ? 'Review retries (1)' : 'Try again'))!;
+    if (batch) {
+        retry.click();
+        await vi.waitFor(() => expect(document.querySelector('.review-allowance button')?.textContent).toBe('Connect your institution'));
+    }
+    library.connected = () => true;
+    library.connectionVersion++;
+    if (batch) {
+        window.dispatchEvent(new Event('focus'));
+        expect(document.querySelector('.review-allowance')?.textContent).toContain('1 PDF request left today');
+        buttons().at(-1)!.click();
+    } else retry.click();
+    await vi.waitFor(() => expect(fetchLibrary).toHaveBeenCalledOnce());
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(fetchLibrary.mock.calls[0][0]).toMatchObject({ itemKey: 'A', actionId: 'import-A' });
+});
+
+it('continues with independent institution papers after an incomplete publisher fallback', async () => {
+    const { service, refs, deps, fetchLibrary } = cardFixture();
+    (service as any).openUntil.set('papers.ssrn.com', Infinity);
+    vi.mocked(deps.fetch).mockResolvedValue({ status: 'failed', challenged: false, reason: 'no_pdf' });
+    library.selection.openPublisher = vi.fn();
+    const closed = new AbortController();
+    closed.abort();
+    const open = vi.spyOn(checks, 'openCheckWindow').mockReturnValue({
+        signal: closed.signal, close: vi.fn(),
+    } as unknown as checks.CheckWindow);
+    try {
+        await getCardPdfs('card', [
+            { ...refs[0], siteHost: 'papers.ssrn.com', fallbacks: [{ siteHost: 'www.sciencedirect.com' }] },
+            refs[1],
+        ], service, library);
+        buttons().at(-1)!.click();
+        await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+        expect(open).toHaveBeenCalledOnce();
+        expect(fetchLibrary).toHaveBeenCalledOnce();
+        expect(fetchLibrary.mock.calls[0][0].itemKey).toBe('B');
+        expect([...document.querySelectorAll('.paper strong')].map(node => node?.textContent))
+            .toEqual(['Publisher check incomplete', 'No PDF found']);
+    } finally {
+        open.mockRestore();
+    }
+});
+
+it('keeps actionable checks ahead of secondary failure details', () => {
+    expect(libraryResult({ status: 'failed', reason: 'needs_check', challenged: true, detail: 'not_set_up' }))
+        .toBe('Publisher check needed');
+    expect(libraryResult({ status: 'failed', reason: 'needs_sign_in', challenged: false, detail: 'timed_out' }))
+        .toBe('Sign-in needed');
+});
+
+it('shows all skipped titles in a large ineligible selection', async () => {
+    items = Array.from({ length: 211 }, (_, i) => paper(String(i), { DOI: '' }));
+    await view.review(await check(), () => null, vi.fn(), vi.fn());
+    expect(document.querySelectorAll('details[open] .skip-item')).toHaveLength(items.length);
+    expect(document.querySelector('.skip-item:last-child b')?.textContent).toBe('210');
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('reports a blocked download when no publisher check can be offered', async () => {
+    library.connected = () => false;
+    mock.download.mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
+        diagnostics.recordSourceAttempt('doi', 'unlisted.example.org', Error('BrowserRequest: challenge'));
+        return { attachment: null };
+    });
+    const [a] = (await check()).papers;
+    await run([a]);
+    expect(a.outcome).toBe('Download blocked');
+    view.results([a, { ...a, title: 'B' }], 0);
+    expect(document.querySelector('p')?.textContent).toBe('2 blocked.');
+});
+
+it('drops the previous source error when the fallback cannot even open', async () => {
+    const { service, refs, deps, checkUrl } = cardFixture();
+    (service as any).openUntil.set('papers.ssrn.com', Infinity);
+    vi.mocked(deps.fetch).mockResolvedValue({ status: 'failed', challenged: false, reason: 'forbidden' });
+    checkUrl.mockResolvedValue(null);
+    await getCardPdfs('card', [
+        { ...refs[0], siteHost: 'papers.ssrn.com', fallbacks: [{ siteHost: 'www.sciencedirect.com' }] },
+    ], service, library);
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(checkUrl).toHaveBeenCalledOnce();
+    expect(document.querySelector('h1')?.textContent).toBe('No longer available');
+    expect(document.querySelector('footer')?.textContent).toBe('Done');
+});
+
+it('hides institution setup for a configured VPN even when only free papers or no papers are selected', async () => {
+    const { service, refs } = cardFixture();
+    library.connected = () => false;
+    library.kind = () => 'vpn';
+    refs[1].siteHost = 'www.sciencedirect.com';
+    await getCardPdfs('card', refs.slice(0, 2), service, library);
+    const info = document.querySelector('.review-allowance')!;
+    const boxes = document.querySelectorAll<HTMLInputElement>('.paper input');
+    expect(info.textContent).toContain('VPN');
+    expect(info.querySelector('button')).toBeNull();
+    boxes[0].click();
+    expect(info.textContent).toContain('free copies');
+    expect(info.textContent).not.toContain('VPN');
+    expect(info.querySelector('button')).toBeNull();
+    boxes[1].click();
+    expect(info.querySelector('button')).toBeNull();
+    expect(buttons().at(-1)?.disabled).toBe(true);
+    library.kind = () => null;
+    boxes[1].click();
+    expect(info.querySelector('button')?.textContent).toBe('Connect your institution');
+});
+
+it('retries one explicit paper immediately, but keeps a one-paper remainder of a batch in review', async () => {
+    library.connected = () => false;
+    for (const selection of [items.slice(0, 1), [items[0], paper('D', { DOI: '' })]]) {
+        mock.download.mockClear().mockRejectedValueOnce(Error('offline'));
+        await findMissing(selectedItems(selection), fixture, library, vi.fn());
+        if (selection.length > 1) buttons().at(-1)!.click();
+        await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Search failed'));
+        buttons().find(button => button.textContent === (selection.length === 1 ? 'Try again' : 'Review retries (1)'))!.click();
+        if (selection.length === 1) {
+            await vi.waitFor(() => expect(mock.download).toHaveBeenCalledTimes(2));
+        } else {
+            await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Find PDF'));
+            expect(mock.download).toHaveBeenCalledOnce();
+            buttons().at(-1)!.click();
+        }
+        await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+        expect(mock.download).toHaveBeenCalledTimes(2);
+        expect(mock.report).not.toHaveBeenCalled();
+    }
+});
+
+it('prioritizes correcting the DOI in a mixed empty selection and only reveals available items', async () => {
+    items = [paper('Needs DOI', { DOI: '' }), { ...paper('Book'), itemType: 'book' },
+        { ...paper('Trashed'), deleted: true }, { ...paper('Private'), libraryID: 2 }];
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelector('details')?.open).toBe(true);
+    expect(document.querySelector('p')?.textContent).toContain('correct the DOI');
+    expect(document.querySelector('p')?.textContent).toContain('journal articles');
+    expect(document.body.textContent).not.toContain('Private');
+    expect(document.querySelectorAll('.skip-item .reveal')).toHaveLength(2);
+    const link = document.querySelector<HTMLButtonElement>('.skip-item .reveal')!;
+    items[0].deleted = true;
+    link.click();
+    await vi.waitFor(() => expect(link.disabled).toBe(true));
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('gives a single reason when a paper disappears before retry', async () => {
+    library.connected = () => false;
+    mock.download.mockRejectedValueOnce(Error('offline'));
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Search failed'));
+    items = [];
+    buttons().find(button => button.textContent === 'Try again')!.click();
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('No longer available'));
+    expect(document.querySelector('.skipped, .reveal')).toBeNull();
+    expect(mock.download).toHaveBeenCalledOnce();
+});
+
+it('offers only interruptions and temporary failures, preserving the order of the retry checklist', async () => {
+    const [paper] = (await check()).papers;
+    const retry = vi.fn();
+    view.retry = retry;
+    const final = ['Saved', 'Already attached', 'No PDF found', 'Daily limit reached', 'Download blocked',
+        'Publisher unavailable through institution', 'No institution link for this publisher',
+        'No longer available', 'Institution link disabled'].map(outcome => ({ ...paper, outcome }));
+    view.results(final, 1);
+    expect(document.querySelector('footer')?.textContent).toBe('Done');
+    const again = ['Stopped', 'Could not save PDF', 'Sign-in timed out', 'Timed out', 'Sign-in needed',
+        'Search failed', 'Institution not tried'].map(outcome => ({ ...paper, outcome }));
+    view.results([again[0], ...final, ...again.slice(1)], 1);
+    const action = document.querySelector<HTMLButtonElement>('footer button')!;
+    expect(action.textContent).toBe('Review retries (7)');
+    action.click();
+    expect(retry).toHaveBeenCalledWith(again);
+});
+
+it.each([['Example University', 'Example University'], [null, 'Your institution']])(
+    'keeps the name at search time for progress, saved sources and skipped routes (%s)', async (configured, expected) => {
+        const papers = (await check()).papers;
+        let name = configured;
+        const session = new SelectionView(document, 'Selected items', vi.fn(), vi.fn(), undefined, () => name);
+        session.working(papers);
+        session.beginRetrieval();
+        name = 'Different University';
+        session.waiting(0, 0, session.waitingForAccess);
+        expect(document.querySelector('h1')?.textContent).toBe(`Waiting for ${configured ?? 'your institution'}…`);
+        session.advance(papers[0], 0, 0, true, session.checkingAccess);
+        expect(document.querySelector('h1')?.textContent).toBe(`Checking access through ${configured ?? 'your institution'}`);
+        session.results([{ ...papers[0], outcome: 'Saved', source: 'Institution' },
+            { ...papers[1], outcome: 'Institution not tried' }, { ...papers[2], outcome: 'Institution unavailable' }], 1);
+        expect(document.querySelector('.outcome small')?.textContent).toBe(expected);
+        expect(document.body.textContent).toContain(`${expected} not tried`);
+        expect(document.body.textContent).toContain(`${expected} unavailable`);
+        expect(document.body.textContent).not.toContain('Different University');
+    });
+
+it('stops before the PDF window is ready without starting a card job or any requests', async () => {
+    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
+    library.selection.setPinned.mockImplementationOnce((_pinned: boolean, signal: AbortSignal) =>
+        new Promise(resolve => signal.addEventListener('abort', () => resolve(false))));
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    buttons().find(b => b.textContent === 'Stop')!.click();
+    await vi.waitFor(() => expect(document.querySelector('footer')?.textContent).toBe('Review retries (3)Done'));
+    expect(document.querySelectorAll('.outcome strong')).toHaveLength(3);
+    expect(document.querySelector('.outcome strong')?.textContent).toBe('Stopped');
+    expect(service.job('card')).toBeNull();
+    expect(checkUrl).not.toHaveBeenCalled();
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    expect(mock.save).not.toHaveBeenCalled();
+});
+
+it('does not start retrieval or claim a search failed if the PDF window cannot be pinned', async () => {
+    library.selection.setPinned.mockResolvedValue(false);
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    await vi.waitFor(() => expect(document.querySelector('.busy-notice')?.textContent).toContain('Could not open'));
+    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
+    expect(mock.download).not.toHaveBeenCalled();
+    expect(mock.save).not.toHaveBeenCalled();
+});
+
+it('uses the route in effect after re-pinning and excludes a disappeared card item from retries', async () => {
+    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
+    library.selection.setPinned.mockImplementation(async () => {
+        library.name = () => 'New University';
+        library.connectionVersion++;
+        return true;
+    });
+    checkUrl.mockResolvedValueOnce(null);
+    fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'K', downloaded: true });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('footer')?.textContent).toBe('Done'));
+    expect(document.querySelector('.outcome small')?.textContent).toBe('New University');
+    expect(document.body.textContent).toContain('No longer available');
+    expect(fetchLibrary).toHaveBeenCalledTimes(2);
+});
+
+it.each(['vpn', null])('reports the route actually taken after a queued card switches to %s', async kind => {
+    const { service, refs, deps, fetchLibrary } = cardFixture();
+    let release!: () => void;
+    const hold = service.runSelection(() => new Promise(resolve => { release = resolve; }));
+    vi.mocked(deps.fetch).mockImplementation(async () => {
+        // A later settings change must not re-label this file.
+        library.kind = () => 'saml';
+        return { status: 'added', attachmentKey: 'K', created: true, downloaded: true };
+    });
+    await getCardPdfs('card', refs.slice(0, 1), service, library);
+    await vi.waitFor(() => expect(service.job('card')?.queued).toBe(true));
+    library.kind = () => kind;
+    library.connected = () => false;
+    library.connectionVersion++;
+    release();
+    await hold;
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    if (kind === 'vpn') {
+        expect(deps.fetch).toHaveBeenCalledOnce();
+        expect(document.querySelector('.outcome small')?.textContent).toBe('Network');
+    } else {
+        expect(deps.fetch).not.toHaveBeenCalled();
+        expect(document.querySelector('.outcome strong')?.textContent).toBe('University unavailable');
+        expect(document.querySelector('footer button')?.textContent).toBe('Try again');
+    }
+});
+
+it('keeps the confirmed checklist after a window failure and starts only the chosen papers on the next click', async () => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    library.selection.setPinned.mockResolvedValueOnce(false);
+    await getCardPdfs('card', refs, service, library);
+    document.querySelectorAll<HTMLInputElement>('.paper input')[1].click();
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('2 of 3 selected'));
+    expect(service.job('card')).toBeNull();
+    expect(progress()).toEqual([]);
+    expect(document.querySelector('[data-running]')).toBeNull();
+    expect(document.querySelector('.busy-notice')?.textContent).toContain('Could not open');
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetchLibrary.mock.calls.map(([item]) => item.itemKey)).toEqual(['A', 'C']);
+    expect(document.querySelector('.busy-notice')?.textContent).toBe('');
+});
+
+it('offers retries only for temporary item lookups, excluding missing links and deleted items', async () => {
+    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
+    checkUrl.mockResolvedValueOnce({ reason: 'no_page' }).mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ reason: 'lookup_failed' });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('footer')?.textContent).toBe('Review retries (1)Done'));
+    expect([...document.querySelectorAll('.outcome strong')].map(el => el?.textContent))
+        .toEqual(['No DOI or article link', 'No longer available', 'Could not check item']);
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>('footer button')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.paper b')?.textContent).toBe('C'));
+});

@@ -3,6 +3,7 @@
  * its hidden browser for attempts that ask nothing of the user, and its window (`LibraryPanel`) for the user's.
  */
 
+import { openLibrarySettings } from '../../../ui/openPreferencesWindow';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref, setPref } from '../../../utils/prefs';
 import { systemDelay } from '../../../utils/systemTimers';
@@ -115,14 +116,14 @@ function today(): string {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-export function createLibraryAccess(): LibraryAccess {
+export function createLibraryAccess() {
     const account = Zotero.Beaver.account;
     const settings = account && canOpenCheckWindow() ? new LibrarySettings(account) : undefined;
     // The window shows the library's state: created first, it reads the library once both exist.
     let library: LibraryAccess | null = null;
-    const panel = new LibraryPanel({
+    const makePanel = () => new LibraryPanel({
         userContextId: LIBRARY_USER_CONTEXT_ID,
-        userAgent: () => (Zotero as any).VersionHeader.getPlainFirefoxUA(),
+        userAgent: () => (Zotero as any).VersionHeader?.getPlainFirefoxUA?.() ?? '',
         snapshot: () => library!.snapshot(),
         // A proxied page shows as its publisher's.
         displayHost: (host) => {
@@ -131,6 +132,9 @@ export function createLibraryAccess(): LibraryAccess {
         },
         resetSession: () => library?.resetSession(),
     });
+    const standard = makePanel();
+    const selection = makePanel();
+    let panel = standard;
     library = new LibraryAccess({
         config: () => settings?.config ?? null,
         saveConfig: config => settings?.saveLocal(config),
@@ -138,7 +142,10 @@ export function createLibraryAccess(): LibraryAccess {
         targetBase,
         targetUrl: (doi) => targets.get(doi.toLowerCase())?.url ?? null,
         openWindow: (url, gateway) => openWindow(panel, url, gateway),
-        closeAllWindows: () => panel.close(),
+        closeAllWindows: () => {
+            standard.close();
+            if (panel === selection) selection.clearPage();
+        },
         clearContainer,
         readDaily: () => {
             try {
@@ -158,5 +165,19 @@ export function createLibraryAccess(): LibraryAccess {
         delay: systemDelay,
     }, settings);
     settings?.start(library);
-    return library;
+    const access = library;
+    return Object.assign(access, {
+        standard, selection, openLibrarySettings,
+        /** Only the owner of the library queue can direct sign-in to its own window. */
+        useSelectionPanel: (run: () => Promise<void>, signal?: AbortSignal) => access.exclusive(async () => {
+            if (signal?.aborted || standard.focusIfOpen()) return;
+            panel = selection;
+            try {
+                await run();
+            } finally {
+                panel = standard;
+                access.resetSession();
+            }
+        }),
+    });
 }

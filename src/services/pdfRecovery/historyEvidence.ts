@@ -8,7 +8,7 @@ interface CurrentPaper {
     active?: boolean;
     canRetry?: boolean;
     /** The live device check confirmed that a previous gate has cleared. */
-    gateResolved?: boolean;
+    gateResolved?: boolean | ((gate: string) => boolean);
     session?: { outcome: string; detail?: string | null };
 }
 
@@ -37,6 +37,10 @@ export function pdfHistoryEvidence(
     return interpret(paper, history, paper.localAttempt === true || paper.localAttempt === null);
 }
 
+export function freeMiss(reason?: string) {
+    return reason === 'no_pdf_found' || reason === 'not_pdf' || reason === 'not_found';
+}
+
 /** Rows from PdfHistoryStore.read, newest retrieval first, for one verified parent. */
 export function localPdfHistoryEvidence(paper: CurrentPaper, rows?: readonly PdfRetrieval[]) {
     if (!rows) return interpret(paper);
@@ -44,16 +48,31 @@ export function localPdfHistoryEvidence(paper: CurrentPaper, rows?: readonly Pdf
         .filter(a => a.access_method === 'library' && a.outcome !== 'cancelled'));
     const failure = rows.find(row => row.status === 'failed' && row.failure_reason !== 'attachment_present'
         && row.failure_reason !== 'no_attempts' && !(row.library_skipped && row.failure_reason === row.library_outcome));
+    // Returning to a previously used institution should reflect its own result.
+    const current = attempts.find(a => paper.libraryConfigId && a.library_config_id === paper.libraryConfigId && actual(a));
+    const last = current ?? attempts.find(actual) ?? attempts[0];
+    // A different institution's result doesn't describe this one. Without a library,
+    // base advice on the free sources that actually ran, even in a mixed search.
+    const libraryFailure = failure?.library_outcome && failure.library_outcome === failure.failure_reason;
+    let reason = failure?.failure_reason;
+    let detail = failure?.failure_detail ?? (libraryFailure ? failure.library_detail : undefined);
+    if (libraryFailure && (!paper.libraryConfigId || (failure.library_config_id && failure.library_config_id !== paper.libraryConfigId))) {
+        reason = failure.free_failure;
+        detail = undefined;
+        // Older mixed results only establish a miss if every free attempt was conclusive.
+        if (!reason && !failure.attempts_truncated) {
+            const free = failure.attempts.filter(a => a.access_method !== 'library');
+            reason = free.find(a => temporary.has(a.outcome))?.outcome;
+            if (!reason && free.length && free.every(a => actual(a) && freeMiss(a.outcome))) reason = 'no_pdf_found';
+        }
+    }
     const history: Evidence = {
         saved_attachments: rows.flatMap(row => row.status === 'saved' && row.attachment_key
             ? [{ attachment_key: row.attachment_key, access_method: row.access_method, library_name: row.library_name }] : []),
-        last_failure: failure?.failure_reason ? {
-            reason: failure.failure_reason,
-            detail: failure.failure_detail ?? (failure.library_outcome === failure.failure_reason ? failure.library_detail : undefined),
-        } : undefined,
-        last_library_attempt: attempts.find(actual) ?? attempts[0],
+        last_failure: reason ? { reason, detail } : undefined,
+        last_library_attempt: paper.libraryConfigId ? last : undefined,
     };
-    return interpret(paper, history, triedLocally(rows, paper.libraryConfigId));
+    return interpret(paper, history);
 }
 
 /** Advice only. The caller checks current attachment state, access and limits on this device. */
@@ -71,12 +90,14 @@ function interpret(paper: CurrentPaper, history?: Evidence, suppressNewRoute = f
     const reasons = paper.session ? [paper.session.outcome, paper.session.detail]
         : [prior?.outcome, prior?.detail, failure?.reason, failure?.detail];
     const gate = paper.session?.outcome ?? (sameRoute ? attempt.outcome : failure?.reason);
-    const suggest = !removedSave && (newRoute || reasons.some(value => value && temporary.has(value))
-        || (paper.gateResolved && gate && gates.has(gate)));
+    const cleared = !!gate && gates.has(gate) && (typeof paper.gateResolved === 'function'
+        ? paper.gateResolved(gate) : !!paper.gateResolved);
+    const suggest = !removedSave && (newRoute || cleared || reasons.some(value => value && temporary.has(value)));
     return {
         known: !!history,
         newRoute,
         removedSave,
+        cleared,
         failure: !paper.session && !history?.saved_attachments.length && (!attempt || tried) ? failure : undefined,
         retrievedThrough: saved?.access_method === 'library' ? saved.library_name ?? undefined : undefined,
         tried: sameRoute ? tried : undefined,

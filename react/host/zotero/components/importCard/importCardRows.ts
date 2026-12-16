@@ -309,7 +309,7 @@ export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn,
             if (paper.library && !paper.library.outcome && !needsSignIn) {
                 const tooltip = `Get the PDF through ${libraryName}`;
                 if (history?.newRoute) {
-                    const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Get PDF';
+                    const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Find PDF';
                     return { kind: 'get', paper, tooltip, action };
                 }
                 if (previous?.detail === 'no_pdf_link') {
@@ -399,15 +399,15 @@ export function rowPdfStatus(
         case 'retry': {
             const { paper } = view;
             if (paper.siteHost === LIBRARY_TARGET_ID) {
-                if (vpn) return { status: 'VPN needed', action: view.kind === 'retry' ? 'Try again' : 'Get PDF' };
+                if (vpn) return { status: 'VPN needed', action: view.kind === 'retry' ? 'Try again' : 'Find PDF' };
                 if (paperNeedsSignIn(paper, needsSignIn)) return { status: 'Sign-in needed', action: 'Sign in' };
                 if (paper.library?.outcome === 'no_pdf') return { status: libraryReason(paper), action: 'Try again' };
-                if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Get PDF' };
+                if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Find PDF' };
             }
             if (view.kind === 'retry') return { status: view.label ?? 'No PDF yet', action: 'Try again' };
             return {
                 status: view.label ?? (paper.library ? 'No PDF yet' : 'Site check needed'),
-                action: view.action ?? 'Get PDF', description: view.tooltip,
+                action: view.action ?? 'Find PDF', description: view.tooltip,
             };
         }
     }

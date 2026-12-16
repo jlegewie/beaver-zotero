@@ -96,6 +96,23 @@ describe('openCheckWindow', () => {
     });
     afterEach(() => vi.useRealTimers());
 
+    it('runs a publisher check only in the supplied browser and leaves the enclosing window open', async () => {
+        const close = vi.fn();
+        win.document.querySelector = vi.fn(() => { throw Error('wrong cookie container'); });
+        delete win.viewerOriginalURI;
+        const check = openCheckWindow(ARTICLE, SD, { win, browser: page, close });
+        expect(await check.browser()).toBe(page);
+        expect(page.loadURI).toHaveBeenCalledWith({ spec: ARTICLE }, expect.anything());
+        expect((Zotero as any).openInViewer).not.toHaveBeenCalled();
+        respond(ARTICLE, 200, {}, 'An article');
+        await vi.advanceTimersByTimeAsync(2200);
+        expect(check.looksClear()).toBe(true);
+        check.close();
+        expect(close).toHaveBeenCalledOnce();
+        expect(win.closed).toBe(false);
+        expect(observers).toHaveLength(0);
+    });
+
     it('opens the page under a plain browser identity', () => {
         openCheckWindow('https://doi.org/10.1016/x', SD);
         expect((globalThis as any).Zotero.openInViewer).toHaveBeenCalledWith('https://doi.org/10.1016/x', { customUserAgent: 'Mozilla/5.0' });

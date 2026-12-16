@@ -70,7 +70,7 @@ function namedDestination(action: ItemCreatingAgentAction): { key: string; desti
  * for a site that blocks that, in the window).
  */
 function fetchRecoveryPdfs(cardKey: string, papers: PdfRecoveryPaper[]): void {
-    Zotero.Beaver.pdfRecovery?.start(cardKey, papers, 'import-card');
+    Zotero.Beaver.pdfRecovery?.getPdfs(cardKey, papers);
 }
 
 const ImportTags: React.FC<{ tags: string[]; shared?: boolean }> = ({ tags, shared }) => (

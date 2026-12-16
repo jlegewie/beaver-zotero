@@ -680,7 +680,7 @@ export class BeaverUIFactory {
      * that the Actions tab pre-filter its list by category and/or "Applies to".
      * `actionId` requests that the Actions tab reveal that action in edit mode.
      */
-    static openPreferencesWindow(tab?: PreferencePageTab, actionsFilter?: ActionsListFilter, actionId?: string, window?: Window): void {
+    static openPreferencesWindow(tab?: PreferencePageTab, actionsFilter?: ActionsListFilter, actionId?: string, window?: Window): Window | undefined {
         const existingWindow = this.findPreferencesWindow();
         if (existingWindow) {
             // Switch tab (and apply the list filter / action-edit request)
@@ -690,7 +690,7 @@ export class BeaverUIFactory {
             }
             existingWindow.focus();
             Zotero.debug("Beaver: Focusing existing preferences window");
-            return;
+            return existingWindow;
         }
 
         const mainWindow = window?.__beaverRuntime
@@ -707,6 +707,7 @@ export class BeaverUIFactory {
         );
         if (opened) opened.__beaverOwnerWindowRef = ownerWindowRef;
         Zotero.debug("Beaver: Opened preferences window");
+        return opened ?? undefined;
     }
 
     /**

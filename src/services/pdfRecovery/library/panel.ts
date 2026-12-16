@@ -26,7 +26,7 @@ import type { PageWindow } from '../checkWindow';
 import { watchPageResponses, type PageResponse } from '../pageResponses';
 import { windowSiteBrowser } from '../siteBrowserSource';
 import { isLibraryTestArticle } from './access';
-import { libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
+import { countdown, libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
 const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
@@ -106,7 +106,125 @@ export class LibraryPanel {
     private pointerOnBanner = false;
     private timerModule: ReturnType<typeof getSystemTimers> | null = null;
 
+    private onDismiss?: () => void;
+    private showingPublisher = false;
+    private pinned = true;
+    private moving?: Promise<void>;
+
     constructor(private readonly deps: LibraryPanelDeps) {}
+
+    /** A selection owns the window through review and results, across browser holds. */
+    async present(onDismiss: () => void): Promise<Document | null> {
+        if (this.moving) await this.moving;
+        if (this.onDismiss) {
+            const root = this.win?.document.getElementById('pdf-selection');
+            if (root?.hasAttribute('data-running')) {
+                const notice = root.querySelector('.busy-notice');
+                if (notice) notice.textContent = 'A PDF search is already running. Finish or stop it before starting another.';
+                this.activate();
+                return null;
+            }
+            // A fresh command replaces a review or report, including its listeners.
+            this.onDismiss();
+            this.win?.restore?.();
+            this.activate();
+        }
+        this.snapshot = null;
+        this.showingPublisher = false;
+        this.onDismiss = onDismiss;
+        if (this.win && !this.win.closed && !this.ready) {
+            try {
+                this.ready = Promise.resolve(this.createBrowser(this.win.document));
+            } catch {
+                this.close();
+                return null;
+            }
+        }
+        if (!await this.open()) {
+            if (this.onDismiss !== onDismiss) return null;
+            this.close();
+            return null;
+        }
+        return this.onDismiss === onDismiss ? this.win?.document ?? null : null;
+    }
+
+    focusIfOpen(explain = false): boolean {
+        if (!this.win || this.win.closed) return false;
+        // An explicit new search can dismiss a finished countdown, never an active
+        // hold or the selection's persistent review and results.
+        if (!this.onDismiss && !this.current && this.idle() && (this.closeTimer || this.closePaused())) {
+            this.close();
+            return false;
+        }
+        if (explain) {
+            const notice = this.win.document.getElementById('beaver-library-busy');
+            if (notice) notice.textContent = 'Finish this step before starting another PDF search.';
+        }
+        this.activate();
+        return true;
+    }
+
+    /** A publisher check uses Zotero's normal cookies, never the sign-in container. */
+    async publisher<T>(run: (browser: any) => Promise<T>): Promise<T> {
+        const page = this.openPublisher();
+        try {
+            return await run(page.browser);
+        } finally {
+            page.close();
+        }
+    }
+
+    openPublisher() {
+        const doc = this.win.document;
+        const library = this.element;
+        library.setAttribute('hidden', 'true');
+        const browser = doc.createXULElement('browser');
+        for (const [key, value] of [['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
+            ['flex', '1'], ['disableglobalhistory', 'true']]) browser.setAttribute(key, value);
+        doc.getElementById('beaver-library-page').append(browser);
+        const stop = this.stopFollowingAddress;
+        this.element = browser;
+        this.showingPublisher = true;
+        const close = () => {
+            browser.remove();
+            if (this.win?.document === doc) {
+                this.stopFollowingAddress?.();
+                this.stopFollowingAddress = stop;
+                this.showingPublisher = false;
+                this.element = library;
+                library.removeAttribute('hidden');
+                this.render();
+            } else stop?.();
+        };
+        try {
+            browser.browsingContext.customUserAgent = this.deps.userAgent();
+            this.followAddress(browser);
+            this.renderAddress();
+            doc.documentElement.setAttribute('data-mode', 'working');
+            doc.documentElement.setAttribute('data-sign-in', 'false');
+            doc.getElementById('beaver-library-deadline').textContent = '';
+            doc.getElementById('beaver-library-status').textContent = 'Complete the publisher check if asked.';
+            doc.getElementById('beaver-library-detail').textContent = '';
+            this.activate();
+            return { browser, win: this.win as Window, close };
+        } catch (error) {
+            close();
+            throw error;
+        }
+    }
+
+    /** Stop the untrusted page before showing the receipt. */
+    clearPage(): void {
+        this.current?.end('beaver');
+        this.timers.clearTimeout(this.tick);
+        this.stopWatching?.();
+        this.stopWatching = null;
+        this.stopFollowingAddress?.();
+        this.stopFollowingAddress = null;
+        this.element?.remove();
+        this.element = null;
+        this.ready = null;
+    }
 
     /** Loaded on first use: the window's timers outlive any one Zotero window. */
     private get timers(): ReturnType<typeof getSystemTimers> {
@@ -139,7 +257,7 @@ export class LibraryPanel {
                 if (this.current === hold) this.current = null;
                 gone.abort();
                 // The window gave up waiting: its work didn't finish, so it says no "done" either.
-                if (by === 'timeout' && !this.current) {
+                if (by === 'timeout' && !this.current && !this.onDismiss) {
                     this.close();
                     return;
                 }
@@ -155,6 +273,7 @@ export class LibraryPanel {
         this.cancelClose();
         keepOpen();
         const ready = this.open();
+        if (this.onDismiss) this.startTicking();
         if (options.url) {
             void ready.then((element) => {
                 if (!element || hold.endedBy) return;
@@ -190,6 +309,7 @@ export class LibraryPanel {
     /** Show the library's state `snapshot` in the banner (the latest one without it); bring the window forward when it needs the user. */
     render(snapshot?: LibraryAccessSnapshot): void {
         if (snapshot) this.snapshot = snapshot;
+        if (this.showingPublisher) return;
         if (!this.win || this.win.closed) return;
         // A new paper can be announced before it takes the window.
         if (this.closingAt !== null && !this.idle()) this.cancelClose();
@@ -217,6 +337,7 @@ export class LibraryPanel {
             // One-line slots cut long text off: the whole of it shows on hover.
             node.setAttribute('title', value ?? '');
         };
+        if (!this.current && this.idle()) text('beaver-library-busy', null);
         text('beaver-library-headline', view.headline);
         text('beaver-library-count', view.count);
         text('beaver-library-tally', view.tally);
@@ -233,10 +354,16 @@ export class LibraryPanel {
             detail.removeAttribute('role');
             detail.removeAttribute('aria-live');
         }
-        text('beaver-library-status', view.status);
+        const signingIn = !!this.onDismiss && this.state().activity?.step === 'sign_in';
+        doc.documentElement.setAttribute('data-sign-in', String(signingIn));
+        text('pdf-sign-in', signingIn ? view.status : null);
+        text('beaver-library-status', signingIn ? null : view.status);
+        const left = this.current && !confirming ? this.current.givesUpAt - now : null;
+        text('beaver-library-deadline', this.onDismiss && left !== null && left > 0 && left <= 60_000
+            ? `Times out in ${countdown(left)} if no new page loads.` : null);
         text('beaver-library-detail', view.detail);
-        text('beaver-library-footer-text', view.footer);
-        text('beaver-library-timer', view.timer);
+        if (!this.onDismiss) text('beaver-library-footer-text', view.footer);
+        text('beaver-library-timer', this.onDismiss ? null : view.timer);
         this.renderAddress();
         const bar = doc.getElementById('beaver-library-bar');
         // Rebuilt only when a segment changes, so the current one's pulse runs on.
@@ -253,7 +380,7 @@ export class LibraryPanel {
             bar.replaceChildren(...segments);
         }
         doc.documentElement.setAttribute('data-mode', view.mode);
-        doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
+        if (!this.onDismiss) doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
         if (view.mode !== this.mode) {
             if (view.mode === 'attention') this.activate();
             this.mode = view.mode;
@@ -277,7 +404,7 @@ export class LibraryPanel {
             const uri = this.element?.currentURI;
             if (uri && (uri.scheme === 'https' || uri.scheme === 'http')) {
                 host = String(uri.host ?? '');
-                if (host) host = this.deps.displayHost(host.toLowerCase());
+                if (host) host = this.onDismiss ? uri.scheme + '://' + uri.hostPort : this.deps.displayHost(host.toLowerCase());
                 const state = Number(this.element?.securityUI?.state ?? 0);
                 const flags = Ci.nsIWebProgressListener;
                 secure = (state & (flags.STATE_IS_SECURE ?? 0x2)) !== 0 && (state & (flags.STATE_IS_BROKEN ?? 0x1)) === 0;
@@ -332,7 +459,7 @@ export class LibraryPanel {
     /** Close the window soon, saying so, if nothing holds it and the library has nothing left to do in it. */
     private scheduleClose(): void {
         this.cancelClose();
-        if (!this.win || this.current) return;
+        if (!this.win || this.current || this.onDismiss) return;
         // A window that never finished opening has nothing to show: it goes with its hold.
         if (!this.element) {
             this.close();
@@ -389,6 +516,115 @@ export class LibraryPanel {
         }
     }
 
+    /** Each retry gets a new browser in the same isolated container. */
+    private createBrowser(doc: any) {
+        const element = doc.createXULElement('browser');
+        for (const [name, value] of [
+            ['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
+            ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
+        ]) element.setAttribute(name, value);
+        doc.getElementById('beaver-library-page').append(element);
+        element.browsingContext.customUserAgent = this.deps.userAgent();
+        this.element = element;
+        this.followAddress(element);
+        // The page's responses, by container: the browser may change process as pages load.
+        this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response, _channel, cached) => {
+            // Only the destination may come from cache. The sign-in itself must be observed on the network.
+            if (cached && (this.state().kind !== 'saml' || !isLibraryTestArticle(response.url))) return;
+            this.lastResponse = response;
+            this.changedAt = Date.now();
+            this.current?.options.onResponse?.(response);
+        }, { cached: true });
+        return element;
+    }
+
+    private watchWindow(win: any) {
+        // The window's own document unloading is its closing; the blank document it opens with unloads first.
+        win.addEventListener('unload', (event: any) => {
+            if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
+            if (this.win !== win) return;
+            this.gone(this.closingByBeaver ? 'beaver' : 'user');
+        });
+    }
+
+    /** Gecko fixes the native floating level at window creation. Move only the
+     * trusted checklist/report, never an active browser or sign-in session. */
+    async setPinned(pinned: boolean, signal?: AbortSignal): Promise<boolean> {
+        if (this.moving) await this.moving;
+        if (signal?.aborted) return false;
+        const old = this.win;
+        if (!old || old.closed || !this.onDismiss || this.current || this.showingPublisher) return false;
+        const root = old.document.getElementById('pdf-selection');
+        if (this.pinned !== pinned) {
+            this.moving = this.moveSelection(old, root, pinned, signal)
+                .catch(() => {
+                    if (!old.closed) logger('libraryPanel: could not change the PDF window level', 2);
+                })
+                .finally(() => { this.moving = undefined; });
+            await this.moving;
+        }
+        if (!this.win || this.win.closed || this.pinned !== pinned || (pinned && !this.ready)) return false;
+        if (!pinned && this.win === old && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
+        return true;
+    }
+
+    private async moveSelection(old: any, root: HTMLElement, pinned: boolean, signal?: AbortSignal) {
+        if (!pinned && root.hasAttribute('data-running')) return;
+        const level = pinned ? ',alwaysontop' : '';
+        const features = `chrome,dialog=no,resizable${level},width=${old.innerWidth},height=${old.innerHeight},left=${old.screenX},top=${old.screenY}`;
+        const next = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', features, null);
+        try {
+            const loaded = await new Promise<boolean>(resolve => {
+                // A window closed during about:blank may never send load or unload.
+                const cancel = () => finish(false);
+                const ready = () => finish(true);
+                const closed = (event: any) => {
+                    if ((event.target?.location?.href ?? event.target?.URL) !== 'about:blank' || next.closed) cancel();
+                };
+                const timeout = this.timers.setTimeout(cancel, 20_000);
+                const finish = (success: boolean) => {
+                    this.timers.clearTimeout(timeout);
+                    old.removeEventListener('unload', closed);
+                    next.removeEventListener('unload', closed);
+                    next.removeEventListener('load', ready);
+                    signal?.removeEventListener('abort', cancel);
+                    resolve(success);
+                };
+                old.addEventListener('unload', closed, { once: true });
+                next.addEventListener('unload', closed);
+                next.addEventListener('load', ready);
+                signal?.addEventListener('abort', cancel);
+                if (signal?.aborted) cancel();
+            });
+            if (!loaded || signal?.aborted || this.win !== old || old.closed || next.closed) return;
+            if (!pinned && root.hasAttribute('data-running')) return;
+            const doc = next.document;
+            const section = root.querySelector('section')!;
+            const scroll = section.scrollTop;
+            doc.documentElement.setAttribute('data-selection', 'panel');
+            doc.title = old.document.title;
+            this.clearPage();
+            if (pinned) this.ready = Promise.resolve(this.createBrowser(doc));
+            doc.getElementById('pdf-selection').replaceWith(root);
+            section.scrollTop = scroll;
+            this.win = next;
+            this.pinned = pinned;
+            this.watchWindow(next);
+            old.close();
+            if (pinned) {
+                this.activate();
+            } else {
+                // On macOS the new window can take focus after its load event.
+                const owner = this.onDismiss;
+                next.requestAnimationFrame(() => next.requestAnimationFrame(() => {
+                    if (this.win === next && this.onDismiss === owner && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
+                }));
+            }
+        } finally {
+            if (this.win !== next && !next.closed) next.close();
+        }
+    }
+
     /** Open the window, or return the open one's browser. Settles with null if the window goes first. */
     private open(): Promise<any> {
         if (this.ready && this.win && !this.win.closed) return this.ready;
@@ -409,40 +645,21 @@ export class LibraryPanel {
             return Promise.resolve(null);
         }
         this.win = win;
-        // The window's own document unloading is its closing; the blank document it opens with unloads first.
-        win.addEventListener('unload', (event: any) => {
-            if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
-            this.gone(this.closingByBeaver ? 'beaver' : 'user');
-        });
+        this.watchWindow(win);
         this.ready = new Promise<any>((resolve) => {
             this.abandonReady = () => resolve(null);
             win.addEventListener('load', () => {
                 if (this.win !== win) return;
                 try {
                     const doc = win.document;
-                    const element = doc.createXULElement('browser');
-                    for (const [name, value] of [
-                        ['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
-                        ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
-                    ]) element.setAttribute(name, value);
-                    doc.getElementById('beaver-library-page').append(element);
+                    if (this.onDismiss) doc.documentElement.setAttribute('data-selection', 'panel');
                     const banner = doc.getElementById('beaver-library-banner');
                     banner?.addEventListener('mouseenter', () => this.pointerMoved(true));
                     banner?.addEventListener('mouseleave', () => this.pointerMoved(false));
-                    element.browsingContext.customUserAgent = this.deps.userAgent();
-                    this.element = element;
-                    this.followAddress(element);
-                    // The page's responses, by container: the browser may change process as pages load.
-                    this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response, _channel, cached) => {
-                        // Only the destination may come from cache. The sign-in itself must be observed on the network.
-                        if (cached && (this.state().kind !== 'saml' || !isLibraryTestArticle(response.url))) return;
-                        this.lastResponse = response;
-                        this.changedAt = Date.now();
-                        this.current?.options.onResponse?.(response);
-                    }, { cached: true });
+                    const element = this.createBrowser(doc);
                     this.render();
                     this.activate();
-                    this.startTicking();
+                    if (!this.onDismiss) this.startTicking();
                     resolve(element);
                 } catch (error) {
                     logger(`libraryPanel: could not set the window up: ${error}`, 1);
@@ -457,6 +674,7 @@ export class LibraryPanel {
     private gone(by: 'user' | 'beaver'): void {
         if (!this.win) return;
         this.win = null;
+        this.pinned = true;
         this.element = null;
         this.ready = null;
         this.abandonReady?.();
@@ -471,7 +689,10 @@ export class LibraryPanel {
         this.tick = null;
         this.cancelClose();
         this.current?.end(by);
-        this.deps.resetSession();
+        const dismissed = this.onDismiss;
+        this.onDismiss = undefined;
+        if (dismissed) dismissed();
+        else this.deps.resetSession();
     }
 
     private startTicking(): void {
@@ -481,14 +702,13 @@ export class LibraryPanel {
                 if (!this.win) return;
                 next();
                 this.render();
-                if (!this.current && !this.closeTimer && this.idle()) this.scheduleClose();
+                if (!this.onDismiss && !this.current && !this.closeTimer && this.idle()) this.scheduleClose();
             }, TICK_MS);
         };
         next();
     }
 
-    private activate(): void {
-        const win = this.win;
+    private activate(win = this.win): void {
         if (!win || win.closed) return;
         try {
             const activate = (Zotero as any).Utilities?.Internal?.activate;

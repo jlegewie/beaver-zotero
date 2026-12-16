@@ -14,6 +14,8 @@
  * importing only from safe sources (builtinActions, actions types, prefs).
  */
 
+import { supportedPaper } from '../services/pdfRecovery/selection';
+import { selectedItems } from '../services/pdfRecovery/selectionInput';
 import { resolveChatWindow } from '../runtime/navigation';
 
 import {
@@ -146,6 +148,7 @@ const NEW_TABLE_COLLECTION_MENU_ID = 'beaver-new-table-collection-menu';
 // item and collection context menus); MenuManager renders them the same way,
 // so they appear exactly where Zotero's own icons do on each platform.
 const TABLE_ICON = `chrome://${config.config.addonRef}/content/icons/table.svg`;
+const FIND_PDFS_ICON = `chrome://${config.config.addonRef}/content/icons/find-pdfs.svg`;
 const ACTIONS_ICON = `chrome://${config.config.addonRef}/content/icons/beaver-actions.svg`;
 const PLUGIN_ID = config.config.addonID;
 
@@ -304,6 +307,19 @@ function registerMenus(): void {
         pluginID: PLUGIN_ID,
         target: 'main/library/item',
         menus: [{
+            menuType: 'menuitem' as const,
+            l10nID: 'beaver-context-menu-find-pdfs',
+            icon: FIND_PDFS_ICON,
+            onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
+                context.setVisible(!!Zotero.Beaver.pdfRecovery && !!Zotero.Beaver.account?.getSnapshot().session
+                    && !!context.items?.some((item: Zotero.Item) =>
+                        supportedPaper(item) && !item.deleted && !item.isFeedItem
+                    ));
+            }),
+            onCommand: (_event: any, context: any) => {
+                if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
+            },
+        }, {
             menuType: 'submenu' as const,
             l10nID: 'beaver-context-menu-submenu',
             icon: ACTIONS_ICON,
@@ -538,7 +554,13 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
     }
 
     if (itemActions.length > 0) {
-        menus.push({ menuType: 'separator' as const });
+        menus.push({
+            menuType: 'separator',
+            onShowing: safeOnShowing('actions-separator', (_event: any, { items, setVisible }: any) => {
+                const kinds = itemMenuSelection?.kinds;
+                setVisible(!!kinds && itemActions.some(action => offersActionForItems(action, kinds, items)));
+            }),
+        });
     }
 
     menus.push({

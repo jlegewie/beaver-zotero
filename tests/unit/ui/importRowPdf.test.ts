@@ -33,20 +33,31 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-it('explains the library limit alongside a Get PDF button for another site', async () => {
-    const start = vi.fn();
-    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { start } } });
+it('explains the library limit alongside a Find PDF button for another site', async () => {
+    const getPdfs = vi.fn();
+    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { getPdfs } } });
     const other = { ...paper, itemKey: 'B', siteHost: 'www.sciencedirect.com', library: undefined };
     const model = pdfRecoveryCardModel([
         { ...paper, needsPdf: false, library: { outcome: 'daily_limit', waiting: false } },
         other,
     ], null)!;
     await act(async () => root.render(React.createElement(ImportPdfTray, { model, cardKey: 'run-1' })));
-    expect(container.textContent).toContain('40 attempts today');
+    expect(container.textContent).toContain('40 PDF requests through your institution');
     expect(container.textContent).toContain('ScienceDirect blocked 1 PDF');
-    expect(button().textContent).toBe('Get PDF');
+    expect(button().textContent).toBe('Find PDF');
     await act(async () => button().click());
-    expect(start).toHaveBeenCalledExactlyOnceWith('run-1', [other], 'import-card');
+    expect(getPdfs).toHaveBeenCalledExactlyOnceWith('run-1', [other]);
+});
+
+it('hands the full Find PDFs offer to the review window with its original references', async () => {
+    const getPdfs = vi.fn();
+    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { getPdfs } } });
+    const batch = [paper, { ...paper, itemKey: 'B', actionId: 'action-b' }];
+    const model = pdfRecoveryCardModel(batch, null, { name: 'Library', state: 'live' })!;
+    await act(async () => root.render(React.createElement(ImportPdfTray, { model, cardKey: 'run' })));
+    expect(button().textContent).toBe('Find PDFs');
+    await act(async () => button().click());
+    expect(getPdfs).toHaveBeenCalledExactlyOnceWith('run', batch);
 });
 
 it('preserves the status and action nodes from request through progress and completion', async () => {
@@ -131,7 +142,7 @@ it.each([
 
 it('keeps the labels consistent with the group action for VPN, retries and sign-in', async () => {
     await render({ kind: 'get', paper }, true);
-    expect(button().textContent).toBe('Get PDF');
+    expect(button().textContent).toBe('Find PDF');
     await render({ kind: 'retry', paper }, true);
     expect(button().textContent).toBe('Try again');
     await render({ kind: 'retry', paper }, false, true);
@@ -170,13 +181,13 @@ describe('expanded rows after reopening', () => {
     it.each([
         [attempt, 'Request timed out', 'Try again'],
         [{ ...attempt, detail: 'no_pdf_link' }, 'No PDF link found', 'Open article'],
-        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Get PDF'],
+        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Find PDF'],
         [{ ...attempt, library_config_id: 'previous' }, 'No PDF yet', 'Try MIT'],
-        [{ ...attempt, library_config_id: null }, 'No PDF yet', 'Get PDF'],
-        [{ ...attempt, skipped: true }, 'No PDF yet', 'Get PDF'],
-        [{ ...attempt, outcome: 'needs_sign_in', detail: null }, 'No PDF yet', 'Get PDF'],
-        [{ ...attempt, outcome: 'daily_limit', detail: null }, 'No PDF yet', 'Get PDF'],
-        [undefined, 'No PDF yet', 'Get PDF'],
+        [{ ...attempt, library_config_id: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'needs_sign_in', detail: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'daily_limit', detail: null }, 'No PDF yet', 'Find PDF'],
+        [undefined, 'No PDF yet', 'Find PDF'],
     ] as const)('uses the current route and ignores stale gates (%o)', async (last, reason, action) => {
         const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: last });
         await render(rowPdfView({ recovery, history, libraryName: 'MIT' }));
@@ -190,7 +201,7 @@ describe('expanded rows after reopening', () => {
         onFetch.mockClear();
         await render(view);
         expect(onFetch).not.toHaveBeenCalled();
-        expect(button().textContent).toBe('Get PDF');
+        expect(button().textContent).toBe('Find PDF');
         expect(button().title).toContain(libraryName);
         await act(async () => button().click());
         expect(onFetch).toHaveBeenCalledExactlyOnceWith(view);

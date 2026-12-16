@@ -99,7 +99,7 @@ describe('pdfRecoveryCardModel', () => {
         // A site only the window gets PDFs from: the window downloads them.
         const downloads = { host: 'onlinelibrary.wiley.com', name: 'Wiley', index: 1, count: 1, downloads: true };
         expect(pdfRecoveryCardModel(papers, job('checking', ['waiting', 'downloading', 'waiting'], { checking: downloads }))!)
-            .toMatchObject({ state: 'checking', text: 'Getting PDFs from Wiley…' });
+            .toMatchObject({ state: 'checking', text: 'Finding PDFs from Wiley…' });
     });
 
     it('after an unfinished check, offers the papers still to check and the failed ones together', () => {
@@ -169,13 +169,13 @@ describe('pdfRecoveryCardModel', () => {
             [paper('A', false), paper('B'), paper('C'), paper('W', true, 'onlinelibrary.wiley.com')],
             { ...job('downloading', []), items },
         )!;
-        expect(model).toMatchObject({ text: 'Getting PDFs (0 of 1 checked)', progress: { done: 0, total: 1 } });
+        expect(model).toMatchObject({ text: 'Finding PDFs (0 of 1 checked)', progress: { done: 0, total: 1 } });
         expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B', 'C', 'W']);
     });
 
     it('gives each paper its PDF state while downloading, and no row its own button', () => {
         const model = pdfRecoveryCardModel([paper('A'), paper('B'), paper('C')], job('downloading', ['added', 'downloading', 'waiting']))!;
-        expect(model).toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 3 checked)', progress: { done: 1, total: 3 } });
+        expect(model).toMatchObject({ state: 'downloading', text: 'Finding PDFs (1 of 3 checked)', progress: { done: 1, total: 3 } });
         expect([...paperPdfStates(model).values()].map((state) => state.state)).toEqual(['added', 'downloading', 'waiting']);
         const failing = pdfRecoveryCardModel([paper('A')], job('downloading', ['failed', 'downloading']))!;
         expect(paperPdfStates(failing).get('1-A')).toMatchObject({ state: 'failed', actionable: false });
@@ -334,7 +334,7 @@ describe("the card's library papers", () => {
             state: 'offer', text: 'Try Harvard Library for 2 papers', button: 'get',
         });
         expect(pdfRecoveryCardModel([libPaper('A')], null, signedOut)).toMatchObject({
-            state: 'offer', text: 'Try Harvard Library for 1 paper', button: 'sign_in',
+            state: 'offer', text: 'Try Harvard Library for 1 paper · Sign-in needed', button: 'get',
         });
         expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'get' });
     });
@@ -345,13 +345,13 @@ describe("the card's library papers", () => {
         expect(pdfRecoveryCardModel([retry], null, saved)).toMatchObject({ button: 'retry' });
         expect(pdfRecoveryCardModel([retry], job('done', ['failed'], {}, ['library']), saved)).toMatchObject({ button: 'retry' });
         const signIn = libPaper('B', { waiting: false, outcome: 'needs_sign_in' });
-        expect(pdfRecoveryCardModel([retry, signIn], null, saved)).toMatchObject({ button: 'sign_in' });
+        expect(pdfRecoveryCardModel([retry, signIn], null, saved)).toMatchObject({ button: 'get' });
     });
 
     it('asks for a publisher sign-in even when another publisher is live', () => {
         const papers = [libPaper('A', { waiting: false, outcome: 'needs_sign_in' })];
-        expect(pdfRecoveryCardModel(papers, null, live)).toMatchObject({ button: 'sign_in' });
-        expect(pdfRecoveryCardModel(papers, job('done', ['failed'], {}, ['library']), live)).toMatchObject({ button: 'sign_in' });
+        expect(pdfRecoveryCardModel(papers, null, live)).toMatchObject({ button: 'get' });
+        expect(pdfRecoveryCardModel(papers, job('done', ['failed'], {}, ['library']), live)).toMatchObject({ button: 'retry' });
     });
 
     it('offers sites and the library together with one Get button', () => {
@@ -369,7 +369,7 @@ describe("the card's library papers", () => {
 
     it('says so when the sign-in timed out', () => {
         const timedOut = job('interrupted', ['waiting'], { signInTimedOut: true }, ['library']);
-        expect(pdfRecoveryCardModel([libPaper('A')], timedOut, signedOut)).toMatchObject({ text: 'Sign-in timed out', button: 'sign_in' });
+        expect(pdfRecoveryCardModel([libPaper('A')], timedOut, signedOut)).toMatchObject({ text: 'Sign-in timed out', button: 'retry' });
     });
 
     it('asks the user to sign in in the window, then counts downloads through the library', () => {
@@ -377,24 +377,24 @@ describe("the card's library papers", () => {
         expect(pdfRecoveryCardModel([libPaper('A')], job('checking', ['waiting'], { checking }, ['library']), signedOut))
             .toMatchObject({ state: 'checking', text: 'Sign in if prompted. Beaver will then look for the PDFs.' });
         expect(pdfRecoveryCardModel([libPaper('A'), libPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), live))
-            .toMatchObject({ state: 'downloading', text: 'Getting PDFs through Harvard Library (1 of 2 checked)' });
+            .toMatchObject({ state: 'downloading', text: 'Finding PDFs through Harvard Library (1 of 2 checked)' });
     });
 
     it('counts the papers the library window downloads', () => {
         const checking = { host: 'library', name: 'Harvard Library', index: 1, count: 1, downloads: true };
         const papers = [libPaper('A'), libPaper('B'), libPaper('C')];
         expect(pdfRecoveryCardModel(papers, job('checking', ['added', 'failed', 'downloading'], { checking }, ['library', 'library', 'library']), live))
-            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (2 of 3 checked)', progress: { done: 2, total: 3 } });
+            .toMatchObject({ state: 'checking', text: 'Finding PDFs through Harvard Library (2 of 3 checked)', progress: { done: 2, total: 3 } });
     });
 
-    it('counts only the library papers while its window downloads in a batch with a site', () => {
+    it('keeps all selected papers in the count when a mixed job moves to the institution', () => {
         const checking = { host: 'library', name: 'Harvard Library', index: 2, count: 2, downloads: true };
         const mixed = job('checking', ['added', 'added', 'downloading'], { checking }, ['onlinelibrary.wiley.com', 'library', 'library']);
         expect(pdfRecoveryCardModel([paper('A', true, 'onlinelibrary.wiley.com'), libPaper('B'), libPaper('C')], mixed, live))
-            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 2 checked)', progress: { done: 1, total: 2 } });
+            .toMatchObject({ state: 'checking', text: 'Finding PDFs through Harvard Library (2 of 3 checked)', progress: { done: 2, total: 3 } });
     });
 
-    const limitNotice = 'To protect your access, Beaver paused library PDF downloads after 40 attempts today. Open articles in your browser or retry tomorrow.';
+    const limitNotice = 'Beaver reached today’s limit of 40 PDF requests through Harvard Library. Open articles in your browser or try again tomorrow.';
 
     it("says when Beaver's daily limit for the library kept papers from being tried", () => {
         const limited = libPaper('L', { outcome: 'daily_limit', waiting: false }, false);
@@ -499,7 +499,7 @@ describe("the card's papers through a VPN", () => {
 
     it('counts a retry without naming the library', () => {
         expect(pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), vpn))
-            .toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 2 checked)' });
+            .toMatchObject({ state: 'downloading', text: 'Finding PDFs (1 of 2 checked)' });
     });
 
     it('points to the full-tunnel option after a retry that got no PDF, with Try again', () => {

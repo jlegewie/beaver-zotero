@@ -13,6 +13,8 @@ import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
+import { getCardPdfs } from './cardSelection';
+import { findMissing, sourceProblem } from './selectionJob';
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
@@ -21,7 +23,9 @@ import { siteBrowserSource, storeFile, windowSiteBrowser } from './siteBrowserSo
 import {
     InstancePdfRecovery,
     PDF_RECOVERY_CHANGED_EVENT,
+    type PageCheck,
     type PdfRecoveryFetchResult,
+    type PdfRecoveryItemRef,
     type PdfRecoveryJobItem,
 } from './service';
 import { pdfRecoverySite, type PdfRecoverySite } from './sites';
@@ -32,7 +36,7 @@ import { pdfRecoverySite, type PdfRecoverySite } from './sites';
  * has a page. The attempt itself resolves the library link and records why
  * a publisher couldn't be reached.
  */
-async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Promise<string | { attachmentKey: string } | null> {
+async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Promise<PageCheck> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
         assertAccess();
@@ -47,9 +51,10 @@ async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Pro
         }
         if (!ref.pageUrl) await item.loadDataType('itemData');
         assertAccess();
-        return ref.pageUrl ?? itemPageUrl(item);
+        return ref.pageUrl || itemPageUrl(item) || { reason: 'no_page' };
     } catch {
-        return null;
+        try { assertAccess(); } catch { return null; }
+        return { reason: 'lookup_failed' };
     }
 }
 
@@ -60,11 +65,17 @@ async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Pro
 async function fetchLibraryPdf(
     history: PdfFetchHistory,
     library: LibraryAccess,
-    ref: PdfRecoveryJobItem,
+    ref: PdfRecoveryItemRef,
     signal: AbortSignal,
-    options: { window: PageWindow },
+    options: { window: PageWindow; assertCurrent?: () => void },
 ): Promise<PdfRecoveryFetchResult> {
-    const assertAccess = pdfSaveAccessCheck(ref.libraryId);
+    const access = pdfSaveAccessCheck(ref.libraryId);
+    let added: { attachmentKey: string; downloaded: boolean } | null = null;
+    const assertAccess = () => {
+        access();
+        // The library checks access again after a successful save.
+        if (!added) options.assertCurrent?.();
+    };
     try {
         try {
             assertAccess();
@@ -83,9 +94,8 @@ async function fetchLibraryPdf(
         if (!doi || !library.connected()) return { status: 'failed', challenged: false };
         const title = String(item.getField('title') || '') || null;
         const element = await options.window.browser();
-        if (!element) return { status: 'failed', challenged: false };
+        if (!element) return { status: 'failed', challenged: false, reason: 'browser_unavailable' };
         const browser = windowSiteBrowser(element);
-        let added: { attachmentKey: string; downloaded: boolean } | null = null;
         // Saved within the attempt, so the window counts a PDF only once Zotero has it.
         const attempt = history.library(library);
         let received = false;
@@ -124,7 +134,9 @@ async function fetchLibraryPdf(
             return { status: 'added', ...saved };
         }
         if (!received) attempt.record(result);
-        return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check' };
+        return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check',
+            detail: result.status === 'failed' ? result.detail : undefined,
+            reason: received ? 'not_saved' : result.status === 'failed' ? result.reason : result.status };
     } catch {
         logger('pdfRecovery: PDF fetch failed', 2);
     }
@@ -147,6 +159,8 @@ async function fetchRecoveryPdf(
 ): Promise<PdfRecoveryFetchResult> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     const diagnostics = createPdfFetchDiagnostics();
+    let saving = false;
+    let threw = false;
     try {
         try {
             assertAccess();
@@ -164,7 +178,7 @@ async function fetchRecoveryPdf(
         }
         // The window's download goes in the window or not at all.
         const window = options.window ? await options.window.browser() : undefined;
-        if (options.window && !window) return { status: 'failed', challenged: false };
+        if (options.window && !window) return { status: 'failed', challenged: false, reason: 'browser_unavailable' };
         // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
         const source: PdfSource = site?.pdfLink
             ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl, version: ref.version })
@@ -172,7 +186,11 @@ async function fetchRecoveryPdf(
             : zoteroResolverSource(buildPdfResolvers(item, {}), { userAsked: !site });
         let outcome;
         try {
-            outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
+            outcome = await fetchPdfAttachment(item, [async context => {
+                const file = await source(context);
+                saving = !!file;
+                return file;
+            }], signal, assertAccess, diagnostics);
         } finally {
             history.sources(diagnostics, !outcome);
         }
@@ -181,13 +199,19 @@ async function fetchRecoveryPdf(
             history.attachment(outcome.attachment, 'accessMethod' in outcome, outcome.accessMethod);
             // A resolver may have found the free copy on another host: only the site's own file opens it.
             const fromSite = !site || diagnostics.attempts().some((attempt) => attempt.outcome === 'ok' && pdfRecoverySite(attempt.host) === site);
-            return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome && fromSite };
+            return { status: 'added', attachmentKey: outcome.attachment.key, created: 'accessMethod' in outcome, downloaded: 'accessMethod' in outcome && fromSite };
         }
     } catch (error) {
+        threw = true;
         logger('pdfRecovery: PDF fetch failed', 2);
     }
     // Only the site's own check asks for the site's window.
-    return { status: 'failed', challenged: !!site && [...diagnostics.challengedHosts()].some((host) => pdfRecoverySite(host) === site) };
+    const challenged = !!site && [...diagnostics.challengedHosts()].some(host => pdfRecoverySite(host) === site);
+    const failure = diagnostics.failureReason({ threw });
+    if (signal.aborted) return { status: 'unavailable' };
+    const reason = saving ? 'not_saved' : challenged ? 'needs_check'
+        : threw || sourceProblem(failure) ? failure : 'no_pdf';
+    return { status: 'failed', challenged, reason };
 }
 
 export function createInstancePdfRecovery(): InstancePdfRecovery {
@@ -203,9 +227,15 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         return fetch;
     };
     return new InstancePdfRecovery({
+        getPdfs: (key, items, recovery) => getCardPdfs(key, items, recovery, library),
+        closeSelection: () => library.selection?.close(),
+        findMissing: (scope, recovery) => findMissing(scope, recovery, library,
+            (history, paper, signal, window, assertCurrent) =>
+                fetchLibraryPdf(history, library, paper, signal, { window, assertCurrent })),
         generation: () => Zotero.Beaver.account?.getGeneration(),
         checkUrl: ref => checkUrl(ref, fetches.get(ref)),
         beginCheck: ref => history(ref).beginCheck(),
+        libraryLimited: ref => history(ref).library(library).record({ status: 'failed', reason: 'library_limit', host: null }),
         openCheck: openCheckWindow,
         fetch: (ref, site, signal, options) => fetchRecoveryPdf(history(ref), ref, site, signal, options),
         finishFetch(ref, cancelled) {

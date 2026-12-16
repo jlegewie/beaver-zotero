@@ -27,6 +27,8 @@ type Attempt = Readonly<{
 export type PdfRetrieval = Readonly<Omit<PdfFetchReport, 'action_id' | 'library_id' | 'library_ref' | 'zotero_key'> & {
     attempts: readonly Attempt[];
     attempts_truncated: boolean;
+    /** A library outcome can mask a timeout or other failure of the free search. Local only. */
+    free_failure?: string;
     elapsed_ms: number;
     client_version?: string;
 }>;
@@ -225,6 +227,7 @@ export class PdfFetchHistory {
         const result: PdfRetrieval = Object.freeze({
             id: this.id, trigger: this.trigger, status, ...this.saved,
             failure_reason: status === 'saved' ? undefined : status === 'cancelled' ? 'cancelled' : failure,
+            free_failure: status === 'failed' && route?.outcome === failure && this.failure !== failure ? this.failure : undefined,
             finished_at: new Date(finished).toISOString(),
             elapsed_ms: Math.max(0, finished - this.started),
             client_version: Zotero.Beaver?.pluginVersion,
