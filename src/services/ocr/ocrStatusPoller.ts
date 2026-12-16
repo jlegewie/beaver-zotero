@@ -18,9 +18,11 @@ import {
     OCR_POLL_BACKOFF,
     OCR_POLL_INITIAL_MS,
     OCR_POLL_INTERACTIVE_MS,
+    OCR_POLL_INTERACTIVE_WINDOW_MS,
     OCR_POLL_MAX_MS,
     OCR_STATUS_BATCH_MAX,
 } from './constants';
+import { logOcrTiming } from './ocrTimings';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /** Thrown to unwind an aborted poll into the executor's `release` outcome. */
@@ -66,6 +68,7 @@ export class OcrStatusPoller {
      */
     private ticking = false;
     private waitMs = OCR_POLL_INITIAL_MS;
+    private fastUntil = 0;
 
     /**
      * Register a job for batched polling. Resolves when the job reaches a
@@ -107,6 +110,7 @@ export class OcrStatusPoller {
         if (this.timer !== undefined || this.ticking) return;
         // Cold start: poll promptly, then back off over subsequent ticks.
         this.waitMs = OCR_POLL_INITIAL_MS;
+        this.fastUntil = Date.now() + OCR_POLL_INTERACTIVE_WINDOW_MS;
         this.scheduleTick(this.waitMs);
     }
 
@@ -116,6 +120,7 @@ export class OcrStatusPoller {
      * by the backoff is brought forward.
      */
     expedite(): void {
+        this.fastUntil = Date.now() + OCR_POLL_INTERACTIVE_WINDOW_MS;
         if (this.timer === undefined || this.ticking) return;
         if (this.nextTickAt - Date.now() <= OCR_POLL_INTERACTIVE_MS) return;
         clearTimeout(this.timer);
@@ -124,9 +129,8 @@ export class OcrStatusPoller {
 
     /** Longest wait between polls: short while any read waits for OCR. */
     private maxWaitMs(): number {
-        return Zotero.Beaver?.ocrCompletions?.hasWaiters() === true
-            ? OCR_POLL_INTERACTIVE_MS
-            : OCR_POLL_MAX_MS;
+        if (!Zotero.Beaver?.ocrCompletions?.hasWaiters()) return OCR_POLL_MAX_MS;
+        return Date.now() < this.fastUntil ? OCR_POLL_INTERACTIVE_MS : OCR_POLL_INITIAL_MS;
     }
 
     private scheduleTick(delayMs: number): void {
@@ -163,12 +167,14 @@ export class OcrStatusPoller {
             //    on the next tick — each registrant's deadline still bounds its wait.
             try {
                 for (const to of chunk(ids, OCR_STATUS_BATCH_MAX)) {
+                    const sentAt = Date.now();
                     const resp = await ocrApiClient.statusBatch(to, () => {
                         for (const id of to) {
                             const active = this.registrants.get(id);
                             if (!active || ![...active].some(reg => reg.inScope?.() !== false)) throw new OcrAbort();
                         }
                     });
+                    logOcrTiming('batch', { jobs: to.length, elapsedMs: Date.now() - sentAt });
                     const byId = new Map(resp.jobs.map((j) => [j.job_id, j]));
                     for (const jobId of to) {
                         const set = this.registrants.get(jobId);

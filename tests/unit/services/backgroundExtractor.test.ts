@@ -423,8 +423,7 @@ describe('BackgroundExtractor', () => {
                     return record;
                 });
 
-                await proc.processOnce();
-
+                expect(await proc.processOnce()).toEqual({ processed: false, reason: 'hot_busy' });
                 expect(route?.slot).toBe('background');
                 expect(mockState.extractCalls).toHaveLength(0);
                 const [job] = await db.peekBackgroundJobs();
@@ -469,7 +468,7 @@ describe('BackgroundExtractor', () => {
             }
         });
 
-        it('never overflows onto a running OCR job and leaves it running', async () => {
+        it('allows overflow during network OCR but reserves the worker during local OCR', async () => {
             await db.enqueueBackgroundJob({
                 jobType: 'document_ocr',
                 libraryId: 1,
@@ -508,9 +507,9 @@ describe('BackgroundExtractor', () => {
 
                 mockState.background = backgroundClient(true);
                 mockState.hotPendingCount = 1;
-                // Between lane uses: the lane is free, but the job is still running.
+                // Network-only OCR does not reserve the idle background worker.
                 const between = await proc.interactiveOverflow.acquire();
-                expect(between).toMatchObject({ slot: 'hot', overflowSkip: 'lane_busy' });
+                expect(between.slot).toBe('background');
                 between.release();
 
                 finishOcr();
@@ -1860,6 +1859,74 @@ describe('BackgroundExtractor', () => {
             expect(await db.peekBackgroundJobs()).toEqual([]);
         });
 
+        it('restricts later lanes to read OCR if interactive work starts during an extraction claim', async () => {
+            Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: true });
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const claimed: string[] = [];
+            for (const jobType of ['document_extract', 'document_ocr', 'fulltext_upsert', 'fulltext_untag'] as const) {
+                proc.registerExecutor({
+                    jobType,
+                    async execute() {
+                        claimed.push(jobType);
+                        return { kind: 'complete', reason: 'ok' };
+                    },
+                }, { maxInFlight: 1 });
+                if (jobType === 'document_ocr') await enqueueOcr('READREAD', true);
+                else await db.enqueueBackgroundJob({
+                    jobType, libraryId: 1, zoteroKey: 'BBBBBBBB', contentKind: 'pdf',
+                    payloadKind: 'structured', priority: 90, now: 0, payload: payload(),
+                });
+            }
+            const take = db.claimNextBackgroundJob.bind(db);
+            vi.spyOn(db, 'claimNextBackgroundJob').mockImplementation(async (...args) => {
+                const row = await take(...args);
+                if (row?.jobType === 'document_extract') mockState.hotPendingCount = 1;
+                return row;
+            });
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(claimed).toEqual(['document_ocr']);
+            const queued = await db.peekBackgroundJobs();
+            expect(queued).toHaveLength(3);
+            expect(queued.find(row => row.jobType === 'document_extract')?.availableAt).toBeLessThanOrEqual(Date.now());
+        });
+
+        it('keeps read OCR queued when consent is missing during interactive work', async () => {
+            Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: false });
+            await enqueueOcr('READREAD', true);
+            mockState.hotPendingCount = 1;
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const execute = vi.fn<JobExecutor['execute']>();
+            proc.registerExecutor(ocrExecutor(execute), { maxInFlight: 1 });
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(execute).not.toHaveBeenCalled();
+            expect(await db.peekBackgroundJobs()).toHaveLength(1);
+        });
+
+        it.each(['before', 'during'])('admits read OCR when a PDF arrives %s the claim', async (when) => {
+            Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: true });
+            await enqueueOcr('READREAD', true);
+            await enqueueOcr('BACKFILL', false);
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const claimed: string[] = [];
+            proc.registerExecutor(ocrExecutor(async (row) => {
+                claimed.push(row.zoteroKey);
+                return { kind: 'complete', reason: 'ocr_ok' };
+            }), { maxInFlight: 2 });
+            if (when === 'before') mockState.hotPendingCount = 1;
+            const take = db.claimNextBackgroundJob.bind(db);
+            vi.spyOn(db, 'claimNextBackgroundJob').mockImplementation(async (...args) => {
+                const row = await take(...args);
+                if (row) mockState.hotPendingCount = 1;
+                return row;
+            });
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(claimed).toEqual(['READREAD']);
+            expect((await db.peekBackgroundJobs()).map(row => row.zoteroKey)).toEqual(['BACKFILL']);
+        });
+
         it('runs only read tickets without the cloud-preparation consent', async () => {
             (Zotero as any).Beaver.hasOcrAccess = false;
             (Zotero as any).Beaver.hasOcrEntitlement = true; (Zotero as any).Beaver.ocrConsented = true;
@@ -2108,7 +2175,14 @@ describe('BackgroundExtractor', () => {
         expect(remaining.map((row) => row.zoteroKey)).toEqual(['CCCCCCCC']);
     });
 
-    it('serializes extract and OCR final extraction through the MuPDF lane', async () => {
+    it('hands the worker to OCR before the extraction finishes persisting its result', async () => {
+        const complete = db.completeBackgroundJob.bind(db);
+        let allowPersist!: () => void;
+        const persisting = new Promise<void>(resolve => { allowPersist = resolve; });
+        vi.spyOn(db, 'completeBackgroundJob').mockImplementationOnce(async id => {
+            await persisting;
+            await complete(id);
+        });
         await db.enqueueBackgroundJob({
             jobType: 'document_extract',
             libraryId: 1,
@@ -2172,8 +2246,11 @@ describe('BackgroundExtractor', () => {
         expect(events).toEqual(['extract:start']);
 
         resolveExtract!();
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(events).toEqual(['extract:start', 'extract:end', 'ocr:start']);
+        try {
+            await vi.waitFor(() => expect(events).toEqual(['extract:start', 'extract:end', 'ocr:start']), { timeout: 500 });
+        } finally {
+            allowPersist();
+        }
 
         resolveOcr!();
         await processOncePromise;
