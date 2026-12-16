@@ -29,10 +29,8 @@ import { logger } from "@beaver/agent-core/platform/logger";
 import { isApiError } from "@beaver/agent-core/types/apiErrors";
 import { classifyChatLoadError, type ChatLoadError } from "../../src/services/threads/chatLoadError";
 import { resetMessageUIStateAtom } from "./messageUIState";
-import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "./externalReferences";
-import { clearExternalReferenceCacheAtom, addExternalReferencesToMappingAtom, externalReferenceMappingAtom } from "@beaver/agent-core/citations/externalReferences";
-import { importActionReference } from "../utils/importItemDisplay";
-import { ExternalReference } from "@beaver/agent-core/types/externalReferences";
+import { restoreCitationRecordsAtom } from '../../src/services/agentRuns/citationMatches';
+import { clearExternalReferenceCacheAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { TargetTypeContext } from "../utils/promptVariables";
 import { threadRunsAtom, activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, isLoadingThreadAtom, resetRunSelectorCaches } from "@beaver/agent-core/run-state/atoms";
 import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
@@ -41,8 +39,6 @@ import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
-    isCreateItemAgentAction, 
-    isImportItemAgentAction,
     AgentAction, 
     validateAppliedAgentAction, 
     clearAllPendingApprovalsAtom,
@@ -59,7 +55,6 @@ import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
 import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
-import { createdItemRef, itemActionExternalId } from "@beaver/agent-core/agents/agentActionTypes";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
 /** Drop the selectors scoped to the previous thread's runs, tool calls and actions. */
@@ -313,7 +308,7 @@ export const newThreadAtom = atom(
             resetThreadSelectorCaches();
             if (!options?.preserveDraft) set(clearComposerAtom);
             set(resetMessageUIStateAtom);
-            set(clearExternalReferenceCacheAtom);
+            chat.set(clearExternalReferenceCacheAtom);
             // Update message items from Zotero selection or reader
             if (!options?.skipAutoPopulate) {
                 const addSelectedItemsOnNewThread = getPref('addSelectedItemsOnNewThread');
@@ -368,7 +363,7 @@ async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Se
                 if (message.kind !== 'request') continue;
                 for (const part of message.parts) {
                     if (part.part_kind === 'tool-return' && !loadedToolReturns.has(part.tool_call_id)) {
-                        await processToolReturnResults(part, set);
+                        await processToolReturnResults(part);
                     }
                 }
             }
@@ -605,28 +600,8 @@ export const loadThreadAtom = atom(
          * threads: misses there are not proof of revert (see
          * isMismatchedInstance above). 'unverifiable' means the reference
          * points at a library this device can't check (group libraryIDs are
-         * device-local). An applied, valid import maps its source to the
-         * item it created. Returns false once the load is no longer current.
+         * device-local). Returns false once the load is no longer current.
          */
-        /**
-         * Map an applied import's source to the item it created (on commit for
-         * a staged load): the library search matches by identifiers and URL,
-         * which an imported PDF link (its item keeps the landing page as its
-         * URL) doesn't share. Not once the session holds the action undone
-         * (another window undid it while this load ran).
-         */
-        const markImported = (action: AgentAction) => {
-            const sourceId = itemActionExternalId(action);
-            const item = createdItemRef(action);
-            if (!sourceId || !item) return;
-            const mark = () => {
-                const held = (chat.get(threadAgentActionsAtom) as AgentAction[]).find((candidate) => candidate.id === action.id);
-                if (held && held.status !== 'applied') return;
-                liveSet(markExternalReferenceImportedAtom, sourceId, item);
-            };
-            if (canCommit) staged.push(mark);
-            else mark();
-        };
         const checkShownActions = async (shownActions: AgentAction[]): Promise<boolean> => {
             if (shownActions.length === 0) return true;
             await loadItemDataForAgentActions(shownActions);
@@ -643,8 +618,6 @@ export const loadThreadAtom = atom(
                     undoReverted(action);
                 } else if (validity === 'unverifiable') {
                     logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
-                } else if (action.status === 'applied') {
-                    markImported(action);
                 }
             }));
             return isCurrent();
@@ -680,7 +653,6 @@ export const loadThreadAtom = atom(
             // Reset only this window. The destination's cards and drafts may
             // already be in use in another window.
             const startOver = () => {
-                set(clearExternalReferenceCacheAtom);
                 if (!preserveDraft) set(isWebSearchEnabledAtom, false);
                 set(resetCitationMarkersAtom);
                 // Numbers the session's citations: a load that only observes a
@@ -724,7 +696,7 @@ export const loadThreadAtom = atom(
                 onToolReturn: async (part, toolCallArgs) => {
                     if (!isCurrent()) return;
                     loadedToolReturns.add(part.tool_call_id);
-                    await processToolReturnResults(part, guardedSet);
+                    await processToolReturnResults(part);
                     if (!isCurrent()) return;
                     // Synthesize a hydrated `view` for legacy results that lack
                     // one, so the shared render layer can render old threads
@@ -751,6 +723,7 @@ export const loadThreadAtom = atom(
                 chatSet(clearAllPendingCreditConfirmationsAtom);
                 chatSet(syncParkedCardsAtom);
                 setLoadedActions(actions, runs);
+                chatSet(restoreCitationRecordsAtom, isMismatchedInstance);
             };
             // Protocol deep-links can request a run that does not exist in the target thread.
             // Clear the pending scroll target deterministically once thread data is loaded.
@@ -817,31 +790,6 @@ export const loadThreadAtom = atom(
                     );
 
                 if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
-                
-                if (!isCurrent()) return false;
-                // Check for create_item agent actions and populate external reference cache
-                const createItemActions = (agent_actions || []).filter(isCreateItemAgentAction);
-                // import_item actions carry no ExternalReference; the mapping is filled
-                // from search results, and only references missing from it are derived
-                // from the action's own metadata so citation cards can render.
-                const mapping = get(externalReferenceMappingAtom);
-                const importReferences = (agent_actions || [])
-                    .filter(isImportItemAgentAction)
-                    .filter((action) => action.proposed_data?.source?.external_id
-                        && !mapping[action.proposed_data.source.external_id])
-                    .map((action) => importActionReference(action.proposed_data, mapping));
-                // Action payloads are derived copies, not source snapshots: they
-                // only stand in for ids no search result supplied.
-                const createItemReferences = (createItemActions
-                    .map((action: AgentAction) => action.proposed_data?.item)
-                    .filter(Boolean) as ExternalReference[])
-                    .filter((reference) => !reference.source_id || !mapping[reference.source_id]);
-                if (createItemReferences.length > 0 || importReferences.length > 0) {
-                    logger(`loadThreadAtom: Adding external references from agent actions to mapping`, 1);
-                    const references = [...createItemReferences, ...importReferences];
-                    set(addExternalReferencesToMappingAtom, references);
-                    set(checkExternalReferencesAtom, references);
-                }
             } else {
                 publishHistory([], []);
                 if (!(await checkShownActions(shownActions([], [])))) return false;
@@ -878,6 +826,7 @@ export const loadThreadAtom = atom(
                 chatSet(activeRunAtom, null);
                 chatSet(threadAgentActionsAtom, []);
                 chatSet(citationsAtom, []);
+                chatSet(clearExternalReferenceCacheAtom);
             } else {
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
                 // A staged switch keeps the source chat on screen, so the

@@ -33,6 +33,14 @@
  * down closes it again (`closeSite`). Every unattended download from a site
  * is spaced out (`reserveSiteRequest`), or it starts refusing them.
  *
+ * The user's library (`library/`), when one is connected, is a target of its
+ * own beside the sites, named `library` in a job's items: papers no free
+ * source gave. Its part of a job comes first, in its own cookie container
+ * and its own queue: a sign-in window when the library needs one, then the
+ * papers whose library attempt met a site check, downloaded in that window,
+ * then the rest in the background. The sites' checks follow in a window of
+ * their own.
+ *
  * Any host that answers an unattended download with a bot check, recovery
  * site or not, is skipped by the others for a while (`noteChallenge`):
  * asking again only meets the check again, and counts against the user.
@@ -41,13 +49,16 @@
  * up at a time and what a job learns about a site holds for the next. A job
  * belongs to the plugin, not to a window: closing the sidebar does not stop
  * it. Jobs are keyed by the answer whose card started them and kept for
- * the session, so the card can show its receipt; nothing is persisted.
+ * the session, so the card can show its receipt. Fetch history is separate from the job.
  * Progress is published through `addon.runtime`; nothing polls.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
-import type { CheckWindow } from './checkWindow';
+import type { CheckWindow, PageWindow } from './checkWindow';
+import type { LibraryAccess } from './library/access';
+import { LIBRARY_TARGET_ID } from './library/link';
+import { LIBRARY_FALLBACK_NAME } from './library/types';
 import { hostOfUrl } from './pageResponses';
 import { leadsToSite, pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
@@ -90,6 +101,8 @@ export interface PdfRecoverySiteCopy {
  * to try next, in order, when that one does not give it (`recoverableImportCopies`).
  */
 export interface PdfRecoveryJobItem extends PdfRecoveryItemRef, PdfRecoverySiteCopy {
+    actionId?: string;
+    publisherHost?: string | null;
     fallbacks?: PdfRecoverySiteCopy[];
 }
 
@@ -97,12 +110,15 @@ export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
     state: PdfRecoveryItemState;
     /** The PDF's key once it is attached. */
     attachmentKey?: string;
+    /** Ignore attachment reads made before this job saved the PDF. */
+    addedAt?: number;
     /** Asked for by the job's latest start; false for an earlier start's result kept in the receipt. */
     inRun: boolean;
 }
 
 /** The site whose check a job waits on, and its place among the job's sites. */
 export interface PdfRecoveryCheckingSite {
+    /** The site's host, or `library`. */
     host: string;
     name: string;
     /** 1-based. */
@@ -110,6 +126,8 @@ export interface PdfRecoveryCheckingSite {
     count: number;
     /** The window downloads the site's PDFs itself (step 3), not only its check. */
     downloads?: boolean;
+    /** The library's window, where the user signs in. */
+    signIn?: boolean;
 }
 
 export interface PdfRecoveryJobSnapshot {
@@ -119,6 +137,8 @@ export interface PdfRecoveryJobSnapshot {
     items: PdfRecoveryItemSnapshot[];
     /** While `checking`: the site whose check the job waits on. */
     checking?: PdfRecoveryCheckingSite;
+    /** The library's sign-in window ran out of time; its papers wait. */
+    signInTimedOut?: boolean;
 }
 
 /** What one download did. */
@@ -134,14 +154,22 @@ export interface PdfRecoveryDeps {
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
     /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
-    checkUrl(item: PdfRecoveryJobItem): Promise<string | null>;
+    checkUrl(item: PdfRecoveryJobItem): Promise<string | { attachmentKey: string } | null>;
+    beginCheck?(item: PdfRecoveryJobItem): void;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     /**
      * Get one paper's PDF: in the background, or with `window`, in that
      * check window. `signal` aborts when the service is disposed or the
-     * window goes; a failure resolves as `failed`.
+     * window goes; a failure resolves as `failed`. Without a site, the paper
+     * is tried again as its import tried it, with Zotero's resolvers.
      */
-    fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite | null, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    /** The user's library, when the plugin has one to offer. */
+    library?: LibraryAccess;
+    /** Get one paper's PDF through the library, in the library's window `window`. */
+    fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options: { window: PageWindow }): Promise<PdfRecoveryFetchResult>;
+    /** Settle all sources tried for this paper, including any interrupted by closing a window. */
+    finishFetch?(item: PdfRecoveryJobItem, cancelled: boolean): void;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -153,6 +181,7 @@ interface Job extends PdfRecoveryJobSnapshot {
     checkLeft?: boolean;
 }
 
+const downloading = (entry: PdfRecoveryItemSnapshot) => entry.state === 'downloading';
 const challenged = (result: PdfRecoveryFetchResult) => result.status === 'failed' && result.challenged;
 
 export class InstancePdfRecovery {
@@ -160,7 +189,7 @@ export class InstancePdfRecovery {
     /** Settles when the job started last ends: one job runs at a time. */
     private jobTurn: Promise<void> = Promise.resolve();
     /** Job key → its check window, while open. */
-    private windows = new Map<string, CheckWindow>();
+    private windows = new Map<string, PageWindow>();
     /** Sites only the check window gets PDFs from (step 3), this session. */
     private windowSites = new Set<string>();
     private nextRequestAt = new Map<string, number>();
@@ -172,8 +201,8 @@ export class InstancePdfRecovery {
     private probing = new Map<string, number>();
     /** `libraryId-itemKey` → the recovery site whose check stopped its unattended download. */
     private blockedHosts = new Map<string, string>();
-    /** Aborts the downloads in flight when the service is disposed. */
-    private readonly abort = new AbortController();
+    /** The queue runs one paper at a time, including downloads in a window. */
+    private active?: { entry: PdfRecoveryItemSnapshot; controller: AbortController };
     private disposed = false;
 
     constructor(private readonly deps: PdfRecoveryDeps) {}
@@ -181,7 +210,7 @@ export class InstancePdfRecovery {
     /** The job a card started, while the session keeps it. */
     job(key: string): PdfRecoveryJobSnapshot | null {
         const job = this.jobs.get(key);
-        return job ? this.snapshot(job) : null;
+        return job && job.generation === this.deps.generation() ? this.snapshot(job) : null;
     }
 
     /**
@@ -194,13 +223,17 @@ export class InstancePdfRecovery {
      * site is dropped. A job already running for `key` is returned as
      * it is.
      */
-    start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
+    start(key: string, items: PdfRecoveryJobItem[], origin?: 'import-card'): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
+        const library = this.deps.library;
+        const libraryOffered = !!library && (library.connected() || library.kind() === 'vpn');
         const wanted = new Map(items.flatMap((item) => {
-            const copies = siteCopies([item, ...(item.fallbacks ?? [])]);
+            const copies = targetCopies([item, ...(item.fallbacks ?? [])], libraryOffered);
             if (copies.length === 0) return [];
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
+                actionId: origin === 'import-card' ? item.actionId : undefined,
+                publisherHost: item.publisherHost,
                 libraryId: item.libraryId,
                 itemKey: item.itemKey,
                 ...first,
@@ -217,7 +250,7 @@ export class InstancePdfRecovery {
             if (again) {
                 wanted.delete(refKey(item));
                 // A paper left waiting resumes from the site it had moved on to.
-                return [item.state === 'waiting' ? { ...item, inRun: true } : again];
+                return [item.state === 'waiting' && item.actionId === again.actionId ? { ...item, inRun: true } : again];
             }
             return item.state === 'added' || item.state === 'failed' ? [{ ...item, inRun: false }] : [];
         });
@@ -228,17 +261,50 @@ export class InstancePdfRecovery {
     cancel(key: string): void {
         const job = this.jobs.get(key);
         if (!job || job.phase !== 'checking') return;
+        const signingIn = this.isSigningIn(key);
         job.phase = 'cancelled';
         job.checking = undefined;
         // A download in flight ends with the job: its paper waits for the next offer.
         for (const item of job.items) if (item.state === 'downloading') item.state = 'waiting';
         this.publish(job);
+        // The library's sign-in window is the library's until the sign-in ends.
+        if (!this.windows.has(key) && signingIn) this.deps.library?.closeWindow();
         this.windows.get(key)?.close();
+    }
+
+    /** An import was undone. Stop its paper without abandoning the rest of the batch. */
+    cancelForItem(libraryId: number, itemKey: string): void {
+        this.blockedHosts.delete(`${libraryId}-${itemKey}`);
+        for (const job of this.jobs.values()) {
+            if (job.phase !== 'checking' && job.phase !== 'downloading') continue;
+            const entry = job.items.find(item => item.libraryId === libraryId && item.itemKey === itemKey);
+            if (!entry || (entry.state !== 'waiting' && entry.state !== 'downloading')) continue;
+            entry.state = 'failed';
+            delete entry.fallbacks;
+            if (this.active?.entry === entry) this.active.controller.abort();
+            else this.deps.finishFetch?.(entry, true);
+            if (entry.siteHost === LIBRARY_TARGET_ID) {
+                this.deps.library?.unexpect([entry]);
+                if (job.checking?.signIn && !this.hasWaitingLibrary(job)) this.deps.library?.closeWindow();
+            }
+            this.publish(job);
+        }
     }
 
     /** Bring a job's check window to the front. */
     focus(key: string): void {
-        this.windows.get(key)?.focus();
+        const window = this.windows.get(key);
+        if (window) window.focus();
+        else if (this.isSigningIn(key)) this.deps.library?.focusWindow();
+    }
+
+    private isSigningIn(key: string): boolean {
+        return !!this.jobs.get(key)?.checking?.signIn;
+    }
+
+    /** The user's library, when one is offered. */
+    get library(): LibraryAccess | undefined {
+        return this.deps.library;
     }
 
     /**
@@ -341,9 +407,18 @@ export class InstancePdfRecovery {
         }
     }
 
+    resetAccount(): void {
+        this.active?.controller.abort();
+        for (const window of this.windows.values()) window.close();
+        this.windows.clear();
+        this.jobs.clear();
+        this.blockedHosts.clear();
+    }
+
     dispose(): void {
         this.disposed = true;
-        this.abort.abort();
+        this.active?.controller.abort();
+        this.deps.library?.dispose();
         for (const window of this.windows.values()) window.close();
         this.windows.clear();
         for (const job of this.jobs.values()) {
@@ -361,9 +436,13 @@ export class InstancePdfRecovery {
         // After the jobs started before it: one window at a time, and what a
         // job learns about a site holds for the next.
         this.jobTurn = this.jobTurn.then(() => this.run(job)).catch((error) => {
-            logger(`pdfRecovery: job ${key} failed: ${error}`, 1);
+            logger('pdfRecovery: job failed', 1);
             for (const item of job.items) if (item.state !== 'added') item.state = 'failed';
             this.finish(job, 'done');
+        }).finally(() => {
+            // A site may still be challenging the paper when we offer it again.
+            // Only a stopped job or a closed window cancels unfinished downloads.
+            for (const item of job.items) this.deps.finishFetch?.(item, job.phase === 'cancelled' || !!job.checkLeft);
         });
         return this.snapshot(job);
     }
@@ -374,8 +453,15 @@ export class InstancePdfRecovery {
         // A paper its site does not give moves on to its next site (`fail`),
         // which a later pass takes when this one did not.
         let sites = this.waitingSites(job);
-        while (sites.length > 0) {
+        while (sites.length > 0 || this.hasWaitingLibrary(job)) {
             const siteAtStart = new Map(job.items.filter((item) => item.state === 'waiting').map((item) => [item, item.siteHost]));
+            // The library's part first: its window is the sign-in, which the user expects first.
+            if (this.hasWaitingLibrary(job)) {
+                await this.runLibrary(job);
+                if (!this.current(job)) return;
+                if (job.checkLeft) break;
+                sites = this.waitingSites(job);
+            }
             // Step 1 (and 3) first, for every site not known to let downloads through.
             const windowed = sites.filter((site) => this.needsWindow(site));
             const passed = await this.useWindow(job, windowed);
@@ -400,6 +486,144 @@ export class InstancePdfRecovery {
     private waitingSites(job: Job): PdfRecoverySite[] {
         return [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))]
             .flatMap((host) => pdfRecoverySite(host) ?? []);
+    }
+
+    private hasWaitingLibrary(job: Job): boolean {
+        return job.items.some((item) => item.state === 'waiting' && item.siteHost === LIBRARY_TARGET_ID);
+    }
+
+    /**
+     * The job's library papers, all in the library's window: the user asked
+     * for them, and only a window gets past most publishers' checks. A
+     * sign-in first when the library needs one. A window the user closes, or
+     * whose time runs out, leaves the papers waiting.
+     */
+    private async runLibrary(job: Job): Promise<void> {
+        const library = this.deps.library;
+        const waiting = () => job.items.filter((item) => item.state === 'waiting' && item.siteHost === LIBRARY_TARGET_ID);
+        if (library?.kind() === 'vpn') {
+            await this.runNetwork(job, waiting());
+            return;
+        }
+        if (!library?.connected() || !this.deps.fetchLibrary) {
+            for (const entry of waiting()) this.setItem(job, entry, 'failed');
+            return;
+        }
+        const fetchLibrary = this.deps.fetchLibrary;
+        const version = library.connectionVersion;
+        const name = library.name() ?? LIBRARY_FALLBACK_NAME;
+        const papers = waiting();
+        job.signInTimedOut = undefined;
+        // Counted in the window's progress from the start, not as each one's turn comes.
+        library.expect(papers);
+        // A university sign-in (SAML) signs each paper in through its own publisher's link in the
+        // window; a separate sign-in at another publisher first adds nothing and can fail on its own.
+        const signsInPerPaper = library.kind() === 'saml';
+        // Held from now, so no import queues behind a sign-in already due.
+        const hold = !signsInPerPaper && library.state() !== 'live' ? library.holdForSignIn() : undefined;
+        try {
+            await library.exclusive(async () => {
+                let window: PageWindow | null = null;
+                try {
+                    if (!this.current(job) || version !== library.connectionVersion || !this.hasWaitingLibrary(job)) return;
+                    // At its turn: an import ahead of it may have found the sign-in expired, or got through.
+                    if (signsInPerPaper || library.state() === 'live') {
+                        if (hold) library.releaseSignIn(hold);
+                    } else {
+                        const url = library.signInLink();
+                        if (!url) return;
+                        this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, signIn: true });
+                        const { outcome, window: opened, closedByBeaver } = await library.signInHere(url, hold);
+                        window = opened?.window ?? null;
+                        if (window) this.windows.set(job.key, window);
+                        // The user may have closed sign-in before undo removed the last library paper.
+                        if (closedByBeaver && !this.hasWaitingLibrary(job)) return;
+                        if (outcome === 'closed' || outcome === 'timed_out') {
+                            job.checkLeft = true;
+                            if (outcome === 'timed_out') job.signInTimedOut = true;
+                            return;
+                        }
+                        // OpenAthens turned the link away: no paper gets through it.
+                        if (outcome === 'not_enabled') {
+                            for (const entry of papers) if (entry.state === 'waiting') this.setItem(job, entry, 'failed');
+                            return;
+                        }
+                    }
+                    for (const entry of papers) {
+                        if (!this.current(job)) return;
+                        if (entry.state !== 'waiting') continue;
+                        const url = await this.deps.checkUrl(entry);
+                        if (!this.current(job) || version !== library.connectionVersion) return;
+                        if (entry.state !== 'waiting') continue;
+                        if (url && typeof url !== 'string') {
+                            entry.attachmentKey = url.attachmentKey;
+                            this.setItem(job, entry, 'added');
+                            continue;
+                        }
+                        if (!url) {
+                            this.fail(job, entry);
+                            continue;
+                        }
+                        if (!window) {
+                            // Blank: the attempt loads the paper itself, admitted and paced, once it watches the window's responses.
+                            window = library.openWindow('about:blank').window;
+                            this.windows.set(job.key, window);
+                        }
+                        this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, downloads: true });
+                        window.keepOpen();
+                        this.setItem(job, entry, 'downloading');
+                        const currentWindow = window;
+                        const result = await this.fetchPaper(entry, signal => fetchLibrary(entry, signal, { window: currentWindow }), window);
+                        if (!this.current(job)) return;
+                        if (result.status === 'added') {
+                            entry.attachmentKey = result.attachmentKey;
+                            this.setItem(job, entry, 'added');
+                        } else if (window.signal.aborted) {
+                            // The user closed it, or its time ran out: the paper waits.
+                            this.setItem(job, entry, 'waiting');
+                            job.checkLeft = true;
+                            // Out of time at the university's sign-in, for a paper that signs in through its own link.
+                            if (library.signInTimedOut?.()) job.signInTimedOut = true;
+                            return;
+                        } else {
+                            this.fail(job, entry);
+                        }
+                    }
+                } finally {
+                    if (hold) library.releaseSignIn(hold);
+                    window?.close();
+                    if (window && this.windows.get(job.key) === window) this.windows.delete(job.key);
+                    if (this.current(job)) {
+                        job.phase = 'downloading';
+                        job.checking = undefined;
+                        this.publish(job);
+                    }
+                }
+            });
+        } finally {
+            library.unexpect(papers);
+        }
+    }
+
+    /**
+     * The job's library papers when the library is reached through a VPN: each
+     * tried again in the background as its import tried it. Nothing here
+     * knows whether the VPN is on; the result is the answer.
+     */
+    private async runNetwork(job: Job, papers: PdfRecoveryItemSnapshot[]): Promise<void> {
+        for (const entry of papers) {
+            if (!this.current(job)) return;
+            if (entry.state !== 'waiting') continue;
+            this.setItem(job, entry, 'downloading');
+            const result = await this.fetchPaper(entry, signal => this.deps.fetch(entry, null, signal));
+            if (!this.current(job)) return;
+            if (result.status === 'added') {
+                entry.attachmentKey = result.attachmentKey;
+                this.setItem(job, entry, 'added');
+            } else {
+                this.setItem(job, entry, 'failed');
+            }
+        }
     }
 
     /** Whether the site's papers start in the check window: unless a download got through recently. */
@@ -473,7 +697,13 @@ export class InstancePdfRecovery {
         try {
             for (const [index, site] of sites.entries()) {
                 if (!this.current(job)) return passed;
-                this.setChecking(job, site, index + 1, sites.length);
+                this.setChecking(job, {
+                    host: site.host,
+                    name: site.name,
+                    index: index + 1,
+                    count: sites.length,
+                    ...(this.windowSites.has(site.host) ? { downloads: true } : {}),
+                });
                 const downloads = this.windowSites.has(site.host);
                 // The site's first waiting paper shows its check. A paper
                 // that went away, or whose page leads to another site,
@@ -482,11 +712,18 @@ export class InstancePdfRecovery {
                     if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
                     const url = await this.deps.checkUrl(entry);
                     if (!this.current(job)) break;
+                    if (entry.state !== 'waiting') continue;
+                    if (url && typeof url !== 'string') {
+                        entry.attachmentKey = url.attachmentKey;
+                        this.setItem(job, entry, 'added');
+                        continue;
+                    }
                     if (!url) {
                         // Deleted, its library left the scope, or it has no page.
                         this.fail(job, entry);
                         continue;
                     }
+                    this.deps.beginCheck?.(entry);
                     // A window that downloads loads each paper's page itself.
                     // It opens on the first paper's page, so the viewer's own
                     // first load can only replace that load with the same
@@ -501,7 +738,8 @@ export class InstancePdfRecovery {
                         if (await this.downloadInWindow(job, site, window)) passed.add(site.host);
                         break;
                     }
-                    const outcome = await this.waitForCheck(job, window);
+                    const outcome = await this.waitForCheck(job, window, entry);
+                    if (entry.state !== 'waiting') continue;
                     if (outcome === 'clear') passed.add(site.host);
                     if (outcome !== 'elsewhere') break;
                     logger(`pdfRecovery: the page of ${entry.itemKey} does not lead to ${site.name}`, 2);
@@ -527,9 +765,9 @@ export class InstancePdfRecovery {
      * a page on another site the paper's page led to (`elsewhere`). `gone`
      * when the window goes first.
      */
-    private async waitForCheck(job: Job, window: CheckWindow): Promise<'clear' | 'elsewhere' | 'gone'> {
+    private async waitForCheck(job: Job, window: CheckWindow, entry: PdfRecoveryItemSnapshot): Promise<'clear' | 'elsewhere' | 'gone'> {
         for (;;) {
-            if (!this.current(job) || window.signal.aborted) return 'gone';
+            if (!this.current(job) || window.signal.aborted || entry.state !== 'waiting') return 'gone';
             if (window.looksClear()) return 'clear';
             if (window.landedElsewhere()) return 'elsewhere';
             await this.deps.delay(POLL_MS);
@@ -553,7 +791,9 @@ export class InstancePdfRecovery {
             // Gone mid-download (the download may fail before the window says
             // so; asking for its browser tells), or the check it showed was
             // not passed: the paper waits.
-            if (!(await window.browser()) || challenged(result)) {
+            const browser = await window.browser();
+            if (!downloading(entry)) continue;
+            if (!browser || challenged(result)) {
                 this.setItem(job, entry, 'waiting');
                 return false;
             }
@@ -577,10 +817,8 @@ export class InstancePdfRecovery {
         this.setItem(job, entry, 'downloading');
         this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
         try {
-            // A download in the window ends with the window, which disposal closes.
-            const result = window
-                ? await this.deps.fetch(entry, site, window.signal, { window })
-                : await this.deps.fetch(entry, site, this.abort.signal);
+            const result = await this.fetchPaper(entry, signal =>
+                this.deps.fetch(entry, site, signal, window ? { window } : undefined), window);
             if (!window && result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
         } finally {
@@ -590,15 +828,29 @@ export class InstancePdfRecovery {
         }
     }
 
-    private setChecking(job: Job, site: PdfRecoverySite, index: number, count: number): void {
+    private async fetchPaper(
+        entry: PdfRecoveryItemSnapshot,
+        fetch: (signal: AbortSignal) => Promise<PdfRecoveryFetchResult>,
+        window?: PageWindow,
+    ): Promise<PdfRecoveryFetchResult> {
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        this.active = { entry, controller };
+        window?.signal.addEventListener('abort', stop, { once: true });
+        try {
+            if (window?.signal.aborted || !downloading(entry)) return { status: 'unavailable' };
+            const result = await fetch(controller.signal);
+            return downloading(entry) ? result : { status: 'unavailable' };
+        } finally {
+            window?.signal.removeEventListener('abort', stop);
+            this.active = undefined;
+            if (entry.state === 'failed') this.deps.finishFetch?.(entry, true);
+        }
+    }
+
+    private setChecking(job: Job, checking: PdfRecoveryCheckingSite): void {
         job.phase = 'checking';
-        job.checking = {
-            host: site.host,
-            name: site.name,
-            index,
-            count,
-            ...(this.windowSites.has(site.host) ? { downloads: true } : {}),
-        };
+        job.checking = checking;
         this.publish(job);
     }
 
@@ -631,7 +883,11 @@ export class InstancePdfRecovery {
     }
 
     private setItem(job: Job, entry: PdfRecoveryItemSnapshot, state: PdfRecoveryItemState): void {
+        // Undo can settle a paper while a window or its download is still returning.
+        if (entry.state === 'failed') return;
         entry.state = state;
+        if (state === 'added') entry.addedAt = this.deps.now();
+        if (state === 'added' || state === 'failed') this.deps.finishFetch?.(entry, false);
         this.publish(job);
     }
 
@@ -647,11 +903,12 @@ export class InstancePdfRecovery {
             phase: job.phase,
             items: job.items.map((item) => ({ ...item })),
             ...(job.checking && job.phase === 'checking' ? { checking: { ...job.checking } } : {}),
+            ...(job.signInTimedOut && job.phase !== 'checking' ? { signInTimedOut: true } : {}),
         };
     }
 
     private publish(job: Job): void {
-        if (this.disposed) return;
+        if (this.disposed || job.generation !== this.deps.generation() || this.jobs.get(job.key) !== job) return;
         try {
             this.deps.publish(this.snapshot(job));
         } catch (error) {
@@ -662,11 +919,16 @@ export class InstancePdfRecovery {
 
 /**
  * The copies a card asked for, as the job keeps them: on a recovery site, a
- * page only if it leads there, once per site.
+ * page only if it leads there, once per site; the library, while one is
+ * offered (connected, or reached through a VPN), as itself.
  */
-function siteCopies(copies: PdfRecoverySiteCopy[]): PdfRecoverySiteCopy[] {
+function targetCopies(copies: PdfRecoverySiteCopy[], libraryOffered: boolean): PdfRecoverySiteCopy[] {
     const kept = new Map<string, PdfRecoverySiteCopy>();
     for (const copy of copies) {
+        if (copy.siteHost === LIBRARY_TARGET_ID) {
+            if (libraryOffered) kept.set(LIBRARY_TARGET_ID, { siteHost: LIBRARY_TARGET_ID });
+            continue;
+        }
         const site = pdfRecoverySite(copy.siteHost);
         if (!site || kept.has(site.host)) continue;
         kept.set(site.host, {

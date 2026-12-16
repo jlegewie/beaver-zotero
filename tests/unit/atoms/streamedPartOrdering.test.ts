@@ -218,9 +218,8 @@ describe('WebSocket account lifetime', () => {
         let generation = 1;
         setCredentialAdapter({auth: mockSupabase.auth as any, getGeneration: () => generation});
         let resume!: () => void;
-        processToolReturnResults.mockImplementationOnce(async (_part, set) => {
+        processToolReturnResults.mockImplementationOnce(async () => {
             await new Promise<void>(resolve => { resume = resolve; });
-            set(activeRunAtom, null);
         });
         const set = vi.fn();
         const callbacks = createWSCallbacks(set as any, shownSession());

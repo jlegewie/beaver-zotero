@@ -366,7 +366,7 @@ describe('resultFromAttachmentInfo', () => {
     });
 
     it.each([
-        ['off', 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.'],
+        ['off', 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Libraries & Files.'],
         ['not_available', 'This PDF is a scan without a text layer, and OCR is not available for it.'],
         ['too_many_pages', 'This PDF is a scan without a text layer, and OCR is not available for it: it has 8 pages, more than the 5 pages OCR accepts.'],
         ['failed', 'This PDF is a scan without a text layer, and OCR could not provide its text.'],

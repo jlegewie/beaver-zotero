@@ -1,118 +1,113 @@
 // @vitest-environment jsdom
-/**
- * The row of a create_item card never offers to add a work the library
- * already has: pending, rejected or undone (an undone link keeps the user's
- * item), it shows the item as in the library. Only a pending match is
- * recorded as the action's result.
- */
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import type { ItemCreatingAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { setToolExpandedAtom } from '../../../react/atoms/messageUIState';
+import ImportCard from '../../../react/host/zotero/components/importCard/ImportCard';
 
+const linkExisting = vi.hoisted(() => vi.fn());
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/utils/sourceUtils', () => ({ revealSource: vi.fn() }));
 vi.mock('../../../react/runtime/navigation', () => ({ viewAttachment: vi.fn() }));
-
-import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import AgentActionItemButtons from '../../../react/host/zotero/components/AgentActionItemButtons';
-
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock('../../../src/utils/zoteroUtils', () => ({ loadFullItemDataWithAllTypes: async () => {} }));
+vi.mock('../../../react/runtime/backgroundTasks', () => ({
+    subscribeToTasks: () => () => {}, getTasksForItem: () => [],
+}));
+vi.mock('../../../react/host/zotero/agentActionExecution', async () => {
+    const { atom } = await import('jotai');
+    return {
+        agentActionsInProgressAtom: atom(new Set()),
+        linkExistingItemAtom: atom(null, (_get, _set, input) => linkExisting(input)),
+        applyAgentActionsAtom: atom(null), undoAgentActionsAtom: atom(null), rejectAgentActionsAtom: atom(null),
+    };
+});
 
 const MINE = { library_id: 1, zotero_key: 'MINE1234', library_ref: 'u' };
-
 const action = (status: string, result_data?: Record<string, unknown>) => ({
     id: 'action-1',
     run_id: 'run-1',
-    toolcall_id: 'call-1',
+    toolcall_id: 'citations',
     action_type: 'create_item',
     status,
     proposed_data: { item: { source_id: 'W123', title: 'A paper' } },
-    ...(result_data ? { result_data } : {}),
-}) as any;
+    result_data,
+}) as ItemCreatingAgentAction;
 
-async function render(store: ReturnType<typeof createStore>, props: Record<string, unknown>) {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => root.render(React.createElement(Provider, { store }, React.createElement(AgentActionItemButtons as any, {
-        isBusy: false,
-        onApply: vi.fn(),
-        onReject: vi.fn(),
-        ...props,
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+const button = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+
+async function render(row: ItemCreatingAgentAction, match: typeof MINE | null = MINE) {
+    const store = createStore();
+    store.set(externalReferenceItemMappingAtom, { W123: match });
+    store.set(setToolExpandedAtom, { key: 'imports:run-1', expanded: true });
+    await act(async () => root.render(React.createElement(Provider, { store }, React.createElement(ImportCard, {
+        actions: [row], cardKey: 'run-1',
     }))));
-    return {
-        labels: () => [...container.querySelectorAll('[aria-label]')].map((element) => element.getAttribute('aria-label')),
-        text: () => container.textContent ?? '',
-        unmount: async () => {
-            await act(async () => root.unmount());
-            container.remove();
-        },
-    };
 }
 
 beforeEach(() => {
-    (globalThis as any).Zotero.Items = { ...(globalThis as any).Zotero.Items, getByLibraryAndKeyAsync: vi.fn(async () => false) };
+    vi.clearAllMocks();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('Zotero', {
+        Utilities: { cleanDOI: () => false },
+        Libraries: { userLibraryID: 1 },
+        Prefs: { get: () => false },
+        Items: {
+            getByLibraryAndKeyAsync: async () => ({
+                libraryID: 1, key: MINE.zotero_key, isRegularItem: () => true,
+                getField: () => '', getAttachments: () => [], getBestAttachments: async () => [],
+            }),
+            loadDataTypes: vi.fn(), getAsync: vi.fn(),
+        },
+        Notifier: { registerObserver: vi.fn(), unregisterObserver: vi.fn() },
+    });
+    container = document.body.appendChild(document.createElement('div'));
+    root = createRoot(container);
 });
 
 afterEach(() => {
-    vi.clearAllMocks();
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
 });
 
 describe('the row of a create_item card', () => {
-    it.each(['undone', 'rejected'])('shows a work the library has as in the library once the action is %s, never "Import"', async (status) => {
-        const store = createStore();
-        store.set(externalReferenceItemMappingAtom, { W123: MINE });
-        const onExistingMatch = vi.fn();
-        const row = await render(store, { action: action(status), onExistingMatch });
-
-        expect(row.labels()).not.toContain('Import');
-        expect(row.text()).toContain('In Library');
-        // Only a pending action is recorded as the existing item.
-        expect(onExistingMatch).not.toHaveBeenCalled();
-        await row.unmount();
+    it.each(['undone', 'rejected'])('reveals an existing citation without importing or linking it again when %s', async (status) => {
+        await render(action(status));
+        expect(button('Reveal in Zotero · A paper')).toBeTruthy();
+        expect(button('Import A paper')).toBeNull();
+        expect(linkExisting).not.toHaveBeenCalled();
     });
 
     it('offers to add a work again once its undo erased the item the action created', async () => {
-        const store = createStore();
-        // The undo marked the reference as no longer in the library.
-        store.set(externalReferenceItemMappingAtom, { W123: null });
-        const row = await render(store, { action: action('undone') });
-
-        expect(row.labels()).toContain('Import');
-        expect(row.text()).not.toContain('In Library');
-        await row.unmount();
+        await render(action('undone'), null);
+        expect(button('Import A paper')).toBeTruthy();
+        expect(button('Reveal in Zotero · A paper')).toBeNull();
     });
 
     it('offers removal when the import succeeded but the server did not record it', async () => {
-        const row = await render(createStore(), {
-            action: { ...action('error', MINE), error_details: { error_code: 'ack_not_recorded' } },
-            onUndo: vi.fn(),
-        });
-        expect(row.labels()).toContain('Remove from library');
-        expect(row.labels()).not.toContain('Undo failed, try again');
-        expect(row.labels()).not.toContain('Import');
-        await row.unmount();
+        await render({ ...action('error', MINE), toolcall_id: 'call-1', error_details: { error_code: 'ack_not_recorded' } });
+        act(() => button('More actions for A paper')!.click());
+        expect(document.body.textContent).toContain('Remove from library');
+        expect(button('Undo failed, try again')).toBeNull();
+        expect(button('Import')).toBeNull();
     });
 
     it('offers Undo, not a second import, for an item whose undo failed', async () => {
-        const store = createStore();
-        const row = await render(store, { action: { ...action('error', MINE), error_message: 'Undo failed' }, onUndo: vi.fn() });
-
-        expect(row.labels()).toContain('Undo failed, try again');
-        expect(row.labels()).not.toContain('Import');
-        expect(row.text()).toContain('Reveal');
-        await row.unmount();
+        await render({ ...action('error', MINE), toolcall_id: 'call-1', error_message: 'Undo failed' });
+        expect(button('Undo failed, try again')).toBeTruthy();
+        expect(button('Import')).toBeNull();
+        expect(button('Reveal in Zotero · A paper')).toBeTruthy();
     });
 
-    it('records a pending action as the work the library has', async () => {
-        const store = createStore();
-        store.set(externalReferenceItemMappingAtom, { W123: MINE });
-        const onExistingMatch = vi.fn();
-        const row = await render(store, { action: action('pending'), onExistingMatch });
-
-        expect(onExistingMatch).toHaveBeenCalledWith(MINE);
-        expect(row.labels()).not.toContain('Import');
-        await row.unmount();
+    it('links a pending legacy citation to the existing item just once', async () => {
+        const pending = action('pending');
+        await render(pending);
+        expect(linkExisting).toHaveBeenCalledExactlyOnceWith({ action: pending, runId: 'run-1', item: MINE });
+        expect(button('Import')).toBeNull();
     });
 });

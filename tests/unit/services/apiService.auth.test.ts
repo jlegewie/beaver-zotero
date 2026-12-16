@@ -54,6 +54,18 @@ describe('ApiService authentication recovery', () => {
         vi.unstubAllGlobals();
     });
 
+    it('discards echoed private retrieval data even on validation errors', async () => {
+        const response = new Response(JSON.stringify({ detail: 'private attempt' }), { status: 422 });
+        fetchMock.mockResolvedValue(response);
+        const actions = new AgentActionsService('https://api.example.com');
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ status: 422 });
+        expect(response.bodyUsed).toBe(false);
+        fetchMock.mockResolvedValue(new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 403 }));
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ code: 'CREDENTIALS_BLOCKED' });
+        fetchMock.mockResolvedValue(new Response('private attempt', { status: 503 }));
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ name: 'ServerError' });
+    });
+
     it('reports a repeated 401 once with the originating generation', async () => {
         const report = vi.fn();
         setCredentialAdapter({ auth: mockSupabase.auth as any, getGeneration: () => 7, reportSessionRejected: report });

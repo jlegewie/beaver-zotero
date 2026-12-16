@@ -72,6 +72,7 @@ vi.mock('../../src/services/CitationService', () => ({
 
 vi.mock('../../src/services/database', () => ({
     BeaverDB: class MockBeaverDB {
+        pdfHistory = { observe: vi.fn() };
         initDatabase = vi.fn().mockResolvedValue(undefined);
         closeDatabase = vi.fn().mockResolvedValue(undefined);
     },

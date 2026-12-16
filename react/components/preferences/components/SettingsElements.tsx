@@ -167,13 +167,15 @@ export const DocLink: React.FC<{ path: string; children: React.ReactNode }> = ({
  * host's navigation slice exactly as {@link DocLink} does; only the href is
  * absolute here rather than resolved from a docs base URL.
  */
-export const ExternalLink: React.FC<{ href: string; children: React.ReactNode; className?: string }> = ({
+export const ExternalLink: React.FC<{ href: string; children: React.ReactNode; className?: string; title?: string }> = ({
     href,
     children,
     className,
+    title,
 }) => (
     <a
         href={href}
+        title={title}
         onClick={(event) => {
             const navigation = getHost().navigation;
             if (!navigation) return;

@@ -111,21 +111,7 @@ vi.mock('../../../react/atoms/messageUIState', async (importOriginal) => {
     return { ...actual, resetMessageUIStateAtom: atom(null, () => {}) };
 });
 
-vi.mock('../../../react/atoms/externalReferences', async () => {
-    const { atom } = await import('jotai');
-    return {
-        checkExternalReferencesAtom: atom(null, () => {}),
-    };
-});
-
-vi.mock('@beaver/agent-core/citations/externalReferences', async (importOriginal) => {
-    const { atom } = await import('jotai');
-    return {
-        ...(await importOriginal<object>()),
-        clearExternalReferenceCacheAtom: atom(null, () => { citationSteps.push('clear-references'); }),
-        addExternalReferencesToMappingAtom: atom(null, () => {}),
-    };
-});
+import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 
 vi.mock('@beaver/agent-core/run-state/atoms', async (importOriginal) => ({
     ...(await importOriginal<object>()),
@@ -413,9 +399,9 @@ describe('chat navigation', () => {
             // The live run is the session's, left as it is.
             expect(store.get(activeRunAtom)).toBe(live);
             // Its tool returns from before the window opened the chat.
-            await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(toolReturn, expect.any(Function)));
+            await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(toolReturn));
             // Citation markers are numbered again after they were reset.
-            expect(citationSteps.filter((step) => step !== 'clear-references')).toEqual(['reset', 'number']);
+            expect(citationSteps).toEqual(['reset', 'number']);
         });
     });
 
@@ -430,7 +416,7 @@ describe('chat navigation', () => {
 
         expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
 
-        await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(second, expect.any(Function)));
+        await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(second));
         expect(vi.mocked(processToolReturnResults).mock.calls.filter(([part]) => part.tool_call_id === 'call-1')).toHaveLength(1);
     });
 
@@ -598,10 +584,10 @@ describe('chat navigation', () => {
         });
 
         it('starts another chat over before its history arrives, so nothing of the previous chat shows in it', async () => {
-            citationSteps.length = 0;
+            store.set(externalReferenceMappingAtom, { W1: { source: 'openalex', source_id: 'W1' } });
             getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
             await store.set(loadThreadAtom, { ...loadArgs, threadId: 'thread-9' });
-            expect(citationSteps).toContain('clear-references');
+            expect(store.get(externalReferenceMappingAtom)).toEqual({});
         });
 
         it('takes a chat whose history is empty because the server no longer has it for deleted', async () => {

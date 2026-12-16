@@ -175,19 +175,18 @@ export function isPdfDocument(item: Zotero.Item): boolean {
     return attachmentDocumentType(item) === 'pdf';
 }
 
-/**
- * Filter attachment IDs to return only PDF attachments.
- */
-export async function filterPdfAttachments(attachmentIds: number[]): Promise<Zotero.Item[]> {
-    if (!attachmentIds || attachmentIds.length === 0) return [];
-    
-    const attachments = await Promise.all(
-        attachmentIds.map(id => Zotero.Items.getAsync(id))
-    );
-    
-    return attachments.filter((a): a is Zotero.Item => 
-        a && !a.deleted && isPdfDocument(a)
-    );
+/** Return active PDF and EPUB attachments, preferring PDFs and keeping Zotero's order within each format. */
+export async function filterDocumentAttachments(attachmentIds: number[]): Promise<Zotero.Item[]> {
+    const attachments = await Promise.all(attachmentIds.map(id => Zotero.Items.getAsync(id)));
+    const pdfs: Zotero.Item[] = [];
+    const epubs: Zotero.Item[] = [];
+    for (const item of attachments) {
+        if (!item || item.deleted) continue;
+        const type = attachmentDocumentType(item);
+        if (type === 'pdf') pdfs.push(item);
+        if (type === 'epub') epubs.push(item);
+    }
+    return pdfs.concat(epubs);
 }
 
 /** Check whether an attachment is an EPUB, including mislabelled ones. */

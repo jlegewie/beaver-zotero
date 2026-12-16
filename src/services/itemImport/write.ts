@@ -42,10 +42,9 @@ import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { assertLibraryWritable, recheckExistingCollections } from '../collections/collectionMutations';
 import { coordinateLibraryMutation } from '../libraryMutations';
 import { runCommittedTransaction } from '../committedTransaction';
-import { isPdfDocument } from '../../utils/attachmentFiles';
 import { findExistingItems, WEB_CONTENT_ITEM_TYPES } from './duplicates';
 import { ImportItemError } from './errors';
-import { filterPdfAttachments, schedulePdfFetchTask } from './pdfFetch';
+import { filterDocumentAttachments, schedulePdfFetchTask } from './pdfFetch';
 import { scheduleAttachInOrderTask } from './attachInOrder';
 import { fetchImportProposal } from './importProposals';
 import type { PdfCandidate } from '@beaver/agent-core/types/agentActions/items';
@@ -275,7 +274,6 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
     };
 
     scheduleBackgroundTask(generateTaskId('snapshot', libraryId, itemKey), 'snapshot', async (signal: AbortSignal) => {
-        const startedAt = Date.now();
         let snapshot: Zotero.Item | null = null;
         let browser: any = null;
         let release: () => void = () => {};
@@ -340,8 +338,6 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                     zoteroKey: itemKey,
                     attachmentStatus: captured ? 'available' : 'failed',
                     attachmentKey: captured ? `${libraryId}-${captured.key}` : undefined,
-                    accessMethod: captured ? 'snapshot' : undefined,
-                    elapsedMs: Date.now() - startedAt,
                     failureReason: captured ? undefined : failureReason,
                 });
             }
@@ -589,7 +585,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
             fileAttachment = await track(options.timing, 'attach_file_ms', () => attachFile(item, file!));
         }
 
-        const pdfs = await filterPdfAttachments(item.getAttachments());
+        const pdfs = await filterDocumentAttachments(item.getAttachments());
         if (fileAttachment) {
             const primary = pdfs[0] ?? fileAttachment;
             return {
@@ -605,6 +601,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
         const recordFiles = Array.isArray(plan.attachments) ? plan.attachments : null;
         if (recordFiles?.length && filesEditable) {
             scheduleAttachInOrderTask(libraryID, item.key, recordFiles, {
+                publisherHost: plan.publisher_host,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,
@@ -640,6 +637,8 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
                 pdfCandidates: candidates,
                 guardedOnly,
                 oaStatus: plan.oa_status,
+                publisherHost: plan.publisher_host,
+                libraryAccess: true,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,

@@ -1,7 +1,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { admitChallengeUrl, noteRefusedRequest } from '../utils/pdfChallengeUrls';
 import { getSystemTimers } from '../utils/systemTimers';
-import { isPdfDocument } from '../utils/attachmentFiles';
+import { filterDocumentAttachments } from '../utils/attachmentFiles';
 import { coordinateLibraryMutation } from './libraryMutations';
 import { PDF_FETCH_CANCELLED_MESSAGE, type PdfFetchDiagnostics } from './pdfFetchDiagnostics';
 
@@ -40,7 +40,8 @@ export async function removeDirectory(directory: string | undefined): Promise<vo
  * Downloads go through `downloadFirstAvailableFile` with
  * `shouldDisplayCaptcha: false`, and CAPTCHA challenge URLs are refused
  * unless a download recently got through to that site (`admitChallengeUrl`),
- * so no window ever opens. The download is bounded by a budget and by `signal`; an
+ * so no window ever opens. A download the user asked for (`userAsked`) is not
+ * held back by that gate: it still opens no window, and a check it meets fails it. The download is bounded by a budget and by `signal`; an
  * abandoned download finishes only into its private directory, which is
  * removed once it settles. Returns null when no resolver produced a file. The
  * caller owns the returned directory: pass it to
@@ -53,6 +54,7 @@ export async function downloadAttachmentFile(
     signal: AbortSignal,
     assertAccess: () => void,
     diagnostics?: PdfFetchDiagnostics,
+    { userAsked = false }: { userAsked?: boolean } = {},
 ): Promise<DownloadedFile | null> {
     const attachments = Zotero.Attachments as any;
     let directory: string | undefined;
@@ -99,7 +101,7 @@ export async function downloadAttachmentFile(
                 // Record first so a refused URL still shows up as an attempt.
                 diagnostics?.onBeforeRequest(url);
                 assertCurrent();
-                await admitChallengeUrl(url, pacedHosts);
+                if (!userAsked) await admitChallengeUrl(url, pacedHosts);
                 assertCurrent();
             },
             onAccessMethodStart: (method: string) => {
@@ -118,7 +120,7 @@ export async function downloadAttachmentFile(
         timers.clearTimeout(timer);
         assertCurrent();
         if (!result?.url) return null;
-        diagnostics?.markSucceeded();
+        diagnostics?.markSucceeded(result.url);
         const mimeType = result.mimeType || await Zotero.MIME.getMIMETypeFromFile(path);
         if (!attachments.FIND_AVAILABLE_FILE_TYPES.includes(mimeType)) {
             diagnostics?.markUnsupportedType();
@@ -158,8 +160,8 @@ export interface SaveDownloadedAttachmentOptions {
     signal: AbortSignal;
     /** Throws when the save must not happen (cancelled, access revoked). */
     assertCurrent: () => void;
-    /** Keep a PDF that is already attached instead of saving another one. */
-    skipIfPdfExists?: boolean;
+    /** Keep a PDF or EPUB that was attached while the download ran. */
+    skipIfDocumentExists?: boolean;
 }
 
 /**
@@ -184,12 +186,10 @@ export async function saveDownloadedAttachment(
             options.assertCurrent();
             const current = await Zotero.Items.getByLibraryAndKeyAsync(item.libraryID, item.key);
             if (!current || current.deleted) throw new Error('Attachment parent item is unavailable');
-            if (options.skipIfPdfExists) {
-                const ids = await current.getAttachments();
-                const existing = await Promise.all(ids.map(id => Zotero.Items.getAsync(id)));
+            if (options.skipIfDocumentExists) {
+                const [existing] = await filterDocumentAttachments(await current.getAttachments());
                 options.assertCurrent();
-                const pdf = existing.find(candidate => candidate && !candidate.deleted && isPdfDocument(candidate));
-                if (pdf) return { attachment: pdf, created: false };
+                if (existing) return { attachment: existing, created: false };
             }
             const attachment = await attachments.createURLAttachmentFromTemporaryStorageDirectory({
                 directory: file.directory, libraryID: current.libraryID, parentItemID: current.id,
@@ -218,8 +218,8 @@ export interface PdfSourceContext {
 export type PdfSource = (context: PdfSourceContext) => Promise<DownloadedFile | null>;
 
 /** Zotero's resolver cascade over `resolvers`, as a PDF source. */
-export function zoteroResolverSource(resolvers: Record<string, unknown>[]): PdfSource {
-    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics);
+export function zoteroResolverSource(resolvers: Record<string, unknown>[], options?: { userAsked?: boolean }): PdfSource {
+    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics, options);
 }
 
 /**
@@ -265,6 +265,6 @@ export async function fetchPdfAttachment(
         if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
     };
-    const saved = await saveDownloadedAttachment(item, file, { title, signal, assertCurrent, skipIfPdfExists: true });
+    const saved = await saveDownloadedAttachment(item, file, { title, signal, assertCurrent, skipIfDocumentExists: true });
     return saved.created ? { attachment: saved.attachment, accessMethod: file.accessMethod } : { attachment: saved.attachment };
 }

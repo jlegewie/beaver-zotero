@@ -106,8 +106,8 @@ it.each(['scope', 'account', 'deleted', 'cancelled'])('rechecks %s after waiting
     expect(remove).toHaveBeenCalled();
 });
 
-it('uses a PDF attached during download instead of saving a duplicate', async () => {
-    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType: 'application/pdf' };
+it.each(['application/pdf', 'application/epub+zip'])('uses a %s attached during download instead of saving a duplicate', async attachmentContentType => {
+    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType };
     parent.getAttachments.mockReturnValue([2]);
     vi.mocked(Zotero.Items.getAsync).mockResolvedValue(existing as any);
     await expect(fetchPdf()).resolves.toEqual({ attachment: existing });
@@ -232,6 +232,25 @@ describe('failure diagnostics', () => {
             setNow(CHALLENGE_COOLDOWN_MS + 1);
             await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
             expect(sent).toEqual(['https://publisher.example/article/2', 'https://repository.example/2.pdf']);
+        });
+
+        it('does not hold back a download the user asked for', async () => {
+            recovery();
+            download.mockImplementation(driveEntries([
+                { method: 'url', url: 'https://publisher.example/article/1', error: challenge },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+
+            const sent: string[] = [];
+            download.mockImplementation(async (resolvers: unknown, path: string, options: any) => driveEntries([
+                { method: 'doi', url: 'https://publisher.example/article/2', wins: true },
+            ])(resolvers, path, {
+                ...options,
+                onBeforeRequest: async (url: string) => { await options.onBeforeRequest(url); sent.push(url); },
+            }));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([], { userAsked: true })], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(sent).toEqual(['https://publisher.example/article/2']);
+            expect(download.mock.calls.at(-1)?.[2]).toMatchObject({ shouldDisplayCaptcha: false });
         });
 
         it('is told by the host the challenge came from, or else the URL that was asked for', async () => {

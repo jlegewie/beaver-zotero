@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
     markApiUnavailable: vi.fn(),
     withTimeout: vi.fn(async (work: Promise<unknown>) => work),
     // legacy
-    filterPdfAttachments: vi.fn(),
+    filterDocumentAttachments: vi.fn(),
     schedulePdfFetchTask: vi.fn(),
     stampBeaverProvenanceExtra: vi.fn(),
     // siblings
@@ -31,7 +31,6 @@ const mocks = vi.hoisted(() => ({
     assertLibraryWritable: vi.fn(),
     recheckExistingCollections: vi.fn(),
     coordinateLibraryMutation: vi.fn(async (work: () => Promise<unknown>) => work()),
-    isPdfDocument: vi.fn(),
     // import proposals and record files
     fetchImportProposal: vi.fn(),
     scheduleAttachInOrderTask: vi.fn(),
@@ -50,7 +49,7 @@ vi.mock('../../../src/services/itemImport/zoteroApis', () => ({
     withTimeout: mocks.withTimeout,
 }));
 vi.mock('../../../src/services/itemImport/pdfFetch', () => ({
-    filterPdfAttachments: mocks.filterPdfAttachments,
+    filterDocumentAttachments: mocks.filterDocumentAttachments,
     schedulePdfFetchTask: mocks.schedulePdfFetchTask,
 }));
 vi.mock('../../../src/services/itemImport/provenance', () => ({
@@ -86,7 +85,6 @@ vi.mock('../../../src/services/collections/collectionMutations', () => ({
     recheckExistingCollections: mocks.recheckExistingCollections,
 }));
 vi.mock('../../../src/services/libraryMutations', () => ({ coordinateLibraryMutation: mocks.coordinateLibraryMutation }));
-vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: mocks.isPdfDocument }));
 vi.mock('../../../src/services/itemImport/importProposals', () => ({ fetchImportProposal: mocks.fetchImportProposal }));
 vi.mock('../../../src/services/itemImport/attachInOrder', () => ({ scheduleAttachInOrderTask: mocks.scheduleAttachInOrderTask }));
 vi.mock('../../../src/services/itemImport/libraryAttachment', () => ({
@@ -178,11 +176,10 @@ beforeEach(() => {
     mocks.getPref.mockImplementation((name: string) => prefs[name]);
     mocks.resolveWriteTargetLibrary.mockReturnValue({ ok: true, libraryID: 1 });
     mocks.recheckExistingCollections.mockReturnValue([]);
-    mocks.filterPdfAttachments.mockResolvedValue([]);
+    mocks.filterDocumentAttachments.mockResolvedValue([]);
     mocks.stampBeaverProvenanceExtra.mockReturnValue(false);
     mocks.withTimeout.mockImplementation(async (work: Promise<unknown>) => work);
     mocks.coordinateLibraryMutation.mockImplementation(async (work: () => Promise<unknown>) => work());
-    mocks.isPdfDocument.mockReturnValue(false);
     mocks.findExistingItems.mockResolvedValue(new Map());
 
     Z.Beaver = {
@@ -557,6 +554,9 @@ describe('writeImportItem attachments', () => {
         expect(mocks.schedulePdfFetchTask).toHaveBeenCalledWith(1, 'ITEM0001', {
             pdfCandidates: [{ url: 'https://x.org/p.pdf' }],
             guardedOnly: false,
+            oaStatus: undefined,
+            // A paper asked for in a chat: the user's library is its last source.
+            libraryAccess: true,
             actionId: 'a1',
             runId: 'r1',
             threadId: 't1',
@@ -639,7 +639,7 @@ describe('writeImportItem attachments', () => {
     });
 
     it('reports an existing PDF child as available without fetching', async () => {
-        mocks.filterPdfAttachments.mockResolvedValue([makeSavedItem({ key: 'PDFKEY01' })]);
+        mocks.filterDocumentAttachments.mockResolvedValue([makeSavedItem({ key: 'PDFKEY01' })]);
         const result = await writeImportItem(journal());
         expect(result).toMatchObject({ attachment_status: 'available', attachment_key: '1-PDFKEY01' });
         expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
@@ -753,7 +753,7 @@ describe('writeImportItem attachments', () => {
             mocks.loadWebTranslationModules.mockReturnValue({ HiddenBrowser: {} });
             mocks.checkUrlAllowed.mockResolvedValue({ ok: true });
             const payload = await runSnapshot();
-            expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
+            expect(payload).toMatchObject({ attachmentStatus: 'available' });
             expect(payload.failureReason).toBeUndefined();
         });
 
@@ -766,7 +766,7 @@ describe('writeImportItem attachments', () => {
             Z.Attachments.importFromDocument = vi.fn(async () => makeSavedItem({ id: 701, key: 'SNAP0002' }));
             Z.Items.getByLibraryAndKeyAsync = vi.fn(async () => saved);
             const payload = await runSnapshot();
-            expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
+            expect(payload).toMatchObject({ attachmentStatus: 'available' });
             expect(payload.failureReason).toBeUndefined();
         });
     });
@@ -840,7 +840,7 @@ describe('writeImportItem attachments', () => {
 
         it('prefers a PDF child as the primary attachment when one exists', async () => {
             mocks.locateImportFile.mockResolvedValue(file());
-            mocks.filterPdfAttachments.mockResolvedValue([makeSavedItem({ key: 'PDFKEY01' })]);
+            mocks.filterDocumentAttachments.mockResolvedValue([makeSavedItem({ key: 'PDFKEY01' })]);
             const result = await writeImportItem(journal({ file: { path: '/home/u/papers/a.pdf' } }));
             expect(result).toMatchObject({ attachment_key: '1-PDFKEY01', file_attachment_key: '1-FILEKEY1' });
         });
@@ -914,7 +914,7 @@ describe('writeImportItem attachments', () => {
         });
 
         it('moves the attachment back before erasing the item when a later step fails', async () => {
-            mocks.filterPdfAttachments.mockRejectedValue(new Error('lookup failed'));
+            mocks.filterDocumentAttachments.mockRejectedValue(new Error('lookup failed'));
             await expect(writeImportItem(journal({ file: attachmentRef }))).rejects.toThrow('lookup failed');
             expect(mocks.restoreStandaloneAndErase).toHaveBeenCalledWith(saved, { zotero_key: 'PDFATT01', collection_keys: ['COLLAAAA'] });
             expect(saved.eraseTx).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 import { ApiService, type RequestOptions } from '../apiService';
-import { ExcludedLibrary, SafeProfileWithPlan } from '../../types/profile';
+import { ExcludedLibrary, LibraryAccessSettings, SafeProfileWithPlan } from '../../types/profile';
 import { ModelConfig } from '../../types/models';
 import { resolveClientIdentity } from '../clientIdentity';
 import { logger } from '../../platform/logger';
@@ -19,6 +19,8 @@ interface ProfileRequest {
 }
 
 interface ProfileResponse {
+    /** Missing on older servers. Null when settings could not be read. */
+    library_access?: LibraryAccessSettings | null;
     profile: SafeProfileWithPlan
     model_configs: ModelConfig[]
     device_requires_authorization: boolean;
@@ -130,6 +132,14 @@ export class AccountService extends ApiService {
      */
     getBaseUrl(): string {
         return this.baseUrl;
+    }
+
+    updateLibraryAccess(userId: string, settings: LibraryAccessSettings): Promise<LibraryAccessSettings> {
+        return this.put('/api/v1/library-access/settings', {
+            expected_user_id: userId,
+            expected_revision: settings.revision,
+            libraries: settings.libraries.map(({ id, name, kind, prefix }) => ({ id, name, kind, prefix })),
+        }, { timeoutMs: 15_000 });
     }
 
     /**

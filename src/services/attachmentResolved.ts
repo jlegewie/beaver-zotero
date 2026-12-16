@@ -2,7 +2,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { agentActionsService, type AttachmentResolvedReport } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { libraryRefForLibraryID } from '../utils/libraryIdentity';
 import { systemDelay } from '../utils/systemTimers';
-import type { PdfFetchAttempt } from './pdfFetchDiagnostics';
+import { currentPdfTarget, pdfTarget } from './pdfHistoryStore';
 
 export interface AttachmentResolvedPayload {
     threadId?: string;
@@ -11,24 +11,15 @@ export interface AttachmentResolvedPayload {
     zoteroKey: string;
     attachmentStatus: 'available' | 'failed';
     attachmentKey?: string;
-    /**
-     * Which resolver produced the file — one we supplied ('openalex') or one of
-     * Zotero's own ('doi', 'url', 'oa', 'custom'). Without it the attach rate is
-     * a single number with no way to tell which sources earn their place.
-     */
-    accessMethod?: string;
-    /** Wall-clock duration of the whole fetch task. */
-    elapsedMs?: number;
     /** Why a `failed` fetch failed (e.g. `bot_challenge`, `forbidden`, `timeout`); absent when available. */
     failureReason?: string;
-    /** Resolver entries tried in order, host and outcome only; omitted when none were tried. */
-    attempts?: PdfFetchAttempt[];
     /**
      * Host of the PDF recovery site whose human check stopped a `failed`
      * fetch (`www.sciencedirect.com`), from every request error, not just the
      * attempt trail. The backend stores it on the import for the recovery card.
      */
     blockedHost?: string;
+    pdfDiagnostics?: AttachmentResolvedReport['pdf_diagnostics'];
 }
 
 /** The outcome as the backend takes it, over a run's socket or over HTTP. */
@@ -41,18 +32,9 @@ export function attachmentResolvedReport(payload: AttachmentResolvedPayload): At
         library_ref: libraryRefForLibraryID(payload.libraryId) ?? undefined,
         attachment_status: payload.attachmentStatus,
         attachment_key: payload.attachmentKey,
-        access_method: payload.accessMethod,
-        elapsed_ms: payload.elapsedMs,
         failure_reason: payload.failureReason,
         blocked_host: payload.blockedHost,
-        attempts: payload.attempts?.length
-            ? payload.attempts.map((attempt) => ({
-                access_method: attempt.accessMethod,
-                host: attempt.host,
-                outcome: attempt.outcome,
-                status: attempt.status,
-            }))
-            : undefined,
+        pdf_diagnostics: payload.pdfDiagnostics,
     };
 }
 
@@ -81,25 +63,35 @@ export async function reportAttachmentResolved(payload: AttachmentResolvedPayloa
     const actionId = payload.actionId;
     if (!actionId) return;
     const generation = Zotero.Beaver?.account?.getGeneration();
+    const target = payload.pdfDiagnostics && pdfTarget({ libraryId: payload.libraryId, itemKey: payload.zoteroKey }, generation);
     const reportable = () => generation === Zotero.Beaver?.account?.getGeneration()
         && !!Zotero.Beaver?.searchableLibraryIds?.includes(payload.libraryId);
-    const report = { ...attachmentResolvedReport(payload), action_id: actionId };
-    for (let attempt = 0; ; attempt++) {
-        if (!reportable()) return;
+    const staleDiagnostics = new Error('PDF diagnostics no longer in scope');
+    let report = { ...attachmentResolvedReport(payload), action_id: actionId };
+    let attempt = 0;
+    while (reportable()) {
         let outcome: string;
         try {
-            // Checked again right before the request leaves, after any wait for credentials.
             outcome = (await agentActionsService.reportAttachmentResolved(report, {
-                assertDispatch: () => { if (!reportable()) throw new Error('Library or account no longer in scope'); },
+                assertDispatch: () => {
+                    if (!reportable()) throw new Error('Library or account no longer in scope');
+                    if (report.pdf_diagnostics && (!target || !currentPdfTarget(target))) throw staleDiagnostics;
+                },
             })).outcome;
-        } catch (error: any) {
-            logger(`reportAttachmentResolved: could not report ${payload.zoteroKey}: ${error?.message ?? error}`, 2);
+        } catch (error) {
+            // The HTTP body was serialized before waiting for credentials. Rebuild it
+            // without optional diagnostics and preserve the original resolution.
+            if (error === staleDiagnostics) {
+                report = { ...report, pdf_diagnostics: undefined };
+                continue;
+            }
+            logger('reportAttachmentResolved: could not report attachment status', 2);
             return;
         }
         if (outcome !== 'pending') return;
-        const delay = REPORT_RETRY_DELAYS_MS[attempt];
+        const delay = REPORT_RETRY_DELAYS_MS[attempt++];
         if (delay === undefined) {
-            logger(`reportAttachmentResolved: action ${actionId} never applied; outcome for ${payload.zoteroKey} not stored`, 2);
+            logger('reportAttachmentResolved: import still pending, dropping attachment event', 2);
             return;
         }
         await systemDelay(delay);
