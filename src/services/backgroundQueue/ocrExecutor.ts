@@ -25,6 +25,8 @@ import {
     type AttachmentDataResult,
     type AttachmentFileSource,
 } from '../documentExtraction/attachmentSource';
+import { captureAccountGuard } from '../accountGuard';
+import { logOcrTiming } from '../ocr/ocrTimings';
 import { isLibraryInScope } from '../libraryScope';
 import { ExternalAbortError } from '../agentDataProvider/timeout';
 import { extractPdfBytesAndCacheAsOriginalAttachment } from '../documentExtraction/ocrReextract';
@@ -74,10 +76,47 @@ import type {
 } from './jobExecutor';
 import { DocumentExtractExecutor } from './documentExtractExecutor';
 
+const RESULT_URL_TTL_MS = 30_000;
+
+interface ResumeHint {
+    jobId: string;
+    fileHash: string;
+    requestContext: 'interactive' | 'backfill';
+    recordId: number;
+    onRead: boolean;
+    accountIsCurrent: () => boolean;
+    settledAt?: number;
+    getUrl?: string;
+    expiry?: ReturnType<typeof setTimeout>;
+}
+
+function matchesTicket(hint: ResumeHint, job: ResolvedJob, recordId: number): boolean {
+    return hint.recordId === recordId && hint.fileHash === job.fileHash
+        && hint.requestContext === job.requestContext && hint.onRead === job.onRead;
+}
+
+/** Drop the signed result URL and its expiry timer. */
+function clearResultUrl(hint: ResumeHint): void {
+    if (hint.expiry !== undefined) clearTimeout(hint.expiry);
+    delete hint.expiry;
+    delete hint.getUrl;
+}
+
+function rememberResultUrl(hint: ResumeHint, url: string): void {
+    hint.getUrl = url;
+    // Purge the credential even if the row is never resumed. Also check
+    // its age on use in case the host delayed the timer.
+    hint.expiry = setTimeout(() => clearResultUrl(hint), RESULT_URL_TTL_MS);
+}
+
+type AttemptTimings = Record<string, number | boolean>;
+
 interface ResolvedJob {
+    timings: AttemptTimings;
+    onRead: boolean;
     downloadMs?: number;
     publicationStartedAt?: number;
-    requestContext?: 'interactive' | 'backfill';
+    requestContext: 'interactive' | 'backfill';
     item: Zotero.Item;
     /** Local path or supported remote source for the original scan. */
     source: AttachmentFileSource;
@@ -125,7 +164,7 @@ export class OcrExecutor implements JobExecutor {
      * Resume hints keyed by source item. The file hash keeps each hint scoped to
      * the attachment content that created the backend job.
      */
-    private readonly resumeHints = new Map<string, { jobId: string; fileHash: string; requestContext?: 'interactive' | 'backfill' }>();
+    private readonly resumeHints = new Map<string, ResumeHint>();
 
     /**
      * Slot-free background polls keyed by source item. At most one live track
@@ -134,8 +173,7 @@ export class OcrExecutor implements JobExecutor {
     private readonly tracks = new Map<string, { promise: Promise<void>; abort: AbortController }>();
 
     /**
-     * Jobs a read waits on, by their execution context. They need the OCR
-     * entitlement only; every other job also needs the cloud-preparation consent.
+     * Read tickets require both OCR entitlement and upload consent.
      */
     private readonly onReadJobs = new WeakSet<JobExecutionContext>();
 
@@ -152,6 +190,8 @@ export class OcrExecutor implements JobExecutor {
             }
         }
         this.tracks.clear();
+        for (const hint of this.resumeHints.values()) clearResultUrl(hint);
+        this.resumeHints.clear();
         return promises;
     }
 
@@ -181,9 +221,11 @@ export class OcrExecutor implements JobExecutor {
         record: BackgroundJobRecord,
         ctx: JobExecutionContext,
     ): Promise<JobOutcome> {
+        const startedAt = Date.now();
+        const timings: AttemptTimings = {};
         if (record.payload?.on_read === true) this.onReadJobs.add(ctx);
         try {
-            return await this.run(record, ctx);
+            return await this.run(record, ctx, timings);
         } catch (error) {
             if (error instanceof OcrAbort || ctx.externalAbortSignal.aborted) {
                 return { kind: 'release', reason: 'aborted' };
@@ -212,6 +254,8 @@ export class OcrExecutor implements JobExecutor {
             const message = error instanceof Error ? error.message : String(error);
             logger(`OcrExecutor: job ${record.libraryId}-${record.zoteroKey} error: ${message}`, 1);
             return { kind: 'retry', error: `ocr_unexpected: ${message}`, reason: 'ocr_unexpected' };
+        } finally {
+            logOcrTiming('attempt', { row: record.id, ...timings, totalMs: Date.now() - startedAt });
         }
     }
 
@@ -246,14 +290,14 @@ export class OcrExecutor implements JobExecutor {
     private async run(
         record: BackgroundJobRecord,
         ctx: JobExecutionContext,
+        timings: AttemptTimings,
     ): Promise<JobOutcome> {
         if (await shouldStopCachePreparation(record)) {
             return { kind: 'complete', reason: 'cache_budget_reached' };
         }
-        const resolved = await this.resolveJob(record, ctx);
+        const resolved = await this.resolveJob(record, ctx, timings);
         if ('outcome' in resolved) return resolved.outcome;
         const job = resolved.job;
-        job.requestContext = record.payload?.request_context ?? 'backfill';
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         await ctx.db.ensureAttachmentProcessingState({
             libraryId: job.item.libraryID,
@@ -297,23 +341,54 @@ export class OcrExecutor implements JobExecutor {
         }
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
 
-        const ready = await this.resolveReady(job, ctx, record.id, record.payload?.request_context ?? 'backfill');
-        if ('outcome' in ready) {
-            await this.persistFailedOutcome(job, ready.outcome, ctx);
-            return ready.outcome;
+        let ocrBytes = await this.tryBatchResult(job, ctx, record.id);
+        if (!ocrBytes) {
+            const ready = await this.resolveReady(job, ctx, record.id);
+            if ('outcome' in ready) {
+                await this.persistFailedOutcome(job, ready.outcome, ctx);
+                return ready.outcome;
+            }
+            if (await shouldStopCachePreparation(record)) {
+                return { kind: 'complete', reason: 'cache_budget_reached' };
+            }
+            ocrBytes = await this.download(ready.getUrl, job, ctx);
         }
-
-        if (await shouldStopCachePreparation(record)) {
-            return { kind: 'complete', reason: 'cache_budget_reached' };
-        }
-        const downloadStartedAt = Date.now();
-        const ocrBytes = await this.download(ready.getUrl, job, ctx);
-        job.downloadMs = Date.now() - downloadStartedAt;
         job.publicationStartedAt = Date.now();
-
         const outcome = await this.reextractAndCache(job, ocrBytes, ctx, ledgerGuard, record);
+        timings.publicationMs = Date.now() - job.publicationStartedAt;
         await this.persistFailedOutcome(job, outcome, ctx);
         return outcome;
+    }
+
+    /** Consume a single, freshly authenticated batch result after resolving the source again. */
+    private async tryBatchResult(job: ResolvedJob, ctx: JobExecutionContext, recordId: number): Promise<Uint8Array | null> {
+        const hint = this.resumeHints.get(job.sourceKey);
+        if (!hint) return null;
+        const url = hint.getUrl;
+        clearResultUrl(hint);
+        if (!hint.accountIsCurrent()) {
+            this.resumeHints.delete(job.sourceKey);
+            throw new OcrAbort();
+        }
+        const age = hint.settledAt === undefined ? undefined : Date.now() - hint.settledAt;
+        if (age !== undefined) job.timings.pollToResumeMs = age;
+        if (!url || !job.onRead || !matchesTicket(hint, job, recordId)
+            || age === undefined || age < 0 || age >= RESULT_URL_TTL_MS) return null;
+        this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+        try {
+            const bytes = await this.download(url, job, ctx, true);
+            if (!hint.accountIsCurrent()) throw new OcrAbort();
+            job.timings.reused = true;
+            this.resumeHints.delete(job.sourceKey);
+            return bytes;
+        } catch (error) {
+            if (error instanceof OcrAbort || !hint.accountIsCurrent()) throw new OcrAbort();
+            this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+            // Refresh via authenticated status once. The normal path handles
+            // deleted jobs, queued jobs and transport retries.
+            job.timings.refresh = true;
+            return null;
+        }
     }
 
     /** Resolve a ready GET URL, reusing a valid resume hint when available. */
@@ -321,8 +396,8 @@ export class OcrExecutor implements JobExecutor {
         job: ResolvedJob,
         ctx: JobExecutionContext,
         recordId: number,
-        requestContext: 'interactive' | 'backfill',
     ): Promise<{ getUrl: string } | { outcome: JobOutcome }> {
+        const { requestContext } = job;
         const hint = this.resumeHints.get(job.sourceKey);
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         if (hint?.fileHash === job.fileHash && !(requestContext === 'interactive' && hint.requestContext !== 'interactive')) {
@@ -346,11 +421,13 @@ export class OcrExecutor implements JobExecutor {
         }
 
         logger(`OcrExecutor: ${job.sourceKey} requesting OCR (pages=${job.pageCount})`, 3);
+        const startedAt = Date.now();
         const requestResult = await ocrApiClient.requestOcr(
-            job.fileHash, job.pageCount, requestContext, this.onReadJobs.has(ctx),
+            job.fileHash, job.pageCount, requestContext, job.onRead,
             () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx),
         );
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+        job.timings.requestMs = Date.now() - startedAt;
         return this.resolveToReadyGetUrl(requestResult, job, ctx, recordId);
     }
 
@@ -364,6 +441,7 @@ export class OcrExecutor implements JobExecutor {
         ctx: JobExecutionContext,
         recordId: number,
     ): Promise<{ getUrl: string } | { outcome: JobOutcome } | { fallback: true }> {
+        const startedAt = Date.now();
         let status: OcrStatusResponse;
         try {
             status = await ocrApiClient.status(jobId, () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx));
@@ -376,6 +454,7 @@ export class OcrExecutor implements JobExecutor {
             throw error;
         }
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+        job.timings.statusMs = Date.now() - startedAt;
         logger(`OcrExecutor: ${job.sourceKey} resumed OCR backend job ${jobId}: ${status.status}`, 3);
 
         switch (status.status) {
@@ -399,6 +478,7 @@ export class OcrExecutor implements JobExecutor {
     private async resolveJob(
         record: BackgroundJobRecord,
         ctx: JobExecutionContext,
+        timings: AttemptTimings,
     ): Promise<{ job: ResolvedJob } | { outcome: JobOutcome }> {
         let item: Zotero.Item | null = null;
         if (!Zotero.Beaver.libraryScopeInitialized) {
@@ -444,11 +524,13 @@ export class OcrExecutor implements JobExecutor {
         // `accessRemoteFiles` gate is already enforced by resolveAttachmentFileSource,
         // and it is the only download permission — a backfill ticket is the same
         // access as an on-demand one, just at library scale.
+        const sourceAt = Date.now();
         const source = await resolveAttachmentFileSource({
             item: resolvedItem,
             localSizeStrategy: 'zotero-total',
         });
         this.throwIfLibraryUnavailable(record.libraryId, ctx);
+        timings.sourceMs = Date.now() - sourceAt;
         if (source.kind === 'error' && source.code === 'file_permission_denied') {
             throw new OcrFileAccessDeniedError();
         }
@@ -476,6 +558,7 @@ export class OcrExecutor implements JobExecutor {
         // attachmentHash hashes the local file and is undefined for remote-only
         // items; the server MD5 is the same content hash, so backend OCR
         // dedup stays consistent across machines.
+        const hashAt = Date.now();
         let fileHash: string | undefined;
         if (isRemoteOnly) {
             fileHash = (await getRemoteFileHash(resolvedItem)) || undefined;
@@ -487,6 +570,8 @@ export class OcrExecutor implements JobExecutor {
             }
             this.throwIfLibraryUnavailable(record.libraryId, ctx);
         }
+        timings.hashMs = Date.now() - hashAt;
+        timings.remote = isRemoteOnly;
         if (!fileHash) {
             return { outcome: { kind: 'complete', reason: 'no_file_hash' } };
         }
@@ -523,11 +608,13 @@ export class OcrExecutor implements JobExecutor {
             }
             // Missing or conflicting evidence needs normal detection. It can
             // recognize a new scan as well as a native-text replacement.
+            const recoveryAt = Date.now();
             const recovery = await new DocumentExtractExecutor().execute({
                 ...record, jobType: 'document_extract', contentKind: 'pdf', payloadKind: 'structured',
                 payload: { ...record.payload, content_kind: 'pdf', maxPages: null, timeoutSeconds: 120 },
             }, ctx);
             this.throwIfLibraryUnavailable(record.libraryId, ctx);
+            timings.recoveryMs = Date.now() - recoveryAt;
             if (recovery.kind !== 'complete') return { outcome: recovery };
             state = await ctx.db.getAttachmentProcessingState(record.libraryId, record.zoteroKey);
             this.throwIfLibraryUnavailable(record.libraryId, ctx);
@@ -561,6 +648,9 @@ export class OcrExecutor implements JobExecutor {
         logger(`OcrExecutor: ${record.libraryId}-${record.zoteroKey} resolved OCR source (pages=${pageCount}${isRemoteOnly ? '; remote' : ''})`, 3);
         return {
             job: {
+                timings,
+                onRead: this.onReadJobs.has(ctx),
+                requestContext: record.payload?.request_context ?? 'backfill',
                 item: resolvedItem,
                 source: fileSource,
                 filePath,
@@ -693,9 +783,11 @@ export class OcrExecutor implements JobExecutor {
                 await this.markAdmitted(job, ctx);
                 await this.upload(request.put_url, job, ctx);
                 logger(`OcrExecutor: ${job.sourceKey} marking OCR upload complete for backend job ${request.job_id}`, 3);
+                const confirmAt = Date.now();
                 await ocrApiClient.markUploaded(request.job_id,
                     () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx));
                 this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+                job.timings.confirmMs = Date.now() - confirmAt;
                 return this.defer(request.job_id, job, recordId);
             }
             case 'queued':
@@ -725,14 +817,19 @@ export class OcrExecutor implements JobExecutor {
         // on the pending path where an upload is actually needed — a cache hit
         // (`ready`) or rejoin (`queued`) never loads the file. `loadOriginalBytes`
         // memoizes so the bytes are loaded at most once per job.
+        const readAt = Date.now();
         const bytes = await job.loadOriginalBytes();
+        job.timings.readMs = Date.now() - readAt;
+        job.timings.uploadBytes = bytes.length;
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         logger(`OcrExecutor: ${job.sourceKey} uploading source PDF for OCR (${(bytes.length / 1024 / 1024).toFixed(2)}MB)`, 3);
+        const putAt = Date.now();
         await putBytesToSignedUrl(putUrl, bytes, {
             contentType: 'application/pdf',
             signal: ctx.externalAbortSignal,
         });
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+        job.timings.putMs = Date.now() - putAt;
         logger(`OcrExecutor: ${job.sourceKey} uploaded source PDF for OCR`, 3);
     }
 
@@ -749,8 +846,18 @@ export class OcrExecutor implements JobExecutor {
         job: ResolvedJob,
         recordId: number,
     ): { outcome: JobOutcome } {
-        this.resumeHints.set(job.sourceKey, { jobId, fileHash: job.fileHash, requestContext: job.requestContext });
-        this.startTracking(jobId, job, recordId);
+        // A re-claim can overlap an active poll. Preserve its hint only for
+        // the same job, ticket and account so its result still reaches resume.
+        const current = this.resumeHints.get(job.sourceKey);
+        if (!this.tracks.has(job.sourceKey) || current?.jobId !== jobId
+            || !matchesTicket(current, job, recordId) || !current.accountIsCurrent()) {
+            const hint: ResumeHint = {
+                jobId, recordId, fileHash: job.fileHash, requestContext: job.requestContext,
+                onRead: job.onRead, accountIsCurrent: captureAccountGuard(),
+            };
+            this.resumeHints.set(job.sourceKey, hint);
+            this.startTracking(hint, job.sourceKey, job.item.libraryID);
+        }
         logger(`OcrExecutor: ${job.sourceKey} parked queue row while backend job ${jobId} runs`, 3);
         return { outcome: { kind: 'defer', reason: 'ocr_polling' } };
     }
@@ -758,61 +865,74 @@ export class OcrExecutor implements JobExecutor {
     /**
      * Start the single slot-free poll for this attachment. Terminal states wake
      * the parked row; timeouts let the visibility window re-surface it.
+     * Keep the resolved job and its scan bytes out of the poll closures.
      */
-    private startTracking(jobId: string, job: ResolvedJob, recordId: number): void {
+    private startTracking(hint: ResumeHint, sourceKey: string, libraryId: number): void {
+        const { jobId, recordId } = hint;
         // One live track per attachment. If a slow backend job outlives the
         // visibility window and the row re-surfaces, the re-claim defers again
         // without starting a second poll for the same source.
-        if (this.tracks.has(job.sourceKey)) {
-            logger(`OcrExecutor: ${job.sourceKey} OCR backend job ${jobId} already being tracked`, 4);
+        if (this.tracks.has(sourceKey)) {
+            logger(`OcrExecutor: ${sourceKey} OCR backend job ${jobId} already being tracked`, 4);
             return;
         }
 
         const abort = new AbortController();
-        const deadline = Date.now() + OCR_TRACK_BUDGET_MS;
-        logger(`OcrExecutor: ${job.sourceKey} tracking OCR backend job ${jobId}`, 3);
+        const startedAt = Date.now();
+        const deadline = startedAt + OCR_TRACK_BUDGET_MS;
+        const inScope = () => hint.accountIsCurrent() && isLibraryInScope(libraryId) && hasOcrAccessFor(hint.onRead);
+        logger(`OcrExecutor: ${sourceKey} tracking OCR backend job ${jobId}`, 3);
         const promise = this.poller
-            .poll(jobId, { deadline, signal: abort.signal, inScope: () => isLibraryInScope(job.item.libraryID) })
-            .then((result) => this.wakeOnSettle(job, recordId, result))
+            .poll(jobId, { deadline, signal: abort.signal, inScope })
+            .then((result) => {
+                if (abort.signal.aborted || !hint.accountIsCurrent() || Zotero.__beaverShuttingDown) return;
+                hint.settledAt = Date.now();
+                logOcrTiming('poll', { row: recordId, elapsedMs: hint.settledAt - startedAt, completed: result.kind === 'completed' });
+                if (result.kind === 'completed' && result.getUrl && hint.onRead && inScope()
+                    && this.resumeHints.get(sourceKey) === hint && Zotero.Beaver.account?.getSnapshot().session) {
+                    rememberResultUrl(hint, result.getUrl);
+                }
+                return this.wakeOnSettle(sourceKey, hint, result);
+            })
             // Dispose/shutdown aborts the poll; there is no row to wake.
             .catch(() => undefined)
             .finally(() => {
-                const current = this.tracks.get(job.sourceKey);
+                const current = this.tracks.get(sourceKey);
                 if (current && current.abort === abort) {
-                    this.tracks.delete(job.sourceKey);
+                    this.tracks.delete(sourceKey);
                 }
             });
-        this.tracks.set(job.sourceKey, { promise, abort });
+        this.tracks.set(sourceKey, { promise, abort });
     }
 
     /**
      * Re-arm the parked queue row after a terminal backend status.
      */
     private async wakeOnSettle(
-        job: ResolvedJob,
-        recordId: number,
+        sourceKey: string,
+        hint: ResumeHint,
         result: OcrPollResult,
     ): Promise<void> {
         // Timeout: leave the row parked; its visibility window re-surfaces it
         // and the next claim resumes via the stored hint.
         if (result.kind === 'timeout') {
-            logger(`OcrExecutor: ${job.sourceKey} OCR backend tracking timed out; queue visibility will resume it`, 3);
+            logger(`OcrExecutor: ${sourceKey} OCR backend tracking timed out; queue visibility will resume it`, 3);
             return;
         }
         if (Zotero.__beaverShuttingDown === true) return;
-        logger(`OcrExecutor: ${job.sourceKey} OCR backend settled (${result.kind}); waking queue row`, 3);
+        logger(`OcrExecutor: ${sourceKey} OCR backend settled (${result.kind}); waking queue row`, 3);
 
         const db = Zotero.Beaver?.db;
         if (!db) return;
         try {
             // Make the parked row claimable now; the next claim resumes the
             // backend job (resume hint) and runs the download + re-extract.
-            await db.releaseBackgroundJob(recordId, Date.now());
+            await db.releaseBackgroundJob(hint.recordId, Date.now());
         } catch (error) {
-            logger(`OcrExecutor: ${job.sourceKey} wake release failed: ${error}`, 2);
+            logger(`OcrExecutor: ${sourceKey} wake release failed: ${error}`, 2);
             return;
         }
-        Zotero.Beaver?.backgroundExtractor?.notify();
+        Zotero.Beaver?.backgroundExtractor?.notify(hint.onRead ? 'ocr' : undefined);
     }
 
     // ----------------------------------------------------------------------
@@ -823,10 +943,16 @@ export class OcrExecutor implements JobExecutor {
         getUrl: string,
         job: ResolvedJob,
         ctx: JobExecutionContext,
+        fromBatch = false,
     ): Promise<Uint8Array> {
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         logger(`OcrExecutor: ${job.sourceKey} downloading OCR searchable PDF`, 3);
-        const bytes = await getBytesFromSignedUrl(getUrl, { signal: ctx.externalAbortSignal });
+        const startedAt = Date.now();
+        const bytes = await getBytesFromSignedUrl(getUrl, {
+            signal: ctx.externalAbortSignal, retries: fromBatch ? 0 : undefined,
+        });
+        job.downloadMs = Date.now() - startedAt;
+        job.timings.downloadMs = job.downloadMs;
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         logger(`OcrExecutor: ${job.sourceKey} downloaded OCR searchable PDF (${(bytes.length / 1024 / 1024).toFixed(2)}MB)`, 3);
         return bytes;
@@ -845,6 +971,7 @@ export class OcrExecutor implements JobExecutor {
         const attemptedAt = Date.now();
         const result = await ctx.runOnMuPDFWorker(async () => {
             if (await shouldStopCachePreparation(record)) return null;
+            this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
             return extractPdfBytesAndCacheAsOriginalAttachment({
                 item: job.item,
                 filePath: job.filePath,
@@ -884,9 +1011,11 @@ export class OcrExecutor implements JobExecutor {
                         'pdf',
                         document as any,
                     );
+                    const verifyAt = Date.now();
                     const currentHash = job.source.isRemoteOnly
                         ? await getRemoteFileHash(job.item) : await job.item.attachmentHash;
                     this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
+                    job.timings.verifyMs = Date.now() - verifyAt;
                     if (currentHash !== job.fileHash) {
                         return { kind: 'retry', error: 'ocr_source_changed', reason: 'source_changed' };
                     }

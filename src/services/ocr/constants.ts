@@ -26,7 +26,8 @@ export const OCR_POLL_INITIAL_MS = 2_000;
 export const OCR_POLL_MAX_MS = 15_000;
 export const OCR_POLL_BACKOFF = 1.5;
 /** Polling cadence cap while a read waits for an OCR job. */
-export const OCR_POLL_INTERACTIVE_MS = 2_000;
+export const OCR_POLL_INTERACTIVE_MS = 1_500;
+export const OCR_POLL_INTERACTIVE_WINDOW_MS = 12_000;
 
 /**
  * How long a read waits for OCR of a scan before it answers "being prepared".
