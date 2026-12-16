@@ -357,19 +357,33 @@ describe('extractAndCacheDocument timeout handling', () => {
                 zoteroKey: 'EXTTEST2',
             },
         });
+        expect(result.timings).toMatchObject({ timeoutPhase: 'cache_lookup', cacheLookupMs: 1000, sourceSizeBytes: 4 });
+        expect(result.timings).not.toHaveProperty('source');
         expect((result as { workerDispatched?: boolean }).workerDispatched).toBeFalsy();
         expect(getOrCreateResult).toHaveBeenCalled();
         expect(workerClientMocks.extract).not.toHaveBeenCalled();
         expect(workerClientMocks.getPageCount).not.toHaveBeenCalled();
     });
 
-    it('marks worker dispatch when the shared extraction reached the worker', async () => {
+    it.each([
+        ['client_queue', 'clientQueueMs'],
+        ['worker_start', 'workerStartMs'],
+        ['worker_queue', 'workerQueueMs'],
+        ['running', 'workerOpMs'],
+    ] as const)('snapshots a shared extraction that outlives its caller in %s', async (phase, field) => {
         vi.useFakeTimers();
         (globalThis as any).IOUtils.stat = vi.fn().mockResolvedValue({ size: 4 });
         (globalThis as any).IOUtils.read = vi.fn().mockResolvedValue(
             new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         );
-        workerClientMocks.extract.mockImplementation(() => new Promise(() => {})); // worker call never resolves
+        let complete!: () => void;
+        workerClientMocks.extract.mockImplementation((_data, _args, _signal, timing) => new Promise((resolve) => {
+            timing.active = { phase, since: Date.now() };
+            complete = () => {
+                timing.opMs = 2000;
+                resolve({ mode: 'structured', document: { pageCount: 3 } });
+            };
+        }));
 
         const getOrCreateResult = vi.fn((opts: any) => opts.create(new AbortController().signal));
         (globalThis as any).Zotero.Beaver = {
@@ -412,5 +426,15 @@ describe('extractAndCacheDocument timeout handling', () => {
         });
         expect(getOrCreateResult).toHaveBeenCalled();
         expect(workerClientMocks.extract).toHaveBeenCalled();
+        const timings = (await pending).timings;
+        expect(timings).toMatchObject({
+            source: 'extracted', sourceSizeBytes: 4, timeoutPhase: phase === 'running' ? 'extract' : phase,
+            extractMs: 1000, [field]: 1000,
+        });
+        const snapshot = { ...timings };
+        await vi.advanceTimersByTimeAsync(1000);
+        complete();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(timings).toEqual(snapshot);
     });
 });

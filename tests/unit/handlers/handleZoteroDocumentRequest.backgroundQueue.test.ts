@@ -80,6 +80,11 @@ describe('handleZoteroDocumentRequest background queue', () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue({
             kind: 'timeout',
             phase: 'extract',
+            timings: {
+                sourceSizeBytes: 3210, source: 'extracted', fileReadMs: 42,
+                timeoutPhase: 'extract', routeWaitMs: 3, workerSlot: 'background',
+                extractMs: 1800, residentDocument: 'miss',
+            },
             timeoutSeconds: 2,
             pageCount: 10,
             resolvedAttachment: { libraryId: 1, zoteroKey: 'ABCD1234' },
@@ -102,13 +107,21 @@ describe('handleZoteroDocumentRequest background queue', () => {
     });
 
     it('still enqueues the timeout retry when the library is searchable', async () => {
-        await handleZoteroDocumentRequest({
+        const response = await handleZoteroDocumentRequest({
             event: 'zotero_document_request',
             request_id: 'req-searchable-timeout',
             attachment: { library_id: 1, zotero_key: 'ABCD1234' },
             mode: 'structured',
         });
 
+        expect(response).toMatchObject({
+            error_code: 'timeout', total_pages: 10, source_size_bytes: 3210,
+            timings: {
+                total_ms: expect.any(Number), source: 'extracted', file_read_ms: 42,
+                timeout_phase: 'extract', route_wait_ms: 3, worker_slot: 'background',
+                extract_ms: 1800, resident_document: 'miss',
+            },
+        });
         expect(mocks.enqueueBackgroundJob).toHaveBeenCalledWith(
             expect.objectContaining({
                 jobType: 'document_extract',

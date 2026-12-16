@@ -1229,13 +1229,7 @@ export interface ServedAttachmentDiagnostics {
     annotations_count: number;
 }
 
-/** Response to whole-document extraction request */
-/**
- * Where a document request spent its time in the plugin, in whole
- * milliseconds. Sent on PDF success responses so backend traces can split a
- * fetch's latency between the plugin and the rest of the round trip. Stages
- * that did not run are absent.
- */
+/** PDF request timings in whole milliseconds. Failures carry only observed stages. */
 export interface WSDocumentTimings {
     /** From receiving the request to building the response. */
     total_ms: number;
@@ -1245,7 +1239,15 @@ export interface WSDocumentTimings {
      * request's extraction of the same document, or a cache entry written
      * meanwhile).
      */
-    source: 'cache' | 'extracted' | 'shared';
+    source?: 'cache' | 'extracted' | 'shared';
+    /** Stage active when the request deadline expired. */
+    timeout_phase?: 'resolve' | 'cache_lookup' | 'file_read' | 'page_count' | 'worker_route'
+        | 'client_queue' | 'worker_start' | 'worker_queue' | 'extract' | 'ocr_wait'
+        | 'cache_write' | 'diagnostics_wait';
+    /** Extraction used a resident PDF, resent bytes on a miss, or sent bytes directly. */
+    resident_document?: 'reused' | 'miss' | 'unused';
+    /** Portion of client_queue_ms spent acquiring a worker. */
+    route_wait_ms?: number;
     /** Resolving the attachment's file (local path, size, remote availability). */
     resolve_ms?: number;
     /** Document-cache lookups before extracting. */
@@ -1355,7 +1357,9 @@ export interface WSZoteroDocumentResponse {
     ocr_reason?: OcrReason | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
-    /** Where the request spent its time in the plugin (PDF success responses). */
+    /** Original PDF length in bytes, when known. */
+    source_size_bytes?: number;
+    /** Where the PDF request spent its time, including partial failure timings. */
     timings?: WSDocumentTimings | null;
     file_download?: WSFileDownloadReport | null;
 }

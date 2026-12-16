@@ -362,6 +362,9 @@ interface WorkerFailureReply {
  * transfer and reply handling.
  */
 export interface WorkerCallTiming {
+    /** In-progress stage, for callers whose deadline precedes the reply. */
+    active?: { phase: "client_queue" | "worker_start" | "worker_queue" | "running"; since: number };
+    residentDocument?: "reused" | "miss" | "unused";
     /**
      * The worker when the op was dispatched: `starting` (the op waited for the
      * worker to spawn and load), `first_extract` (no extraction has run on this
@@ -409,6 +412,7 @@ interface WorkerLifecycleMessage {
 }
 
 type WorkerReply =
+    | { kind: "opStarted"; id: number; startedAt: number; resident: boolean }
     | WorkerSuccessReply
     | WorkerFailureReply
     | WorkerLogMessage
@@ -1693,6 +1697,15 @@ export class MuPDFWorkerClient {
     private onWorkerMessage(worker: Worker, event: MessageEvent): void {
         const data = event.data as WorkerReply | undefined;
         if (!data || typeof data !== "object") return;
+        if ("kind" in data && data.kind === "opStarted") {
+            const entry = this.pending.get(data.id);
+            if (entry?.timing && entry.postedAt !== undefined) {
+                entry.timing.queueMs = (entry.timing.queueMs ?? 0) + Math.max(0, data.startedAt - entry.postedAt);
+                entry.timing.active = { phase: "running", since: data.startedAt };
+                if (entry.argsWithBytes && data.resident) entry.timing.residentDocument = "reused";
+            }
+            return;
+        }
 
         // Log messages are out-of-band — branch first, do not consume `pending`.
         if ((data as WorkerLogMessage).kind === "log") {
@@ -1767,14 +1780,24 @@ export class MuPDFWorkerClient {
             this.residentRefMissCount++;
             const args = entry.argsWithBytes;
             entry.argsWithBytes = undefined;
-            this.postOp(worker, { id: reply.id, op: entry.op, args }, entry.reject);
+            if (entry.timing) {
+                // Keep the first queue wait, excluding the miss and round trip
+                // from the wait for the retry.
+                entry.postedAt = Date.now();
+                entry.timing.residentDocument = "miss";
+                entry.timing.active = { phase: "worker_queue", since: entry.postedAt };
+            }
+            this.postOp(worker, { id: reply.id, op: entry.op, args, reportStart: !!entry.timing }, entry.reject);
             return;
         }
         this.deletePending(reply.id);
         if (entry.timing) {
-            if (typeof reply.startedAt === "number" && entry.postedAt !== undefined) {
+            if (entry.argsWithBytes && reply.ok) entry.timing.residentDocument = "reused";
+            // Older workers only report the start in their final reply.
+            if (entry.timing.active?.phase !== "running" && typeof reply.startedAt === "number" && entry.postedAt !== undefined) {
                 entry.timing.queueMs = Math.max(0, reply.startedAt - entry.postedAt);
             }
+            delete entry.timing.active;
             if (typeof reply.opMs === "number") entry.timing.opMs = reply.opMs;
         }
         const proactiveRecycleReason = this.recordCompletedOperation(
@@ -1924,10 +1947,12 @@ export class MuPDFWorkerClient {
     ): Promise<T> {
         const { timing } = opts;
         const calledAt = Date.now();
+        if (timing) timing.active = { phase: "client_queue", since: calledAt };
         const admitted = () => {
             if (timing) {
                 const now = Date.now();
                 timing.clientQueueMs = now - calledAt;
+                timing.active = { phase: "worker_start", since: now };
                 admittedAt.set(timing, now);
             }
             return this.callAdmitted<T>(op, args, opts);
@@ -1957,6 +1982,12 @@ export class MuPDFWorkerClient {
                     throw new WorkerAbortError();
                 }
                 this.retryCount++;
+                if (opts.timing) {
+                    opts.timing.active = { phase: "worker_start", since: Date.now() };
+                    delete opts.timing.queueMs;
+                    delete opts.timing.opMs;
+                    delete opts.timing.residentDocument;
+                }
                 getConfig().log(
                     `[MuPDFWorkerClient ${this.slotName}] retry op=${op} after stale worker`,
                     2,
@@ -2166,15 +2197,17 @@ export class MuPDFWorkerClient {
                 const entry = this.pending.get(id);
                 if (entry) entry.postedAt = postedAt;
                 timing.startMs = postedAt - (admittedAt.get(timing) ?? postedAt);
+                timing.active = { phase: "worker_queue", since: postedAt };
+                if (!residentKey && EXTRACTION_OPS.has(op)) timing.residentDocument = "unused";
             }
-            this.postOp(worker, { id, op, args: sentArgs }, rejectWithCleanup);
+            this.postOp(worker, { id, op, args: sentArgs, reportStart: !!timing }, rejectWithCleanup);
         });
     }
 
     /** Post a pending op; a failed post retires the worker and rejects the op. */
     private postOp(
         worker: Worker,
-        message: { id: number; op: string; args: Record<string, unknown> },
+        message: { id: number; op: string; args: Record<string, unknown>; reportStart: boolean },
         reject: (reason: unknown) => void,
     ): void {
         try {
