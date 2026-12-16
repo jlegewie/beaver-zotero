@@ -222,6 +222,62 @@ it('keeps the intended publisher and the original identity across a session fall
     expect(JSON.stringify(report)).not.toContain('campus');
 });
 
+it("keeps a failed library attempt's final page in the local trail only and reports its detail", async () => {
+    const history = manual();
+    const attempt = history.library({ settings: { activeId: crypto.randomUUID() }, kind: () => 'openathens', name: () => 'North' } as any);
+    attempt.hooks.onRequest();
+    attempt.record({
+        status: 'failed', reason: 'no_pdf', host: 'sagepub.com', detail: 'publisher_sign_in', httpStatus: 200,
+        page: { type: 'sign_in', host: 'journals.sagepub.com', path: '/action/showLogin' },
+    });
+    history.finish(false);
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1));
+    const [, local] = mocks.local.mock.calls[0];
+    expect(local).toMatchObject({ library_outcome: 'no_pdf', library_detail: 'publisher_sign_in' });
+    expect(local.attempts.at(-1)).toMatchObject({
+        access_method: 'library', detail: 'publisher_sign_in', page: { type: 'sign_in', host: 'journals.sagepub.com', path: '/action/showLogin' },
+    });
+    const report = mocks.report.mock.calls[0][0];
+    expect(report).toMatchObject({ library_outcome: 'no_pdf', library_detail: 'publisher_sign_in' });
+    expect(JSON.stringify(report)).not.toMatch(/showLogin|journals\.sagepub\.com|"page"/);
+    expect(automaticPdfDiagnostics({ ...local, trigger: 'automatic' })?.attempts.at(-1)).toEqual({ access_method: 'library', outcome: 'failed' });
+});
+
+it("drops the host and path of a final page on the library's or a sign-in service's host", () => {
+    const history = manual();
+    const attempt = history.library({ settings: {}, kind: () => 'openathens', name: () => 'North' } as any);
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: null, detail: 'off_publisher', page: { type: 'off_domain', host: 'login.north.edu', path: '/idp/profile' } });
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: null, detail: 'off_publisher', page: { type: 'off_domain', host: 'ezproxy.north.edu', path: '/x' } });
+    const result = history.finish(false)!;
+    expect(result.attempts.map((a) => a.page)).toEqual([{ type: 'off_domain' }, { type: 'off_domain' }]);
+    expect(JSON.stringify(result)).not.toMatch(/north\.edu|idp\/profile/);
+});
+
+it('reports details the server accepts as they are', async () => {
+    const history = manual();
+    const attempt = history.library({ settings: {}, kind: () => 'openathens', name: () => 'North' } as any);
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail: 'no_pdf_link' });
+    history.finish(false);
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1));
+    expect(mocks.report.mock.calls[0][0]).toMatchObject({ library_detail: 'no_pdf_link' });
+});
+
+it('reports a detail the server does not know yet without it', async () => {
+    const history = manual();
+    const attempt = history.library({ settings: {}, kind: () => 'openathens', name: () => 'North' } as any);
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail: 'some_later_detail' as any });
+    history.finish(false);
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1));
+    const report = mocks.report.mock.calls[0][0];
+    expect(report).toMatchObject({ library_outcome: 'no_pdf' });
+    expect(report.library_detail).toBeUndefined();
+    expect(report.failure_detail).toBeUndefined();
+});
+
 it('marks a trail capped inside the resolver even when the final report fits', () => {
     const history = importPdfHistory({ ...paper, publisherHost: 'login.private.edu' }, 'automatic', 1, 'a');
     const diagnostics = createPdfFetchDiagnostics();

@@ -341,6 +341,8 @@ function failureText(reason?: string | null): string | undefined {
         case 'page_not_loaded': return 'Page failed to load';
         case 'not_saved': return 'Couldn’t save PDF';
         case 'doi_lookup_failed': return 'DOI lookup failed';
+        case 'publisher_sign_in': return 'Publisher sign-in page';
+        case 'page_unverified': return 'Article not confirmed';
     }
 }
 
@@ -371,7 +373,9 @@ function libraryReason(paper: PdfRecoveryPaper): string {
         case 'sign_in_refused': return 'Sign-in refused publisher';
         case 'not_provided': return 'Library link failed';
         case 'no_pdf_link': return 'No PDF link found';
-        case 'not_article': return 'Article not found';
+        case 'other_article': return 'Led to another paper';
+        case 'off_publisher': return 'Left publisher’s site';
+        case 'publisher_page': return 'Publisher page, not article';
         case 'check_site':
         case 'check_not_cleared':
         case 'check_on_pdf_link': return 'Site check blocked PDF';

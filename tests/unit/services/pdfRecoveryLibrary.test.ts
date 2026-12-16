@@ -1990,6 +1990,27 @@ describe('university sign-in (SAML)', () => {
             expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
         });
 
+        it.each(['publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified'] as const)(
+            'falls back to the direct link when the publisher session settles on a %s page', async (detail) => {
+                const { library, setRespond, deps } = connected();
+                const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
+                expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+                setRespond(async ({ url }: any) => (url.includes('/action/ssostart')
+                    ? { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }
+                    : { status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail }));
+                expect((await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+                expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
+            },
+        );
+
+        it("doesn't take a check met through the publisher session for a lapsed session", async () => {
+            const { library, setRespond, attempts } = connected();
+            expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'wiley.com', detail: 'check_not_cleared' }));
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'check_not_cleared' });
+            expect(attempts).toHaveLength(2);
+        });
+
         it('keeps Springer Link\'s session when a Nature paper behind the same sign-in finds none', async () => {
             const { library, setRespond, deps } = connected();
             const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);

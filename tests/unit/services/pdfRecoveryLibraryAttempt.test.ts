@@ -225,8 +225,9 @@ describe('library attempt on the article', () => {
             set currentURI(value) { element.currentURI = value; },
             contentTitle: '',
         } as any;
+        // A sign-in form on the site the DOI is registered to: one the library's window may get past.
         expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.edu', signal: controller.signal }))
-            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'publisher_sign_in', page: { type: 'sign_in', host: 'shibboleth.example.edu', path: '/login' } });
     });
 
     it("waits past Cambridge's SSO hand-off, however long it takes", async () => {
@@ -479,7 +480,7 @@ describe('library attempt on the article', () => {
     it('reports no host for a page on the way that is not the paper\'s publisher', async () => {
         const gateway = 'https://access.library.example.edu/denied';
         const result = await runLibraryAttempt(browserOn(gateway, '<p>No access</p>') as any, { ...options(), targetBase: 'example.org' });
-        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'off_publisher', host: null, page: { type: 'off_domain' } });
     });
 
     it('waits in a reused window for the paper\'s own page, not the previous paper\'s still showing', async () => {
@@ -920,7 +921,8 @@ describe('library attempt through a university sign-in (SAML)', () => {
             doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
         }));
         expect(browser.load).toHaveBeenCalledTimes(1);
-        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+        // The publisher's own error page, before the sign-in completed: not the article, and final.
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'publisher_page', page: { type: 'publisher' } });
     });
 
     it('ends a two-step link as not set up when the publisher\'s hand-off never reaches the university', async () => {
@@ -1071,5 +1073,168 @@ describe('library attempt through a university sign-in (SAML)', () => {
         }));
         expect(result).toMatchObject({ status: 'pdf', host: 'www.cambridge.org' });
         expect(browser.load).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends as a retryable stop, not a wrong page, when it may not load the article after the sign-in', async () => {
+        const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
+        const browser = browserThrough([
+            { responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302), page('https://www.cambridge.org/core')], html: '<h1>Cambridge Core</h1>' },
+        ]);
+        let loads = 0;
+        const result = await runLibraryAttempt(browser as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: article, mayLoad: () => loads++ === 0,
+        }));
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'timed_out' });
+        expect(browser.load).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('library attempt classifying the page it settled on', () => {
+    /** Cloudflare's challenge as a page that answered 200 under the site's own title. */
+    const CHECK_HTML = '<title>journals.example.org</title><p>Verification successful. Waiting for journals.example.org to respond</p>'
+        + '<script>window._cf_chl_opt = { cType: "managed" };</script>';
+    const PASSWORD_HTML = '<form><input name="email"><input type="password" name="password"></form>';
+    const PDF_HTML = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+
+    beforeEach(() => {
+        clock = 1_000_000;
+        checkUntil = 0;
+        chainListeners.length = 0;
+        responseListeners.length = 0;
+        fileListeners.length = 0;
+        cachedListeners.clear();
+        openPdfLink.mockReset();
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => { clock += ms; });
+    });
+
+    /**
+     * A browser on the article whose page shows a check (by its markup only)
+     * until `clearAt`, then commits the article's own document.
+     */
+    async function browserClearingAt(clearAt: number, attended: boolean) {
+        const element: any = { currentURI: { spec: 'about:blank' }, contentTitle: '', browsingContext: { currentWindowGlobal: { id: 1 } } };
+        let cleared = false;
+        const browser = {
+            element,
+            attended,
+            load: vi.fn(() => {
+                element.currentURI = { spec: ARTICLE };
+                element.browsingContext = { currentWindowGlobal: { id: 2 } };
+                respond(ARTICLE, 200);
+            }),
+            html: async () => (cleared ? PDF_HTML : CHECK_HTML),
+        };
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => {
+            clock += ms;
+            if (!cleared && clock >= clearAt) {
+                cleared = true;
+                element.browsingContext = { currentWindowGlobal: { id: 3 } };
+                respond(ARTICLE, 200);
+            }
+        });
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        return browser;
+    }
+
+    it("ends an unattended attempt on a check whose title and status don't give it away, for the window", async () => {
+        const browser = await browserClearingAt(Infinity, false);
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toMatchObject({
+            status: 'failed', reason: 'needs_check', detail: 'check_not_cleared', host: 'example.org',
+            page: { type: 'check', host: 'journals.example.org', path: '/doi/10.1/x' },
+        });
+        expect(openPdfLink).not.toHaveBeenCalled();
+    });
+
+    it('goes on to the article once such a check clears by itself in time', async () => {
+        const browser = await browserClearingAt(clock + 6_000, false);
+        expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
+    });
+
+    it('waits in the window while the user passes such a check, then gets the PDF', async () => {
+        const steps: string[] = [];
+        const browser = await browserClearingAt(clock + 60_000, true);
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org', onStep: (step) => steps.push(step) });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
+        expect(steps).toEqual(['opening', 'check', 'opening', 'article', 'pdf']);
+    });
+
+    it("keeps a publisher's sign-in form apart from other pages, and records where it ended", async () => {
+        const login = 'https://journals.example.org/action/showLogin;jsessionid=SECRET?redirectUri=%2Fdoi%2F10.1%2Fx&idp=https%3A%2F%2Flibrary.example.edu';
+        const result = await runLibraryAttempt(browserOn(login, PASSWORD_HTML) as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toEqual(expect.objectContaining({
+            status: 'failed', reason: 'no_pdf', detail: 'publisher_sign_in', host: 'example.org',
+            page: { type: 'sign_in', host: 'journals.example.org', path: '/action/showLogin' },
+        }));
+        expect(JSON.stringify(result)).not.toMatch(/SECRET|library\.example\.edu|redirectUri/);
+    });
+
+    it("ends on another paper's page as final", async () => {
+        const html = '<meta name="citation_doi" content="10.1234/other">';
+        expect(await runLibraryAttempt(browserOn('https://journals.example.org/doi/10.1234/other', html) as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'other_article', page: { type: 'other_article', path: '/doi/10.1234/other' } });
+    });
+
+    it("can't confirm a page that names no DOI when the DOI has no registered site", async () => {
+        expect(await runLibraryAttempt(browserOn('https://doi.org/10.1/x', '<h1>DOI Not Found</h1>') as any, { ...options(), targetBase: null }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'page_unverified', host: null, page: { type: 'unknown', host: 'doi.org', path: '/10.1/x' } });
+    });
+
+    it("reads a proxied sign-in page as the publisher's", async () => {
+        const proxied = 'https://journals-example-org.ezproxy.lib.example.edu/action/showLogin?x=1';
+        const result = await runLibraryAttempt(browserOn(proxied, PASSWORD_HTML) as any, {
+            ...options(), gateway: ezproxyGateway('login.ezproxy.lib.example.edu'), targetBase: 'example.org',
+        });
+        expect(result).toMatchObject({ detail: 'publisher_sign_in', page: { type: 'sign_in', host: 'journals.example.org', path: '/action/showLogin' } });
+    });
+
+    it('hands a PDF link answered by a check page with status 200 to the window, and waits there for the file', async () => {
+        let linkOpened = false;
+        const browser = { ...browserOn(ARTICLE, ''), html: async () => (linkOpened ? CHECK_HTML : PDF_HTML) };
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            linkOpened = true;
+            respond(link, 200);
+        });
+        expect(await runLibraryAttempt(browser as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'check_on_pdf_link', page: { type: 'check' } });
+
+        linkOpened = false;
+        let fileAt = Infinity;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => {
+            clock += ms;
+            if (clock >= fileAt) {
+                fileAt = Infinity;
+                for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), 'https://journals.example.org/a.pdf');
+            }
+        });
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            linkOpened = true;
+            fileAt = clock + 30_000;
+            respond(link, 200);
+        });
+        const steps: string[] = [];
+        const result = await runLibraryAttempt({ ...browser, attended: true } as any, { ...options(), onStep: (step) => steps.push(step) });
+        expect(result).toMatchObject({ status: 'pdf' });
+        expect(steps).toContain('check');
+    });
+
+    it("records the article as the page when its PDF links gave no file, and the library's own page without its address", async () => {
+        openPdfLink.mockImplementation((_element: unknown, link: string) => respond(link, 403));
+        expect(await runLibraryAttempt(browserOn(ARTICLE, PDF_HTML) as any, options()))
+            .toMatchObject({ detail: 'pdf_link_refused', page: { type: 'article', host: 'journals.example.org', path: '/doi/10.1/x' } });
+        const denied = 'https://login.openathens.net/auth/example.edu/o/12345';
+        expect(await runLibraryAttempt(browserOn(denied, '<p>Error OA-AP-4032-01: Access denied</p>') as any, options()))
+            .toMatchObject({ detail: 'not_provided', page: { type: 'library', host: null, path: null } });
     });
 });

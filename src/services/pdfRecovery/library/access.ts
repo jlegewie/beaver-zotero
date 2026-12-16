@@ -43,6 +43,7 @@ import {
     type LibraryActivity,
     type LibraryFailure,
     type LibraryFailureDetail,
+    type LibraryPage,
     type LibraryItemOutcome,
     type LibraryKind,
     type LibraryResult,
@@ -79,7 +80,15 @@ const POLL_MS = 500;
 /** What a library attempt in a browser found. */
 export type LibraryAttemptResult<Reason extends LibraryFailure = Exclude<LibraryFailure, 'library_limit'>> =
     | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null; httpStatus?: number }
-    | { status: 'failed'; reason: Reason; host: string | null; detail?: LibraryFailureDetail; httpStatus?: number };
+    | {
+        status: 'failed';
+        reason: Reason;
+        host: string | null;
+        detail?: LibraryFailureDetail;
+        httpStatus?: number;
+        /** The page the attempt ended on, for the local attempt record only. */
+        page?: LibraryPage;
+    };
 
 /** What a paper's library fetch came to. `host` is the publisher's, never a library or sign-in host. */
 export type LibraryFetchResult = LibraryAttemptResult<LibraryFailure> | { status: 'cancelled' };
@@ -189,6 +198,11 @@ export interface LibraryFetchOptions {
     /** A warm publisher session failed and the library link will be tried next. */
     onFallback?: (failure: Extract<LibraryAttemptResult, { status: 'failed' }>) => void;
 }
+
+/** What an attempt through a publisher's saved session ending this way may mean: the session ended. */
+const SESSION_ENDED_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
+    'not_set_up', 'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified', 'pdf_link_not_pdf',
+]);
 
 /** A paper's link through the library (`libraryPaperLink`). */
 type PaperLink = NonNullable<ReturnType<typeof libraryPaperLink>>;
@@ -760,8 +774,9 @@ export class LibraryAccess {
         }
         const windowSession = this.windowSession;
         let result = await this.attemptIn(options, targetBase ?? null, browse, hidden, config.prefix, link, session);
-        // A DOI-only fallback may have reached the article without its registered domain to identify it.
-        if (targetBase === undefined && link.site && result.status === 'failed' && result.detail === 'not_article') {
+        // Without the DOI's registered domain (its lookup failed), a page that doesn't name the paper
+        // can't be told from the article: the lookup is what failed.
+        if (targetBase === undefined && result.status === 'failed' && result.detail === 'page_unverified') {
             result = { ...result, detail: 'doi_lookup_failed' };
         }
         if (hidden) return result;
@@ -838,10 +853,10 @@ export class LibraryAccess {
             const publisher = sessionKey(link);
             const viaSession = hidden && !!link.article && this.publisherSessions.has(publisher);
             let result = await attempt(viaSession ? link.article! : link.url, viaSession ? undefined : link.next);
-            // A loop, a sign-in page instead of the article, or a page instead of the PDF
-            // can mean the session expired. A missing PDF link or failed download cannot tell us that.
+            // A loop, a sign-in page or any other page instead of the article, or a page instead of the PDF
+            // can mean the session expired. A check, a missing PDF link or a failed download cannot tell us that.
             if (viaSession && result.status === 'failed' && (result.reason === 'sign_in_failed'
-                || result.detail === 'not_set_up' || result.detail === 'not_article' || result.detail === 'pdf_link_not_pdf')) {
+                || (result.detail && SESSION_ENDED_DETAILS.has(result.detail)))) {
                 this.publisherSessions.delete(publisher);
                 if (mayLoad()) {
                     options.onFallback?.(result);

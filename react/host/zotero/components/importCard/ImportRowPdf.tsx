@@ -16,7 +16,7 @@ async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<boolean> {
         // A refused or misdirected library link would just send the reader back to the same page.
         const { outcome, detail } = paper.library ?? {};
         const direct = outcome === 'sign_in_failed' || detail === 'not_provided' || detail === 'not_article'
-            || detail === 'no_direct_link' || detail === 'not_set_up' || detail === 'sign_in_refused';
+            || detail === 'other_article' || detail === 'off_publisher' || detail === 'publisher_page' || detail === 'no_direct_link' || detail === 'not_set_up' || detail === 'sign_in_refused';
         const doi = itemDoi(item);
         if (!doi) return false;
         const url = direct ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi, outcome);

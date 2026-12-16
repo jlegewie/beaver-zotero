@@ -67,8 +67,6 @@ export interface PdfRecoveryCardModel {
     text?: string;
     /** A separate limit notice when the tray still offers PDFs from other sites. */
     limitNotice?: string;
-    /** The line points to the rows and is redundant while they are visible. */
-    detailsOnly?: boolean;
     /** The tray's button: Find PDF(s), Find PDF(s) with sign-in guidance, or Try again after a job got none or some. */
     button?: 'get' | 'retry';
     /** The papers the tray's button fetches. */
@@ -257,8 +255,9 @@ export function pdfRecoveryCardModel(
         const message = retryable.length ? { limitNotice, text: 'Retry other sites now.' } : { text: limitNotice };
         return { state: 'done', ...message, ...retry, rows: [...rows, ...noted] };
     }
+    // Papers the library gave nothing: their rows say why and link the article; no line repeats it.
     if (retryable.length === 0 && [...rows, ...noted].some(({ paper }) => libraryEnded(paper))) {
-        return { state: 'done', text: 'Expand for details and article links.', detailsOnly: true, rows: [...rows, ...noted] };
+        return { state: 'done', rows: [...rows, ...noted] };
     }
     if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
     if (missing.length === 0) return { state: 'done', rows: [...rows, ...noted] };

@@ -8,6 +8,7 @@ import { MAX_PDF_FETCH_ATTEMPTS, PDF_FAILURE_PRIORITY, type PdfFetchDiagnostics 
 import type { LibraryAccess, LibraryFetchResult } from './pdfRecovery/library/access';
 import { isOpenAthensHost, isTwoFactorHost } from './pdfRecovery/library/chain';
 import { libraryName } from './pdfRecovery/library/link';
+import type { LibraryFailureDetail, LibraryPage, LibraryPageType } from './pdfRecovery/library/types';
 
 export const PDF_FETCH_SAVED_EVENT = 'pdf-fetch:saved';
 
@@ -22,6 +23,8 @@ type Attempt = Readonly<{
     library_config_id?: string;
     library_name?: string;
     library_method?: PdfFetchReport['library_method'];
+    /** A failed library attempt's final page. Local only: never reported. */
+    page?: Readonly<{ type: LibraryPageType; host?: string; path?: string }>;
 }>;
 
 export type PdfRetrieval = Readonly<Omit<PdfFetchReport, 'action_id' | 'library_id' | 'library_ref' | 'zotero_key'> & {
@@ -47,6 +50,32 @@ function contentHost(value?: string | null): string | undefined {
         || /proxy|\.idm\.oclc\.org$|(?:^|[.-])(?:ezp|openathens|login|signin|auth|sso|idp|saml|shib|shibboleth|vpn|localhost|local|internal|intranet|duosecurity|okta|adfs|cas|wayf|oauth|accounts|microsoftonline|auth0)\d*(?:[.-]|$)/.test(host)
         || isOpenAthensHost(host) || isTwoFactorHost(host)) return;
     return host;
+}
+
+/**
+ * A failed attempt's final page for the local record: its type, and its host
+ * and path only on a public content host (never the library's or a sign-in
+ * service's, which can name the institution).
+ */
+function recordedPage(page?: LibraryPage): Attempt['page'] {
+    if (!page) return;
+    const host = contentHost(page.host);
+    return host && page.path ? { type: page.type, host, path: page.path } : { type: page.type };
+}
+
+/**
+ * The library details the server accepts. A newer one is reported without a
+ * detail until it does: an unknown value would get the whole report refused.
+ */
+const REPORTED_LIBRARY_DETAILS: ReadonlySet<string> = new Set<LibraryFailureDetail>([
+    'check_not_cleared', 'check_on_pdf_link', 'consent_page', 'check_site', 'not_provided', 'not_set_up',
+    'no_direct_link', 'doi_lookup_failed', 'not_article', 'no_pdf_link', 'pdf_link_not_pdf', 'pdf_link_refused',
+    'pdf_link_no_answer', 'load_stalled', 'page_not_loaded', 'timed_out', 'not_saved',
+    'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified',
+]);
+
+export function reportedLibraryDetail(detail?: string): string | undefined {
+    return detail && REPORTED_LIBRARY_DETAILS.has(detail) ? detail : undefined;
 }
 
 function httpStatus(status?: number): number | undefined {
@@ -144,10 +173,12 @@ export class PdfFetchHistory {
             const host = result.status === 'cancelled' || outcome === 'needs_sign_in' || outcome === 'sign_in_failed'
                 ? undefined : contentHost(result.host);
             if (result.status === 'pdf') this.publisher ??= host;
+            const page = result.status === 'failed' ? recordedPage(result.page) : undefined;
             this.attempts.push({
                 access_method: 'library', ...identity, outcome, detail, host,
                 status: result.status !== 'cancelled' ? httpStatus(result.httpStatus) : undefined,
                 skipped: !requested && result.status !== 'pdf' || undefined,
+                ...(page ? { page } : {}),
             });
             requested = false;
         };
@@ -259,11 +290,9 @@ async function reportImport(target: PdfTarget, actionId: string, result: PdfRetr
         id: result.id, action_id: actionId, library_ref: target.ref, library_id: target.libraryId, zotero_key: target.itemKey,
         trigger: result.trigger, finished_at: result.finished_at, publisher_host: result.publisher_host,
         status: result.status, attachment_key: result.attachment_key, access_method: result.access_method,
-        failure_reason: result.failure_reason, failure_detail: result.failure_detail,
+        failure_reason: result.failure_reason, failure_detail: reportedLibraryDetail(result.failure_detail),
         library_config_id: result.library_config_id, library_method: result.library_method, library_name: result.library_name,
-        // The server doesn't accept `sign_in_refused` yet and would refuse the whole report: it stays in local history.
-        library_outcome: result.library_outcome,
-        library_detail: result.library_detail === 'sign_in_refused' ? undefined : result.library_detail,
+        library_outcome: result.library_outcome, library_detail: reportedLibraryDetail(result.library_detail),
         library_skipped: result.library_skipped,
     };
     const inScope = () => currentPdfTarget(target);

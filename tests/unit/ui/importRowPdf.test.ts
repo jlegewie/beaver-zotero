@@ -123,9 +123,42 @@ it.each([false, true])('offers another attempt for a DOI lookup failure (sign-in
 });
 
 it.each([
+    ['publisher_sign_in', 'Publisher sign-in page'],
+    ['page_unverified', 'Article not confirmed'],
+] as const)('offers another attempt through the library after %s', async (detail, label) => {
+    const view = rowPdfView({ recovery: {
+        paper: { ...paper, library: { waiting: false, outcome: 'no_pdf', detail } },
+        state: 'failed', actionable: true,
+    } });
+    await render(view);
+    expect(status().textContent).toBe(label);
+    expect(button().textContent).toBe('Try again');
+});
+
+it.each([
+    ['other_article', 'Led to another paper', "The link led to another paper's page"],
+    ['off_publisher', 'Left publisher’s site', "The link ended outside the publisher's site"],
+    ['publisher_page', 'Publisher page, not article', "The link ended on a publisher page that isn't the article"],
+    // An older attempt's catch-all claims nothing about the page.
+    ['not_article', 'No PDF from library', "Beaver couldn't get the PDF through your institution"],
+] as const)('ends the library offer after %s, naming only what Beaver knows', async (detail, label, tooltip) => {
+    const view = rowPdfView({ recovery: {
+        paper: { ...paper, needsPdf: false, library: { waiting: false, outcome: 'no_pdf', detail } },
+        state: 'library_ended', actionable: true,
+    } });
+    expect(view).toMatchObject({ kind: 'article', label: tooltip });
+    await render(view);
+    expect(status().textContent).toBe(label);
+    expect(button().textContent).toBe('Open article');
+    expect(container.textContent).not.toContain('Article not found');
+});
+
+it.each([
     ['no_direct_link', 'No university sign-in link'],
     ['not_set_up', 'Publisher didn’t start sign-in'],
     ['sign_in_refused', 'Sign-in refused publisher'],
+    ['other_article', 'Led to another paper'],
+    ['off_publisher', 'Left publisher’s site'],
 ] as const)('opens the DOI directly for %s', async (detail, label) => {
     const launchURL = vi.fn();
     vi.stubGlobal('Zotero', {

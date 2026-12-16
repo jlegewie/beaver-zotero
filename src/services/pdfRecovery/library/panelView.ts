@@ -136,8 +136,18 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
             return `Beaver can't use ${library}'s sign-in at this publisher yet.`;
         case 'doi_lookup_failed':
             return "Beaver couldn't look up the article's DOI. Try again from the import card.";
+        case 'publisher_sign_in':
+            return "The publisher showed its sign-in page instead of the article.";
+        case 'other_article':
+            return "The link led to another paper's page.";
+        case 'off_publisher':
+            return "The link ended outside the publisher's site.";
+        case 'publisher_page':
+            return "The link ended on a publisher page that isn't the article.";
+        case 'page_unverified':
+            return "Beaver couldn't confirm that the page was the article.";
         case 'not_article':
-            return "The link didn't lead to the article.";
+            return `Beaver couldn't get the PDF through ${library}.`;
         case 'no_pdf_link':
             return "Beaver couldn't find a PDF link on the article page.";
         case 'pdf_link_not_pdf':

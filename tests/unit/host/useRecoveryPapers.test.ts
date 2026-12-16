@@ -304,7 +304,7 @@ describe('useRecoveryPapers', () => {
         expect(card).toMatchObject({ linkDisabled: true, connectLibrary: 1, model: null });
     });
 
-    it.each(['doi_lookup_failed', 'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved'])('offers an explicit retry after %s', async (detail) => {
+    it.each(['doi_lookup_failed', 'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved', 'publisher_sign_in', 'page_unverified'])('offers an explicit retry after %s', async (detail) => {
         libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': detail } }) };
         await renderCard([closedImport('AAAA1111')]);
         expect(card?.model).toMatchObject({ button: 'retry', fetch: [{ itemKey: 'AAAA1111' }] });
@@ -313,11 +313,20 @@ describe('useRecoveryPapers', () => {
         expect(latest?.[0]?.needsPdf).toBe(false);
     });
 
-    it('directs readers to the article after a missing link', async () => {
+    it('leaves a missing link to its row, without a tray line', async () => {
         libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': 'no_pdf_link' } }) };
         await renderCard([closedImport('AAAA1111')]);
-        expect(card?.model).toMatchObject({ detailsOnly: true, text: expect.stringContaining('article links') });
+        expect(card?.model).toMatchObject({ state: 'done', rows: [{ paper: { itemKey: 'AAAA1111' } }] });
+        expect(card?.model?.text).toBeUndefined();
         expect(card?.model?.fetch).toBeUndefined();
+    });
+
+    it.each(['other_article', 'off_publisher', 'publisher_page', 'not_article'])('ends the library offer after %s', async (detail) => {
+        libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': detail } }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card?.model?.button).toBeUndefined();
+        expect(card?.model?.text).toBeUndefined();
+        expect(card?.model?.rows[0]?.paper).toMatchObject({ itemKey: 'AAAA1111', needsPdf: false, library: { detail } });
     });
 
     it('withdraws the entire download offer on an inconclusive refresh until a recheck succeeds', async () => {

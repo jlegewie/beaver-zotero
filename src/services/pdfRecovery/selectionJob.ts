@@ -205,7 +205,12 @@ export function libraryResult(result: PdfRecoveryFetchResult): string {
         case 'not_saved': return failedSave;
         case 'load_stalled':
         case 'timed_out': return 'Timed out';
-        case 'page_not_loaded': return 'Could not open article';
+        case 'page_not_loaded': return 'Page failed to load';
+        case 'publisher_sign_in': return 'Publisher sign-in page';
+        case 'other_article': return 'Led to another paper';
+        case 'off_publisher': return 'Left publisher site';
+        case 'publisher_page': return 'Publisher page, not article';
+        case 'page_unverified': return 'Article not confirmed';
         case 'not_article': return 'Link did not lead to the paper';
         case 'pdf_link_no_answer': return 'Download failed';
         case 'pdf_link_refused': return blocked;
