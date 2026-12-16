@@ -4971,6 +4971,45 @@
 
 
 
+[id^="beaver-pane-"] .thread-draft-icon {
+    color: #a76a00;
+}
+
+@media (prefers-color-scheme: dark) {
+    [id^="beaver-pane-"] .thread-draft-icon {
+        color: #ffc041;
+    }
+}
+
+[id^="beaver-pane-"] .new-chat-draft .history-row-main {
+    padding-inline-end: calc(var(--history-row-pad-x) + var(--history-row-actions-width));
+}
+
+[id^="beaver-pane-"] .new-chat-draft .history-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+[id^="beaver-pane-"] .draft-deleted {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    color: var(--fill-secondary);
+    font-size: 0.9rem;
+}
+
+[id^="beaver-pane-"] .draft-deleted button {
+    appearance: none;
+    margin: 0;
+    padding: 2px;
+    border: none;
+    background: transparent;
+    color: var(--accent-blue);
+    font: inherit;
+    cursor: pointer;
+}
+
 /* A thread row's one mark after its title (`ThreadRowMark`): every kind
    takes the same box, so the title never moves when the mark changes. */
 [id^="beaver-pane-"] .thread-row-mark {

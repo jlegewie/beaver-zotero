@@ -1,4 +1,7 @@
 import React from 'react';
+import { useAtomValue } from 'jotai';
+import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
+import { draftThreadIdsAtom } from '../../atoms/threadList';
 import HistoryRow, { type HistoryRowAction, type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import type { RenameField } from '../../hooks/useRenameField';
@@ -73,6 +76,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
     onDelete,
 }) => {
     const surfaceWindow = useSurfaceWindow();
+    const hasDraft = useAtomValue(draftThreadIdsAtom).has(thread.id);
     const name = thread.name || UNNAMED_CHAT;
     const { status, unseen, words, attention } = useThreadRowMarks(thread);
 
@@ -84,6 +88,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
         name,
         age,
         thread.isPinned && density !== 'nav' ? 'pinned' : null,
+        hasDraft ? 'Draft reply' : null,
         ...words,
         isForeign ? FOREIGN_THREAD_TITLE : null,
     ].filter(Boolean).join(', ');
@@ -115,7 +120,20 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             nameContent={query ? highlightMatch(name, query) : undefined}
             ariaLabel={ariaLabel}
             className={attention ? 'thread-name-attention' : undefined}
-            markers={status || unseen ? <ThreadRowMark status={status} unseen={unseen} /> : undefined}
+            markers={hasDraft || status || unseen ? (
+                <>
+                    {hasDraft && (
+                        <Tooltip content="Draft reply" singleLine anchorDisplay="inline-flex">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="thread-draft-icon" aria-hidden="true">
+                                <path d="M8 2H3.5A1.5 1.5 0 0 0 2 3.5v9A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V8" />
+                                <path d="m6 10 .6-2.6 5.8-5.8a1.4 1.4 0 0 1 2 2L8.6 9.4Z" />
+                            </svg>
+                        </Tooltip>
+                    )}
+                    <ThreadRowMark status={status} unseen={unseen} />
+                </>
+            ) : undefined}
             meta={density === 'compact' ? age : undefined}
             secondary={density === 'detailed' ? (
                 <>

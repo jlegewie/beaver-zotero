@@ -90,6 +90,7 @@ declare namespace Zotero {
 
     namespace Beaver {
         let localEndpoints: import("../src/services/instanceLocalEndpoints").InstanceLocalEndpoints | undefined;
+        const drafts: import('../src/services/threads/chatDrafts').ChatDrafts;
         const threads: import('../src/services/threads/threadRepository').ThreadRepository;
         const presence: import('../src/services/threads/threadPresence').ThreadPresence;
         let background: import("../src/services/instanceBackground").InstanceBackground | undefined;

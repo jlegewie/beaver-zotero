@@ -518,6 +518,7 @@ async function onStartup() {
     addon.pluginVersion = version;
     addon.preferences ??= new InstancePreferences();
     addon.account ??= createInstanceAccount();
+    await addon.drafts.load();
     addon.threads.start(addon.account);
     addon.account.start();
     addon.localEndpoints ??= new InstanceLocalEndpoints();
@@ -1189,6 +1190,7 @@ async function disposeAppServices(): Promise<void> {
     await endRunsAtQuit();
     // From here on nothing goes to the server; a result reported later is
     // stored for the next start.
+    await attempt('drafts.flush', () => addon.drafts.flush());
     await attempt('agentRuns.unrecorded.dispose', () => addon.agentRuns?.unrecorded?.dispose());
     await attempt('syncPause.resumeSyncNow', () => addon.syncPause.resumeSyncNow());
     addon.transactionWatch.stop();
@@ -1341,6 +1343,7 @@ async function disposePlugin(): Promise<void> {
             ztoolkit.log("onShutdown: disposeMuPDFWorker failed:", e);
         }
         // Repeated in case cleanup threw.
+        await withShutdownTimeout(addon.drafts.flush(), "drafts.flush");
         disposeAgentRuns("Beaver plugin shutting down");
         try {
             addon.syncPause.resumeSyncNow();

@@ -1370,3 +1370,118 @@ describe("whose a message is, decided once at the click", () => {
         expect(store.get(currentMessageItemsAtom)).toEqual([]);
     });
 });
+
+describe('local chat drafts', () => {
+    const open = (threadId: string) => store.set(loadThreadAtom, {
+        threadId, user_id: 'user-1', threadName: 'Chat', threadIdentity: { zoteroUserId: null, zoteroLocalId: null },
+    });
+
+    beforeEach(async () => {
+        const { ChatDrafts } = await import('../../../src/services/threads/chatDrafts');
+        const { storedChatDraftsAtom } = await import('../../../react/atoms/threadList');
+        const { stopFollowingMessageBox } = await import('../../../react/atoms/unsentMessages');
+        stopFollowingMessageBox();
+        const drafts = new ChatDrafts();
+        (Zotero as any).Beaver.drafts = drafts;
+        (Zotero as any).Beaver.runtime = { publish: () => store.set(storedChatDraftsAtom, drafts.list('user-1')) };
+        store.set(storedChatDraftsAtom, []);
+        store.set(clearComposerAtom);
+        loadThreadRunsMock.mockResolvedValue({
+            runs: [], citations: [], agentActions: [], tailRunId: null, activity: { state: 'idle', run_id: null },
+        });
+        onTestFinished(() => drafts.flush());
+    });
+
+    it('parks a reply only on a successful switch, then restores it once with its pills', async () => {
+        const { currentMessagePillsAtom } = await import('../../../react/atoms/messageComposition');
+        const pills = [{ commandName: 'outline', actionId: 'a' }];
+        store.set(currentMessageContentAtom, '/outline First\nSecond');
+        store.set(currentMessagePillsAtom, pills);
+        loadThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+        expect(await open('other')).toBe(false);
+        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
+        expect(store.get(currentMessageContentAtom)).toBe('/outline First\nSecond');
+        expect(await open('other')).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        expect(Zotero.Beaver.drafts.list('user-1').map(d => d.threadId)).toEqual(['t']);
+        expect(await open('t')).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('/outline First\nSecond');
+        expect(store.get(currentMessagePillsAtom)).toEqual(pills);
+        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
+        store.set(clearComposerAtom);
+        await open('other');
+        await open('t');
+        expect(store.get(currentMessageContentAtom)).toBe('');
+    });
+
+    it('associates a follow-up with the first turn even when the server names it after navigation', async () => {
+        const { chatDraftsAtom } = await import('../../../react/atoms/threadList');
+        const { runActivityAtom } = await import('../../../react/atoms/runActivity');
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        store.set(selectedModelAtom, { name: 'test-model', provider: 'test' } as any);
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        await store.set(sendWSMessageAtom, 'hello');
+        const run = store.get(activeRunAtom)!;
+        store.set(currentMessageContentAtom, 'Follow-up');
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        const [pending] = Zotero.Beaver.drafts.list('user-1');
+        store.set(runActivityAtom, Zotero.Beaver.agentRuns.activitySnapshot().entries);
+        expect(store.get(chatDraftsAtom)).toEqual([]);
+        expect(await store.set(newThreadAtom, { resumeDraft: pending })).toBeUndefined();
+        callbacks.onRequestAck({ runId: run.id });
+        callbacks.onThread('named-later');
+        await settle();
+        expect(store.get(chatDraftsAtom)).toMatchObject([
+            { threadId: 'named-later', message: { content: 'Follow-up' } },
+        ]);
+        callbacks.onDone();
+        store.set(runActivityAtom, []);
+    });
+
+    it('recovers an unlisted reply locally without fetching its old chat', async () => {
+        store.set(currentMessageContentAtom, 'Recover this');
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        const [reply] = Zotero.Beaver.drafts.list('user-1');
+        expect(reply.threadId).toBe('t');
+        await store.set(newThreadAtom, { resumeDraft: reply });
+        expect(store.get(currentThreadIdAtom)).toBeNull();
+        expect(store.get(currentMessageContentAtom)).toBe('Recover this');
+        expect(loadThreadRunsMock).not.toHaveBeenCalled();
+        expect(Zotero.Beaver.drafts.list('user-1')).toEqual([]);
+    });
+
+    it('keeps text typed while a deleted chat is still on screen', async () => {
+        presence.invalidate('t', true);
+        store.set(currentMessageContentAtom, 'Keep this');
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        expect(Zotero.Beaver.drafts.list('user-1')).toMatchObject([{ threadId: null, message: { content: 'Keep this' } }]);
+    });
+
+    it('keeps edits made after an empty composer has switched to a still-loading chat', async () => {
+        loadThreadRunsMock.mockImplementationOnce(async () => {
+            store.set(currentMessageContentAtom, 'Started while loading');
+            return { runs: [], citations: [], agentActions: [], tailRunId: null, activity: { state: 'idle', run_id: null } };
+        });
+        expect(await open('other')).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('Started while loading');
+    });
+
+    it('keeps independent first messages, ignores whitespace and refuses a stale selection', async () => {
+        const fresh = () => store.set(newThreadAtom, { skipAutoPopulate: true });
+        await fresh();
+        for (const content of ['First', '   ', 'Second']) {
+            store.set(currentMessageContentAtom, content);
+            await fresh();
+        }
+        const drafts = Zotero.Beaver.drafts;
+        const [second, first] = drafts.list('user-1');
+        expect(drafts.list('user-1').map(d => d.message.content)).toEqual(['Second', 'First']);
+        await store.set(newThreadAtom, { resumeDraft: first });
+        expect(store.get(currentMessageContentAtom)).toBe('First');
+        expect(drafts.remove(second)).toBe(true);
+        expect(await store.set(newThreadAtom, { resumeDraft: second })).toBeUndefined();
+        expect(store.get(currentMessageContentAtom)).toBe('First');
+        expect(drafts.list('user-1')).toHaveLength(0);
+    });
+});

@@ -1,4 +1,6 @@
+import type { ChatDraft } from "../../src/services/threads/chatDrafts";
 import { atom } from "jotai";
+import { runActivityAtom } from "./runActivity";
 import { currentThreadIdAtom } from "@beaver/agent-core/run-state/atoms";
 import type {
     ThreadData,
@@ -23,6 +25,16 @@ export type {
     ThreadListViewState,
     PinLock,
 } from "../../src/services/threads/types";
+
+export const storedChatDraftsAtom = atom<ChatDraft[]>([]);
+// A follow-up belongs to the pending first turn. If that turn ends without
+// an id, the text becomes available again as a first message.
+export const chatDraftsAtom = atom(get => {
+    const drafts = get(storedChatDraftsAtom);
+    return drafts.filter(({ threadId, message }) => threadId || !message.sessionId ||
+        !get(runActivityAtom).some(run => run.sessionId === message.sessionId));
+});
+export const draftThreadIdsAtom = atom(get => new Set(get(chatDraftsAtom).map(record => record.threadId)));
 
 /** Window-local projections; only the instance repository performs network/cache writes. */
 export const threadEntitiesAtom = atom<Map<string, ThreadData>>(new Map());

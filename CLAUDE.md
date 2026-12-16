@@ -284,9 +284,13 @@ search-index flags).
 
 Each window's Jotai store is a projection so React can re-render. Profile and auth atoms are
 read-only copies filled by `attachAccountProjection` (`react/runtime/accountProjection.ts`).
-Do not write those atoms from components. Window-local state stays local: composer drafts,
-unsaved settings editors, chat model selection. Account replacement clears some of that
-state; same-user token refresh preserves drafts and history.
+Do not write those atoms from components. Each window owns its active composer,
+unsaved settings editors and chat model selection. Switching chats or closing a window
+parks the composition in `addon.drafts`, stored in the local profile by Beaver account.
+Reopening it takes it into just that window. History offers local recovery at the end
+of a complete chat list for replies whose chats are absent. A missing row alone
+never deletes a draft or changes which chat it belongs to. Account replacement clears the active
+composer. Same-user token refresh preserves drafts and history.
 
 Renderers register `setCredentialAdapter` and `setSupabaseClientProvider` so the webpack
 copy of agent-core talks to the instance client. Shared hosts that omit those adapters
@@ -701,7 +705,7 @@ closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; comm
 persisted thread ids, never stores or atoms.
 Ordinary window opening only focuses it. Explicit chat opening (`open-chat`, and `show-chat`
 from a notification click) works for a chat with a response going (the destination views its session), preserves a same-chat draft, and
-confirms replacement of user-authored drafts. It never stops a response in the destination;
+asks before saving a draft and switching the destination chat. It never stops a response in the destination;
 guarded loads commit only while the destination and draft are unchanged. Automatic selection attachments retain their origin and do not count
 as user drafts.
 

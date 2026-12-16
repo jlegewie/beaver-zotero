@@ -224,6 +224,10 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
 /** The message box text currently followed (`followMessageBox`). */
 let followed: { stop: () => void; keep: () => void } | null = null;
 
+export function isFollowingMessageBox(): boolean {
+    return followed !== null;
+}
+
 /** Stop following the message box (the user sends what it holds). */
 export function stopFollowingMessageBox(): void {
     followed?.stop();

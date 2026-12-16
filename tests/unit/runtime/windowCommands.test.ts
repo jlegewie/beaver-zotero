@@ -102,16 +102,16 @@ describe('a notification click that opens a chat in a main window', () => {
         state.confirm.mockReturnValue(1);
         expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
         expect(state.confirm).toHaveBeenCalledOnce();
-        expect(state.confirm.mock.calls[0][0].text).toBe('Discard the draft in the Beaver sidebar and open this chat?');
+        expect(state.confirm.mock.calls[0][0].text).toBe('Save the draft in the Beaver sidebar and open this chat?');
         expect(state.load).not.toHaveBeenCalled();
         expect(stopFollowing).not.toHaveBeenCalled();
         expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
     });
 
-    it('opens the chat once the user agrees to discard the draft, which is then not kept for its chat either', async () => {
+    it('opens the chat once the user agrees to save the draft and switch', async () => {
         expect(await windowCommands['show-chat']({ threadId: 'requested' })).toMatchObject({ ok: true });
         expect(state.load).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'requested', preserveDraft: false }));
-        expect(stopFollowing).toHaveBeenCalledOnce();
+        expect(stopFollowing).not.toHaveBeenCalled();
     });
 
     it('keeps the draft of the same chat, without asking or reloading', async () => {

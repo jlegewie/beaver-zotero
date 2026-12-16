@@ -13,20 +13,30 @@ import { act } from 'react';
 const mocks = vi.hoisted(() => ({
     history: null as any,
     views: { views: true },
+    user: {},
+    drafts: {},
+    draftIds: {},
+    records: [] as any[],
+    openDraft: vi.fn(),
     current: null as string | null,
     setListOpen: vi.fn(),
     listOpen: {},
 }));
 
 vi.mock('jotai', () => ({
-    useAtomValue: (atom: unknown) => (atom === mocks.views ? new Map() : null),
+    useAtomValue: (atom: unknown) => {
+        if (atom === mocks.user) return { id: 'user' };
+        if (atom === mocks.drafts) return mocks.records;
+        if (atom === mocks.draftIds) return new Set(mocks.records.map(r => r.threadId));
+        return atom === mocks.views ? new Map() : null;
+    },
     useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : vi.fn(),
-    useStore: () => ({ get: () => mocks.current }),
+    useStore: () => ({ get: () => mocks.current, set: mocks.openDraft }),
 }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
-vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {} }));
-vi.mock('../../../react/atoms/threadList', () => ({ threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
-vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
+vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {}, newThreadAtom: {} }));
+vi.mock('../../../react/atoms/threadList', () => ({ chatDraftsAtom: mocks.drafts, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
+vi.mock('../../../react/atoms/auth', () => ({ userAtom: mocks.user }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
 vi.mock('../../../react/atoms/runActivity', () => ({
     useThreadRowMarks: () => ({ status: null, unseen: undefined, words: [] }),
@@ -70,7 +80,7 @@ const thread = { id: 'thread-1', name: 'Reading list', isPinned: false, updatedA
 const makeHistory = (listed: { pinned: unknown[]; groups: unknown[] }, visibleRows: unknown[] = []) => ({
     activeQuery: '',
     isLoading: false,
-    view: { error: null, hasMore: false, otherInstanceCount: 0 },
+    view: { status: 'ready', error: null, hasMore: false, otherInstanceCount: 0 },
     instanceRef: null,
     rows: visibleRows,
     currentThreadId: null,
@@ -93,6 +103,7 @@ let container: HTMLDivElement;
 const render = () => act(() => root.render(React.createElement(ThreadListView)));
 
 beforeEach(() => {
+    mocks.records = [];
     mocks.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -101,6 +112,60 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
 
 describe('the sidebar chat list', () => {
+    it('shows first messages above pinned chats and marks a reply without showing its text', async () => {
+        const first = { id: 'new', threadId: null, message: { content: 'Compare\ntwo sources' } };
+        mocks.records = [first, { id: 'existing', threadId: thread.id, message: { content: 'private reply' } }];
+        mocks.history = makeHistory({ pinned: [thread], groups: [] });
+        render();
+        const buttons = container.querySelectorAll<HTMLButtonElement>('.history-row-main');
+        expect([...buttons].map(b => b.textContent)).toEqual(['Compare two sources', 'Reading listnow']);
+        expect(buttons[1].getAttribute('aria-label')).toContain('Draft reply');
+        await act(async () => buttons[0].click());
+        expect(mocks.openDraft).toHaveBeenCalledWith(expect.anything(), { resumeDraft: first });
+        expect(mocks.history.selectThread).not.toHaveBeenCalled();
+    });
+
+    it('offers local recovery only after the full unfiltered list omits a reply’s chat', async () => {
+        const reply = { id: 'r', threadId: 'missing', message: { content: 'Unlisted reply' } };
+        mocks.records = [reply, { id: 'v', threadId: thread.id, message: { content: 'Listed reply' } }];
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] });
+        mocks.history.view.hasMore = true;
+        render();
+        expect(container.querySelector('details')).toBeNull();
+        mocks.history.view.hasMore = false;
+        mocks.history.searchQuery = 'Unlisted';
+        render();
+        expect(container.querySelector('details')).toBeNull();
+        mocks.history.searchQuery = '';
+        render();
+        const section = container.querySelector('details')!;
+        expect(section.open).toBe(false);
+        act(() => section.querySelector('summary')!.click());
+        expect(section.textContent).not.toContain('Listed reply');
+        await act(async () => section.querySelector<HTMLButtonElement>('[aria-label="Open reply in a new chat, Unlisted reply"]')!.click());
+        expect(mocks.openDraft).toHaveBeenCalledWith(expect.anything(), { resumeDraft: reply });
+        expect(mocks.history.selectThread).not.toHaveBeenCalled();
+    });
+
+    it('deletes a first message without opening it or deleting a chat', () => {
+        const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, message: { content: 'A question' } };
+        mocks.records = [first];
+        mocks.history = makeHistory({ pinned: [], groups: [] });
+        const remove = vi.fn(() => true);
+        const save = vi.fn();
+        (Zotero as any).Beaver = { drafts: { remove, save } };
+        render();
+        expect(container.textContent).not.toContain('No chats yet');
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
+        expect(remove).toHaveBeenCalledWith(first);
+        mocks.records = [];
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('.draft-deleted button')!.click());
+        expect(save).toHaveBeenCalledWith('user', 'main', null, first.message);
+        expect(mocks.openDraft).not.toHaveBeenCalled();
+        expect(mocks.history.deleteThread).not.toHaveBeenCalled();
+    });
+
     it.each([
         ['loaded', true, null, true],
         ['switched to existing runs or retry', false, thread.id, true],

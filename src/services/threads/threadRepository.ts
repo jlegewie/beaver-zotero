@@ -973,6 +973,7 @@ export class ThreadRepository {
         const name = this.entities.get(id)?.name || null;
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
+        Zotero.Beaver.drafts?.chatDeleted(id, deletedHere);
         Zotero.Beaver.agentRuns?.chatDeleted(id, { deletedHere, name });
         this.invalidateViews();
         Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id, deletedHere });

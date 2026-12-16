@@ -1139,7 +1139,10 @@ export class InstanceAgentRuns {
             }
             // The server named a new chat: every window lists it from now on,
             // and the session takes the name the list may already have.
-            if (named) Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
+            if (named) {
+                Zotero.Beaver?.drafts?.nameChat(session.id, threadId!);
+                Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
+            }
         }
         this.followSyncPause(entry);
         // A fill that ended while its run could not take the result.
