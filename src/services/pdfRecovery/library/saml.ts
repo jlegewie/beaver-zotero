@@ -85,6 +85,7 @@ export const SAML_PUBLISHERS: Readonly<Record<string, Publisher>> = {
     wiley: atypon('Wiley', 'onlinelibrary.wiley.com', 'path', { '10.1111': WILEY, '10.1002': WILEY }, (host) => host.endsWith('onlinelibrary.wiley.com')),
     tandf: atypon('Taylor & Francis', 'tandfonline.com', 'path', { '10.1080': doiPath('https://www.tandfonline.com', 'full/') }),
     sage: atypon('SAGE', 'journals.sagepub.com', 'full', { '10.1177': doiPath('https://journals.sagepub.com') }),
+    informs: atypon('INFORMS', 'pubsonline.informs.org', 'path', { '10.1287': doiPath('https://pubsonline.informs.org') }),
     science: atypon('Science', 'science.org', 'path', { '10.1126': doiPath('https://www.science.org') }),
     // On a university's own domain: only the press's host is the publisher's, never the university's sign-in.
     uchicago: atypon(
@@ -146,14 +147,13 @@ export const SAML_PUBLISHER_BASES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Elsevier's article on ScienceDirect, for a DOI registered to Elsevier's
- * link resolver (`linkinghub.elsevier.com/retrieve/pii/<PII>`). The resolver
+ * The full article address for a ScienceDirect page or Elsevier PII link. The resolver
  * sends a reader on to a journal's own site (cell.com, thelancet.com), where
  * a library's ScienceDirect licence often doesn't reach; ScienceDirect holds
  * every Elsevier article.
  */
 export function scienceDirectArticle(target: string | null | undefined): string | null {
-    const pii = target && /^https?:\/\/linkinghub\.elsevier\.com\/retrieve\/pii\/([A-Z0-9]+)\/?$/i.exec(target)?.[1];
+    const pii = target && /^https?:\/\/(?:linkinghub\.elsevier\.com\/retrieve|(?:www\.)?sciencedirect\.com\/science\/article(?:\/abs)?)\/pii\/([A-Z0-9]+)\/?(?:[?#]|$)/i.exec(target)?.[1];
     return pii ? `https://www.sciencedirect.com/science/article/pii/${pii.toUpperCase()}` : null;
 }
 

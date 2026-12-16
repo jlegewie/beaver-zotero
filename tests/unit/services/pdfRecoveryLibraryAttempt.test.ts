@@ -291,6 +291,37 @@ describe('library attempt on the article', () => {
         expect(steps.slice(0, 3)).toEqual(['opening', 'check', 'opening']);
     });
 
+    it.each(['article', 'pdf'])('releases the window for the next paper after a stuck ScienceDirect %s check', async (stage) => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ARTICLE_HTML + '<a href="/science/article/pii/S123/pdfft">PDF</a>'), attended: true };
+        const start = clock;
+        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
+        if (stage === 'article') checkUntil = Infinity;
+        openPdfLink.mockImplementation(() => {
+            const url = 'https://pdf.sciencedirectassets.com/file';
+            browser.element.currentURI = { spec: url };
+            respond(url, 403);
+            checkUntil = Infinity;
+        });
+        const gateway = stage === 'pdf' ? samlGateway(['idp.example.edu']) : OPENATHENS_GATEWAY;
+        expect(await runLibraryAttempt(browser, { ...options(), signal, gateway })).toMatchObject({
+            status: 'failed', reason: 'needs_check', detail: stage === 'article' ? 'check_not_cleared' : 'check_on_pdf_link',
+        });
+        expect(clock - start).toBeGreaterThanOrEqual(60_000);
+        expect(signal.aborted).toBe(false);
+        expect(browser.load).toHaveBeenLastCalledWith('about:blank');
+    });
+
+    it('takes a ScienceDirect PDF after the user clears the check', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ARTICLE_HTML + '<a href="/science/article/pii/S123/pdfft">PDF</a>'), attended: true };
+        checkUntil = clock + 45_000;
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), url);
+        });
+        expect(await runLibraryAttempt(browser, options())).toMatchObject({ status: 'pdf', url: article + '/pdfft' });
+    });
+
     it('ends a paper whose PDF link leads to a consent page as no PDF', async () => {
         const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
         let shown = html;
