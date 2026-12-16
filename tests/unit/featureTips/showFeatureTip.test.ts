@@ -20,13 +20,13 @@ vi.mock('../../../react/constants/featureTips', () => ({
 }));
 
 import { dismissFeatureTipAtom, showFeatureTipAtom } from '../../../react/atoms/featureTips';
-import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { hasPopupMessagesAtom, panelPopupMessagesAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import { getVersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
 import { deferFeatureTips, isFeatureTipDeferred, markFeatureTipShown, readFeatureTipState, retireFeatureTip, writeFeatureTipState } from '../../../react/utils/featureTipPrefs';
 
 let store = createStore();
-const inPanel = () => store.get(popupMessagesAtom).map((m) => m.id);
+const inPanel = () => store.get(panelPopupMessagesAtom).map((m) => m.id);
 const floating = () => store.get(floatingPopupMessagesAtom).map((m) => m.id);
 
 beforeEach(() => {
@@ -36,6 +36,33 @@ beforeEach(() => {
 });
 
 describe('showFeatureTipAtom', () => {
+    it('returns the same draft hint only after the last warning or error clears', () => {
+        store.set(showFeatureTipAtom, 'chat-drafts');
+        const [hint] = store.get(popupMessagesAtom);
+        const seen = readFeatureTipState();
+        store.set(popupMessagesAtom, [{ id: 'info', type: 'info' }, hint]);
+        expect(inPanel()).toEqual(['info', hint.id]);
+        store.set(popupMessagesAtom, messages => [{ id: 'warning', type: 'warning' }, ...messages]);
+        expect(inPanel()).toEqual(['warning', 'info']);
+        store.set(floatingPopupMessagesAtom, [{ id: 'error', type: 'error' }]);
+        store.set(popupMessagesAtom, messages => messages.filter(m => m.type === 'feature_tip'));
+        expect(inPanel()).toEqual([]);
+        expect(store.get(hasPopupMessagesAtom)).toBe(false);
+        store.set(floatingPopupMessagesAtom, []);
+        expect(inPanel()).toEqual([hint.id]);
+        expect(store.get(hasPopupMessagesAtom)).toBe(true);
+        expect(readFeatureTipState()).toEqual(seen);
+    });
+
+    it('does not bring back a draft hint dismissed while an error is visible', () => {
+        store.set(showFeatureTipAtom, 'chat-drafts');
+        store.set(popupMessagesAtom, messages => [{ id: 'error', type: 'error' }, ...messages]);
+        expect(inPanel()).toEqual(['error']);
+        store.set(dismissFeatureTipAtom, 'chat-drafts');
+        store.set(popupMessagesAtom, messages => messages.filter(m => m.id !== 'error'));
+        expect(inPanel()).toEqual([]);
+    });
+
     it('gives immediate draft feedback after a recent tip without covering it or repeating', () => {
         expect(store.set(showFeatureTipAtom, 'run-status-popup')).toBe(true);
         expect(store.set(showFeatureTipAtom, 'chat-drafts')).toBe(false);
