@@ -211,13 +211,17 @@ export class BackgroundExtractor {
         return getSystemIdleTimeMs() >= IDLE_THRESHOLD_MS;
     }
 
-    /** Claim preconditions shared by dispatch and status; manual passes bypass the startup timer. */
-    getDispatchBlocker(includeStartup = true): ProcessOnceReason | null {
+    /**
+     * Claim preconditions shared by dispatch and status; manual passes bypass
+     * the startup timer. `forReadOcr` leaves out the sync gate, which OCR
+     * tickets that a read waits on pass (see {@link processOnce}).
+     */
+    getDispatchBlocker(includeStartup = true, forReadOcr = false): ProcessOnceReason | null {
         if (this.stopRequested) return 'stopped';
         if (this.dbWritesPermanentlyDisabled || Zotero.__beaverShuttingDown === true) return 'shutting_down';
         if (!this.prefEnabled || (!this.started && getPref(PREF_ENABLED) === false)) return 'disabled';
         if (includeStartup && Date.now() < this.startupDelayUntil) return 'startup_delay';
-        if (this.syncInProgress) return 'sync_in_progress';
+        if (this.syncInProgress && !forReadOcr) return 'sync_in_progress';
         if (!isLibraryScopeKnown()) return 'library_scope_unknown';
         // Interactive work first: hot has work pending or queued, an overflow
         // request holds the background worker, or it is warming up for one.
@@ -561,7 +565,7 @@ export class BackgroundExtractor {
         if (source === 'ocr' && !this.ocrWake) {
             const now = Date.now();
             this.ocrWake = { at: now, since: now };
-            this.observeOcrWake(this.getDispatchBlocker(), true);
+            this.observeOcrWake(this.getDispatchBlocker(true, true), true);
         }
         if (this.tickRunning) {
             this.pendingWake = true;
@@ -652,12 +656,17 @@ export class BackgroundExtractor {
         if (this.stopRequested) return inactive('stopped');
         if (this.shouldSkipDbWrites()) return inactive('shutting_down');
         const blocker = this.getDispatchBlocker(false);
-        this.observeOcrWake(blocker);
-        // A read ticket can make progress without reserving a PDF worker.
-        // Keep all other lanes and the idle/backlog indication throttled.
-        if (blocker && blocker !== 'hot_busy') return inactive(blocker);
-        const readsOnly = blocker === 'hot_busy';
-        if (readsOnly && !this.executors.has('document_ocr')) return inactive('hot_busy');
+        const readBlocker = blocker === 'sync_in_progress' ? this.getDispatchBlocker(false, true) : blocker;
+        this.observeOcrWake(readBlocker);
+        // An OCR ticket a read waits on passes two gates. It acquires a PDF
+        // worker only at its PDF operation, so it need not wait for
+        // interactive work. And it does not wait for a Zotero sync: it writes
+        // nothing that sync touches, and a sync can wait for the whole of a
+        // run that writes (Beaver holds it), longer than any read waits.
+        // Every other lane, and the idle/backlog indication, stays gated.
+        const readsOnly = blocker !== null && (readBlocker === null || readBlocker === 'hot_busy');
+        if (blocker && !readsOnly) return inactive(blocker);
+        if (blocker && !this.executors.has('document_ocr')) return inactive(blocker);
 
         const db = Zotero.Beaver?.db;
         if (!db || this.executors.size === 0) return inactive('empty');
@@ -676,7 +685,7 @@ export class BackgroundExtractor {
         });
 
         if (pass.launched === 0) {
-            if (pass.readsOnly) return inactive('hot_busy');
+            if (pass.readsOnly) return inactive(blocker ?? 'hot_busy');
             // Remote OCR frees its lane slot while its queue row is parked.
             // Keep the bypass through that wait and any subsequent stages, and
             // through a discovery scan that has not enqueued its work yet: a

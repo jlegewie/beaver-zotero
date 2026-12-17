@@ -1891,6 +1891,90 @@ describe('BackgroundExtractor', () => {
             expect(queued.find(row => row.jobType === 'document_extract')?.availableAt).toBeLessThanOrEqual(Date.now());
         });
 
+        it('admits read OCR during a Zotero sync and keeps every other lane and backfill OCR waiting', async () => {
+            Object.assign(Zotero.Beaver, { hasOcrAccess: true, hasOcrEntitlement: true, ocrConsented: true });
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const claimed: string[] = [];
+            for (const jobType of ['document_extract', 'document_ocr', 'fulltext_upsert', 'fulltext_untag'] as const) {
+                proc.registerExecutor({
+                    jobType,
+                    async execute(row) {
+                        claimed.push(`${jobType}:${row.zoteroKey}`);
+                        return { kind: 'complete', reason: 'ok' };
+                    },
+                }, { maxInFlight: 2 });
+                if (jobType === 'document_ocr') {
+                    await enqueueOcr('READREAD', true);
+                    await enqueueOcr('BACKFILL', false);
+                } else {
+                    await db.enqueueBackgroundJob({
+                        jobType, libraryId: 1, zoteroKey: 'BBBBBBBB', contentKind: 'pdf',
+                        payloadKind: 'structured', priority: 90, now: 0, payload: payload(),
+                    });
+                }
+            }
+            (proc as any).syncInProgress = true;
+
+            // Status and the backlog gate still report the sync.
+            expect(proc.getDispatchBlocker()).toBe('sync_in_progress');
+            expect(proc.isBacklogGateOpen()).toBe(false);
+            expect(await proc.processOnce({ awaitLaunchedJobs: true })).toMatchObject({ processed: true });
+            expect(claimed).toEqual(['document_ocr:READREAD']);
+            expect(await proc.processOnce({ awaitLaunchedJobs: true }))
+                .toEqual({ processed: false, reason: 'sync_in_progress' });
+            expect(await db.peekBackgroundJobs()).toHaveLength(4);
+
+            (proc as any).syncInProgress = false;
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(claimed.slice(1).sort()).toEqual([
+                'document_extract:BBBBBBBB', 'document_ocr:BACKFILL',
+                'fulltext_untag:BBBBBBBB', 'fulltext_upsert:BBBBBBBB',
+            ]);
+        });
+
+        it('admits read OCR during a Zotero sync while interactive work runs', async () => {
+            Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: true });
+            await enqueueOcr('READREAD', true);
+            await db.enqueueBackgroundJob({
+                jobType: 'document_extract', libraryId: 1, zoteroKey: 'BBBBBBBB', contentKind: 'pdf',
+                payloadKind: 'structured', priority: 90, now: 0, payload: payload(),
+            });
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const claimed: string[] = [];
+            proc.registerExecutor(ocrExecutor(async (row) => {
+                claimed.push(row.zoteroKey);
+                return { kind: 'complete', reason: 'ocr_ok' };
+            }), { maxInFlight: 1 });
+            (proc as any).syncInProgress = true;
+            mockState.hotPendingCount = 1;
+
+            expect(await proc.processOnce({ awaitLaunchedJobs: true })).toMatchObject({ processed: true });
+            expect(claimed).toEqual(['READREAD']);
+            expect(mockState.extractCalls).toHaveLength(0);
+            expect(await proc.processOnce({ awaitLaunchedJobs: true }))
+                .toEqual({ processed: false, reason: 'sync_in_progress' });
+        });
+
+        it.each(['library_scope_unknown', 'disabled'])('keeps read OCR waiting during a Zotero sync while %s', async (other) => {
+            Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: true });
+            await enqueueOcr('READREAD', true);
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            const execute = vi.fn<JobExecutor['execute']>();
+            proc.registerExecutor(ocrExecutor(execute), { maxInFlight: 1 });
+            (proc as any).syncInProgress = true;
+            if (other === 'library_scope_unknown') (Zotero as any).Beaver.libraryScopeInitialized = false;
+            if (other === 'disabled') (proc as any).prefEnabled = false;
+
+            // `disabled` is checked before the sync, the library scope after it.
+            expect(await proc.processOnce({ awaitLaunchedJobs: true }))
+                .toEqual({ processed: false, reason: other === 'disabled' ? 'disabled' : 'sync_in_progress' });
+            expect(execute).not.toHaveBeenCalled();
+            expect(await db.peekBackgroundJobs()).toHaveLength(1);
+        });
+
         it('keeps read OCR queued when consent is missing during interactive work', async () => {
             Object.assign(Zotero.Beaver, { hasOcrEntitlement: true, ocrConsented: false });
             await enqueueOcr('READREAD', true);
