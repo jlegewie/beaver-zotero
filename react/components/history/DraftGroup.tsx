@@ -93,7 +93,7 @@ export default function DraftGroup({ drafts, searching, density, onOpened, group
     return (
         <section className={`new-chat-drafts ${groupClass ?? ''}`} aria-label="New chat drafts">
             <div className={`${labelClass} display-flex items-center gap-2`}>
-                New chat drafts
+                Drafts
                 <DraftIcon className="thread-draft-icon" />
                 {!searching && drafts.length > 1 && (
                     <button type="button" className="draft-clear-all" aria-label="Clear all new chat drafts"
