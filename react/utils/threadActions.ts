@@ -23,7 +23,7 @@ export async function confirmAndDeleteThread(threadId: string, win: Window): Pro
         window: win,
         title: 'Delete chat?',
         text: hasDraft
-            ? `Deleting this chat will ${responding ? 'stop the response and ' : ''}discard its draft replies on this device. This can’t be undone.`
+            ? `Deleting this chat will ${responding ? 'stop the response and ' : ''}discard its draft reply on this device. This can’t be undone.`
             : responding
             ? 'Deleting this chat will stop the response. This can\'t be undone.'
             : 'Are you sure you want to delete this chat? This action cannot be undone.',

@@ -3,68 +3,70 @@ import { activeRunAtom, currentThreadIdAtom } from '@beaver/agent-core/run-state
 import type { ChatDraft } from '../../src/services/threads/chatDrafts';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { userIdAtom } from './auth';
-import { currentReaderAttachmentAtom, readerTextSelectionAtom, hasComposerDraftAtom, readComposerDraft } from './messageComposition';
-import { isFollowingMessageBox, toUnsentDraft, restoreUnsentDraftAtom, type HydratedDraft } from './unsentMessages';
+import { composerDraftAtom, hasComposerDraftAtom } from './messageComposition';
+import { hydrateDraft, isFollowingMessageBox, toUnsentDraft, restoreUnsentDraftAtom, type HydratedDraft } from './unsentMessages';
 import { sendingInShownChatAtom } from './messagesOnTheirWay';
 import { shownSessionIdAtom } from './runActivity';
-import { captureReaderActionLocation } from '../../src/runtime/readerActionLocation';
 import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
-import { getCurrentReader } from '../utils/readerUtils';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { hasSeenFeatureTip, readFeatureTipState } from '../utils/featureTipPrefs';
 import { showFeatureTipAtom } from './featureTips';
 import { searchableLibraryIdsAtom } from './profile';
 import { chatDraftsAtom } from './threadList';
 
-export function replyDraft(get: Getter, threadId: string): ChatDraft | undefined {
-    const replies = get(chatDraftsAtom).filter(record => record.threadId === threadId);
-    const windowId = tryGetWindowRuntime()?.id;
-    return replies.find(record => record.windowId === windowId) ?? replies[0];
+function shared(threadId: string, windowId: string): boolean {
+    return !!Zotero.Beaver.agentRuns?.hasOtherView?.(threadId, windowId);
 }
 
-/** A failed send still followed by the recovery system already has an owner. */
-export function parkComposer(get: Getter, set?: Setter): void {
-    const drafts = Zotero.Beaver?.drafts;
-    if (!drafts) return;
+export function replyDraft(get: Getter, threadId: string): ChatDraft | undefined {
+    const runtime = tryGetWindowRuntime();
+    if (!runtime || shared(threadId, runtime.id)) return;
+    return get(chatDraftsAtom).find(record => record.threadId === threadId);
+}
+
+export async function prepareDraft(record: ChatDraft) {
+    const message = await Zotero.Beaver.db.chatDrafts.read(record);
+    return message && hydrateDraft(message);
+}
+
+/** Capture the outgoing account before sign-out. A failed send already has an owner. */
+export async function parkComposer(get: Getter, set?: Setter, win?: Window | null, current?: () => boolean): Promise<boolean> {
+    const drafts = Zotero.Beaver?.db?.chatDrafts;
     const runtime = tryGetWindowRuntime(true);
-    if (!runtime || isFollowingMessageBox()) return;
     const userId = get(userIdAtom);
+    if (!runtime || !userId || isFollowingMessageBox()) return true;
+    const draft = get(composerDraftAtom);
+    if (!get(hasComposerDraftAtom) && !draft.readerAction) return true;
+    if (!draft.content.trim() && !draft.pills.length && !draft.readerAction && !draft.quotes.length &&
+        !draft.items.length && !draft.collections.length && !draft.views.length && !draft.files.length) return true;
     const threadId = get(currentThreadIdAtom);
-    if (!userId) return;
-    const draft = readComposerDraft(get);
-    if (!get(hasComposerDraftAtom) && !draft.readerAction) return;
-    // Pending inserts and uploads have no restorable content yet.
-    if (!draft.content.trim() && !draft.pills.length && !draft.readerAction &&
-        !draft.items.length && !draft.collections.length && !draft.views.length && !draft.files.length) return;
-    // Capture the visible passage only once the user has a draft of their own.
-    // Stage it like an explicit reader action so a different tab cannot replace it.
-    const item = get(currentReaderAttachmentAtom);
-    const selection = get(readerTextSelectionAtom);
-    if (!draft.readerAction && selection && item && get(searchableLibraryIdsAtom).includes(item.libraryID)) {
-        const reader = runtime.contextWindow && getCurrentReader(runtime.contextWindow);
-        draft.readerAction = {
-            item, selection,
-            location: reader?.itemID === item.id ? captureReaderActionLocation(reader) : undefined,
-        };
-        if (!draft.items.some(source => source.id === item.id)) draft.items = [...draft.items, item];
+    const confirmDiscard = (text: string) => !!set && win !== null && Zotero.Prompt?.confirm({
+        window: win ?? runtime.hostWindow, title: 'Leave without saving your draft?', text,
+        button0: 'Discard draft', button1: 'Cancel', defaultButton: 1,
+    }) === 0;
+    if (threadId && shared(threadId, runtime.id)) {
+        return confirmDiscard('This chat is open in another window. Reopen its sidebar if needed and switch chats there to keep this reply.');
     }
-    // A navigation can overtake the automatic move out of a deleted chat.
     const destination = threadId && Zotero.Beaver.presence.isDeleted(threadId) ? null : threadId;
-    const record = drafts.save(userId, runtime.id, destination, {
+    if (destination && drafts?.list(userId).some(record => record.threadId === destination)) {
+        return confirmDiscard('This chat already has a saved reply. Discard the text in this window and keep the saved reply?');
+    }
+    const saved = await drafts?.save(userId, destination, {
         ...toUnsentDraft(draft),
         sessionId: !threadId && (get(activeRunAtom) || get(sendingInShownChatAtom))
             ? get(shownSessionIdAtom) ?? undefined : undefined,
         files: [],
         fileKeys: draft.files.map(file => file.extKey),
     });
-    // Window close and sign-out have no remaining composer to show a hint in.
-    if (!set || hasSeenFeatureTip(readFeatureTipState(), 'chat-drafts')) return;
-    void drafts.flush().then(() => {
-        if (drafts.storageError === 'write' || drafts.storageError === 'read' ||
-            runtime.status === 'closing' || get(userIdAtom) !== userId ||
-            !drafts.list(userId).some(d => d.id === record.id)) return;
-        set(showFeatureTipAtom, 'chat-drafts');
-    }).catch(error => Zotero.logError(error));
+    if (!set) return !!saved;
+    if (runtime.status === 'closing' || get(userIdAtom) !== userId) return false;
+    if ((current && !current()) || get(composerDraftAtom) !== draft) {
+        if (saved) drafts.take(saved);
+        return false;
+    }
+    if (!saved) return confirmDiscard('Beaver couldn’t save your draft. Cancel to keep editing or copy it before leaving.');
+    if (!hasSeenFeatureTip(readFeatureTipState(), 'chat-drafts')) set(showFeatureTipAtom, 'chat-drafts');
+    return true;
 }
 
 /** Check current access after lookup, just before putting sources back in the box. */
@@ -75,13 +77,15 @@ export const restoreChatDraftAtom = atom(null, (get, set, { draft, items, reader
     const sources = items.filter(available);
     const collections = draft.collections.filter(accessible);
     const views = draft.views.filter(accessible);
-    const reader = readerItem && sources.includes(readerItem) ? readerItem : null;
-    if (draft.readerAction && !reader) set(readerTextSelectionAtom, null);
+    const quotes = (draft.quotes ?? []).filter(quote => accessible(quote.source));
+    const reader = readerItem && available(readerItem) &&
+        (draft.readerAction?.quoteId ? quotes.some(q => q.quote_id === draft.readerAction?.quoteId) : sources.includes(readerItem))
+        ? readerItem : null;
     set(restoreUnsentDraftAtom, {
-        draft: { ...draft, collections, views, automaticCollections: draft.automaticCollections.filter(accessible) },
+        draft: { ...draft, quotes, collections, views, automaticCollections: draft.automaticCollections.filter(accessible) },
         items: sources, readerItem: reader,
     });
-    if (sources.length < draft.items.length || draft.files.length < (draft.fileKeys?.length ?? 0) ||
+    if (quotes.length < (draft.quotes?.length ?? 0) || sources.length < draft.items.length || draft.files.length < (draft.fileKeys?.length ?? 0) ||
         collections.length < draft.collections.length || views.length < draft.views.length || (draft.readerAction && !reader)) {
         set(addPopupMessageAtom, {
             id: 'draft-sources', type: 'warning', title: 'Some sources couldn’t be restored',

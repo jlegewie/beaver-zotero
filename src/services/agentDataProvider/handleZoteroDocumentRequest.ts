@@ -156,6 +156,7 @@ const WIRE_TIMING_KEYS: readonly [keyof PdfDocumentTimings, keyof WSDocumentTimi
     ['pageCountMs', 'page_count_ms'],
     ['extractMs', 'extract_ms'],
     ['clientQueueMs', 'client_queue_ms'],
+    ['routeWaitMs', 'route_wait_ms'],
     ['workerStartMs', 'worker_start_ms'],
     ['workerQueueMs', 'worker_queue_ms'],
     ['workerOpMs', 'worker_op_ms'],
@@ -164,27 +165,32 @@ const WIRE_TIMING_KEYS: readonly [keyof PdfDocumentTimings, keyof WSDocumentTimi
     ['workerPeakHeapMb', 'worker_peak_heap_mb'],
 ];
 
-/**
- * The `timings` envelope field of a PDF success response: the request's
- * plugin timings, its total since `startedAt`, and the wait for
- * `attachment_diagnostics`.
- */
+/** Keep diagnostics on the envelope, separate from the extracted document. */
 function documentTimingsField(
     timings: PdfDocumentTimings | undefined,
     startedAt: number,
     diagnosticsWaitMs: number | undefined,
-): { timings?: WSDocumentTimings } {
+): Pick<WSZoteroDocumentResponse, 'timings' | 'source_size_bytes'> {
     if (!timings) return {};
-    const wire: WSDocumentTimings = { total_ms: Date.now() - startedAt, source: timings.source };
+    const wire: WSDocumentTimings = { total_ms: Math.max(0, Date.now() - startedAt) };
+    if (timings.source) wire.source = timings.source;
+    if (timings.timeoutPhase) wire.timeout_phase = timings.timeoutPhase;
+    if (timings.residentDocument) wire.resident_document = timings.residentDocument;
     for (const [from, to] of WIRE_TIMING_KEYS) {
         const ms = timings[from];
-        if (typeof ms === 'number') (wire as unknown as Record<string, number>)[to] = Math.round(ms);
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
+            (wire as unknown as Record<string, number>)[to] = Math.round(ms);
+        }
     }
     if (timings.workerState) wire.worker_state = timings.workerState;
     if (timings.workerSlot) wire.worker_slot = timings.workerSlot;
     if (timings.overflowSkip) wire.overflow_skip = timings.overflowSkip;
-    if (diagnosticsWaitMs !== undefined) wire.diagnostics_wait_ms = diagnosticsWaitMs;
-    return { timings: wire };
+    if (diagnosticsWaitMs !== undefined) wire.diagnostics_wait_ms = Math.max(0, diagnosticsWaitMs);
+    const size = timings.sourceSizeBytes;
+    return {
+        timings: wire,
+        ...(size !== undefined && Number.isSafeInteger(size) && size >= 0 ? { source_size_bytes: size } : {}),
+    };
 }
 
 /**
@@ -428,6 +434,7 @@ export async function handleZoteroDocumentRequest(
     let pendingDiagnostics: Promise<ServedAttachmentDiagnostics | null> | null = null;
     // Time spent waiting for them, reported in the response's `timings`.
     let diagnosticsWaitMs: number | undefined;
+    let pdfTimings: PdfDocumentTimings | undefined;
     const diagnosticsField = async (): Promise<{ attachment_diagnostics?: ServedAttachmentDiagnostics }> => {
         if (!pendingDiagnostics) return {};
         const waitStartedAt = Date.now();
@@ -454,6 +461,7 @@ export async function handleZoteroDocumentRequest(
         ...(parentItem ? { parent_item: parentItem } : {}),
         ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
         ...fileDownloadField(),
+        ...documentTimingsField(pdfTimings, requestStartedAt, diagnosticsWaitMs),
         total_pages,
         error,
         error_code,
@@ -538,6 +546,7 @@ export async function handleZoteroDocumentRequest(
         }
 
         timeoutContentKind = readableToExtractKind(contentKind);
+        if (contentKind === 'pdf') pdfTimings = {};
         if (timeoutContentKind) {
             const unsupportedVersion = unsupportedSchemaVersionMessage(timeoutContentKind, request.schema_version, mode);
             if (unsupportedVersion) {
@@ -597,6 +606,7 @@ export async function handleZoteroDocumentRequest(
         if (preparation.kind === 'error') {
             // A download still running or refused by the run's cap says nothing about the file.
             const outcome = preparation.fileDownload?.outcome;
+            if (pdfTimings && fileDownload) pdfTimings.fileReadMs = fileDownload.duration_ms;
             if (outcome !== 'timed_out' && outcome !== 'limit_reached') {
                 await recordReadingOutcome(resolvedItem, contentKind, { kind: 'response_error', code: preparation.code }, Date.now());
             }
@@ -814,6 +824,7 @@ export async function handleZoteroDocumentRequest(
             schemaVersion: request.schema_version,
         });
         let result = await extractPdf();
+        pdfTimings = result.timings;
 
         // A scan: start OCR and wait for it, holding no worker while waiting,
         // then serve the prepared text. With `ocr_wait: 'handoff'` the backend
@@ -842,7 +853,10 @@ export async function handleZoteroDocumentRequest(
                 };
             }
             ocrReason = preparation.ocrReason;
-            if (preparation.reread) result = await extractPdf();
+            if (preparation.reread) {
+                result = await extractPdf();
+                pdfTimings = result.timings;
+            }
         }
 
         if (result.kind === 'ok') {
@@ -956,6 +970,12 @@ export async function handleZoteroDocumentRequest(
         // paths (EPUB, snapshot, text) and pre-dispatch phases, where worker
         // state would describe unrelated concurrent activity.
         if (error instanceof TimeoutError) {
+            if (timeoutContentKind === 'pdf' || !timeoutContentKind) {
+                pdfTimings = {
+                    ...pdfTimings,
+                    timeoutPhase: error.phase === 'file_download' ? 'file_read' : 'resolve',
+                };
+            }
             return errorResponse(
                 `Document request timed out after ${error.timeoutSeconds} seconds`,
                 'timeout',
@@ -1060,21 +1080,24 @@ async function handleExternalFileDocumentRequest(
     // null until the registry resolves the key, so the early file_missing error
     // omits it). External files carry no Zotero parent.
     let servedExternal: AttachmentStub | null = null;
+    let pdfTimings: PdfDocumentTimings | undefined;
     const errorResponse = (
         error: string,
         error_code: ZoteroDocumentErrorCode,
         total_pages?: number | null,
         content_kind?: ExtractContentKind,
-    ): WSZoteroDocumentResponse =>
-        servedExternal
-            ? { ...baseErrorResponse(error, error_code, total_pages, content_kind), served_attachment: servedExternal }
-            : baseErrorResponse(error, error_code, total_pages, content_kind);
+    ): WSZoteroDocumentResponse => ({
+        ...baseErrorResponse(error, error_code, total_pages, content_kind),
+        ...(servedExternal ? { served_attachment: servedExternal } : {}),
+        ...documentTimingsField(pdfTimings, requestStartedAt, undefined),
+    });
 
     const resolved = await resolveExternalFile(extKey);
     if (!resolved.ok) {
         return errorResponse(externalFileMissingMessage(extKey, resolved.record), 'file_missing');
     }
     const record = resolved.record;
+    if (record.contentKind === 'pdf') pdfTimings = {};
     const itemRef = { id: 0, libraryID: EXTERNAL_LIBRARY_ID, key: extKey };
     // The served external file's own display metadata, for the backend
     // tool-result view row (mirrors the Zotero `served_attachment`). Uses the
@@ -1187,6 +1210,7 @@ async function handleExternalFileDocumentRequest(
             serializedResult: options.responseMode === 'websocket' && !(options.compact && mode === 'structured'),
             schemaVersion: request.schema_version,
         });
+        pdfTimings = result.timings;
 
         if (result.kind === 'ok') {
             if (result.cached) {

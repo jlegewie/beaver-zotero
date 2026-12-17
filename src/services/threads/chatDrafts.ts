@@ -2,176 +2,167 @@ import type { UnsentDraft } from '../agentRuns/unsentMessages';
 
 export const DRAFTS_CHANGED = 'chat-drafts:changed';
 
-/** A composition parked by a window. A first message has no server id. */
+/** Only this index is shared with windows. The composition stays in SQLite. */
 export interface ChatDraft {
     id: string;
-    threadId: string | null;
-    windowId: string;
     userId: string;
-    message: UnsentDraft;
+    threadId: string | null;
+    sessionId?: string;
+    preview: string;
 }
 
-export interface DeletedDraft {
-    record: ChatDraft;
-    older: Set<string>;
-}
+type Query = (sql: string, params?: readonly unknown[], options?: { onRow(row: any): void }) => Promise<unknown>;
 
-export type DraftStorageError = 'read' | 'write' | 'damaged';
-
-function isDraft(value: ChatDraft): boolean {
-    const message = value?.message;
-    return !!value && typeof value.id === 'string' && typeof value.windowId === 'string' && typeof value.userId === 'string'
-        && (value.threadId === null || typeof value.threadId === 'string')
-        && typeof message?.content === 'string'
-        && [message.items, message.pills, message.collections, message.automaticCollections,
-            message.automaticItemKeys, message.views, message.files, message.fileKeys].every(Array.isArray)
-        && [message.collections, message.automaticCollections, message.views]
-            .every(entries => entries.every(entry => typeof entry?.name === 'string'))
-        && message.pills.every(entry => !!entry && typeof entry === 'object')
-        && (!message.readerAction || (Number.isInteger(message.readerAction.item?.libraryId)
-            && typeof message.readerAction.item?.key === 'string'))
-        && message.files.length === 0 && message.fileKeys?.every(key => typeof key === 'string') === true
-        && message.items.every(item => Number.isInteger(item?.libraryId) && typeof item.key === 'string');
-}
-
-/**
- * Only parked drafts are shared. Opening one takes it into that window's
- * composer. Saving two windows' replies to the same chat keeps both intact.
- * Writes run in order in the plugin realm, even after the window closes.
- */
-export class ChatDrafts {
+export class ChatDraftStore {
     private records: ChatDraft[] = [];
+    private taking = new Set<string>();
     private pending = Promise.resolve();
-    private loadError: 'read' | 'damaged' | null = null;
-    private writeFailed = false;
+    storageError: 'read' | 'write' | null = null;
 
-    get storageError(): DraftStorageError | null {
-        return this.writeFailed ? 'write' : this.loadError;
+    constructor(private query: Query) {}
+
+    async init(): Promise<void> {
+        await this.query(`CREATE TABLE IF NOT EXISTS chat_drafts (
+            id TEXT PRIMARY KEY, profile TEXT NOT NULL, account TEXT NOT NULL,
+            thread_id TEXT, session_id TEXT, preview TEXT NOT NULL, content TEXT NOT NULL, context TEXT NOT NULL,
+            discarded INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(profile, account, thread_id)
+        )`);
+        // Undo is only offered in the window that deleted these first messages.
+        await this.query('DELETE FROM chat_drafts WHERE profile=? AND discarded=1', [Zotero.Profile.dir]);
+        await this.refresh();
     }
 
-    private get path(): string {
-        return PathUtils.join(Zotero.Profile.dir, 'beaver-chat-drafts.json');
-    }
-
-    async load(): Promise<void> {
-        try {
-            if (!await IOUtils.exists(this.path)) return;
-            const text = await IOUtils.readUTF8(this.path);
-            try {
-                const stored = JSON.parse(text);
-                if (!Array.isArray(stored)) throw new Error('Invalid draft file');
-                this.records = stored.filter(isDraft);
-                if (this.records.length !== stored.length) this.loadError = 'damaged';
-            } catch {
-                // Keep the original for recovery, and let later drafts save normally.
-                this.loadError = 'damaged';
-            }
-            if (this.loadError === 'damaged') {
-                const backup = this.path + '.' + Date.now() + '.corrupt';
-                if (this.records.length) await IOUtils.copy(this.path, backup, { noOverwrite: true });
-                else await IOUtils.move(this.path, backup, { noOverwrite: true });
-            }
-        } catch {
-            // Do not overwrite an unreadable file with an empty list.
-            this.loadError = 'read';
-        }
+    private async refresh(): Promise<void> {
+        const records: ChatDraft[] = [];
+        await this.query(`SELECT id, account, thread_id, session_id, CASE WHEN thread_id IS NULL THEN preview ELSE '' END
+            FROM chat_drafts WHERE profile=? AND discarded=0 ORDER BY rowid DESC`, [Zotero.Profile.dir], {
+            onRow(row) {
+                const col = (i: number) => row.getResultByIndex(i);
+                records.push({ id: col(0), userId: col(1), threadId: col(2), sessionId: col(3) ?? undefined,
+                    preview: col(4) });
+            },
+        });
+        this.records = records.filter(record => !this.taking.has(record.id));
     }
 
     list(userId: string | null): ChatDraft[] {
         return this.records.filter(record => record.userId === userId);
     }
 
-    save(userId: string, windowId: string, threadId: string | null, message: UnsentDraft): ChatDraft {
-        // Copy plain data into the plugin realm. File records can contain
-        // local paths and are resolved again by key when the draft opens.
-        const copy = JSON.parse(JSON.stringify(message));
-        const record = { id: crypto.randomUUID(), userId, windowId, threadId, message: copy };
-        this.records.unshift(record);
-        this.changed();
-        return record;
+    async search(userId: string, text: string): Promise<Set<string>> {
+        const ids = new Set<string>();
+        await this.query(`SELECT id FROM chat_drafts WHERE profile=? AND account=? AND thread_id IS NULL
+            AND discarded=0 AND instr(lower(content), lower(?)) > 0`, [Zotero.Profile.dir, userId, text], {
+            onRow: row => ids.add(row.getResultByIndex(0)),
+        });
+        return ids;
     }
 
-    /** Delete only the first messages selected in this window, in one write. */
-    discard(records: ChatDraft[]): DeletedDraft[] {
-        const userId = records[0]?.userId;
-        const selected = new Set(records.filter(r => r.userId === userId && r.threadId === null));
-        const deleted: DeletedDraft[] = [];
-        const older = new Set<string>();
-        // Undo works newest first within a batch. Keep all surviving older
-        // neighbors because another window may open the very next one.
-        for (let i = this.records.length - 1; i >= 0; i--) {
-            const record = this.records[i];
-            if (record.threadId !== null || record.userId !== userId) continue;
-            if (selected.has(record)) deleted.push({ record, older: new Set(older) });
-            else older.add(record.id);
+    async read(record: ChatDraft): Promise<UnsentDraft | undefined> {
+        let result: UnsentDraft | undefined;
+        try {
+            await this.query(`SELECT content, context FROM chat_drafts
+                WHERE profile=? AND account=? AND id=? AND discarded=0`, [Zotero.Profile.dir, record.userId, record.id], {
+                onRow(row) {
+                    result = { ...JSON.parse(row.getResultByIndex(1)), content: row.getResultByIndex(0) };
+                },
+            });
+        } catch {
+            this.storageError = 'read';
+            this.publish();
         }
-        if (!deleted.length) return [];
-        this.records = this.records.filter(record => !selected.has(record));
-        this.changed();
-        return deleted;
+        return result;
     }
 
-    /** Reverse deletion order so adjacent rows find their original neighbors. */
-    undo(deleted: DeletedDraft[]): void {
-        for (const { record, older } of [...deleted].reverse()) {
-            if (this.records.some(r => r.id === record.id)) continue;
-            const index = this.records.findIndex(r => older.has(r.id));
-            this.records.splice(index < 0 ? this.records.length : index, 0, record);
-        }
-        this.changed();
-    }
-
-    /** Compare by identity so two windows cannot open or discard the same draft. */
-    remove(record: ChatDraft): boolean {
-        const index = this.records.indexOf(record);
-        if (index === -1) return false;
-        this.records.splice(index, 1);
-        this.changed();
-        return true;
+    async save(userId: string, threadId: string | null, message: UnsentDraft): Promise<ChatDraft | undefined> {
+        // Snapshot before the originating window can close. Never replace another editor's work.
+        const { content, sessionId, ...context } = message;
+        const id = crypto.randomUUID();
+        const args = [id, Zotero.Profile.dir, userId, threadId, sessionId ?? null,
+            content.trimStart().slice(0, 512).replace(/\s+/g, ' ').trimEnd().slice(0, 120),
+            content, JSON.stringify(context)];
+        const saved = await this.write(async () => {
+            await this.removeTaken();
+            await this.query(`INSERT INTO chat_drafts
+                (id,profile,account,thread_id,session_id,preview,content,context) VALUES (?,?,?,?,?,?,?,?)`, args);
+        });
+        return saved ? this.records.find(r => r.id === id) : undefined;
     }
 
     /** A first turn can receive its chat id after its window has moved on. */
     nameChat(sessionId: string, threadId: string): void {
-        let named = false;
-        for (const [index, record] of this.records.entries()) {
-            if (record.threadId || record.message.sessionId !== sessionId) continue;
-            this.records[index] = { ...record, threadId };
-            named = true;
+        void this.write(() => this.query(`UPDATE chat_drafts SET thread_id=?, session_id=NULL
+            WHERE profile=? AND session_id=? AND discarded=0`, [threadId, Zotero.Profile.dir, sessionId]));
+    }
+
+    chatDeleted(userId: string, threadId: string, deletedHere: boolean): void {
+        const action = deletedHere ? 'DELETE FROM chat_drafts' : 'UPDATE chat_drafts SET thread_id=NULL';
+        void this.write(() => this.query(action + ' WHERE profile=? AND account=? AND thread_id=?', [Zotero.Profile.dir, userId, threadId]));
+    }
+
+    /** Claim synchronously at navigation commit. Other windows may have read the same row. */
+    take(record: ChatDraft): boolean {
+        if (!this.has(record)) return false;
+        this.taking.add(record.id);
+        this.records = this.records.filter(r => r.id !== record.id);
+        this.publish();
+        void this.write(() => this.removeTaken());
+        return true;
+    }
+
+    // The composer owns a restored draft. If SQLite was busy, retry before
+    // saving edits so the old copy cannot compete with its replacement.
+    private async removeTaken(): Promise<void> {
+        for (const id of this.taking) {
+            await this.query('DELETE FROM chat_drafts WHERE id=?', [id]);
+            this.taking.delete(id);
         }
-        if (named) this.changed();
     }
 
-    /** A deletion elsewhere must not silently discard work saved only here. */
-    chatDeleted(threadId: string, deletedHere: boolean): void {
-        if (!this.records.some(r => r.threadId === threadId)) return;
-        this.records = deletedHere
-            ? this.records.filter(r => r.threadId !== threadId)
-            : this.records.map(r => r.threadId === threadId ? { ...r, threadId: null } : r);
-        this.changed();
+    private has(record: ChatDraft): boolean {
+        return this.records.some(r => r.id === record.id && r.userId === record.userId && r.threadId === record.threadId);
     }
 
-    flush(): Promise<void> {
-        return this.pending;
+    /** Keep the original rows in place during Undo, including their order and large bodies. */
+    changeFirstMessages(records: ChatDraft[], action: 'discard' | 'undo' | 'expire'): Promise<boolean> {
+        const userId = records[0]?.userId;
+        const ids = records.filter(r => r.threadId === null && r.userId === userId).map(r => r.id);
+        if (!ids.length) return Promise.resolve(false);
+        const statement = action === 'expire' ? 'DELETE FROM chat_drafts' :
+            'UPDATE chat_drafts SET discarded=' + (action === 'discard' ? 1 : 0);
+        return this.write(() => this.query(`${statement} WHERE profile=? AND account=? AND thread_id IS NULL
+            AND discarded=? AND id IN (SELECT value FROM json_each(?))`,
+        [Zotero.Profile.dir, userId, action === 'discard' ? 0 : 1, JSON.stringify(ids)]));
     }
 
-    private changed(): void {
-        this.pending = this.pending.then(async () => {
-            if (this.loadError === 'read') return;
-            const failedBefore = this.writeFailed;
+    async flush(): Promise<void> {
+        await this.pending;
+        // A sent or cleared draft won't have another save to retry its deletion.
+        if (this.taking.size) await this.write(() => this.removeTaken());
+    }
+
+    private publish(): void {
+        Zotero.Beaver?.runtime?.publish(DRAFTS_CHANGED, undefined);
+    }
+
+    private write(work: () => Promise<unknown>): Promise<boolean> {
+        const result = this.pending.then(async () => {
             try {
-                const path = this.path;
-                if (this.records.length) {
-                    await IOUtils.writeUTF8(path, JSON.stringify(this.records), { tmpPath: path + '.tmp' });
-                } else {
-                    await IOUtils.remove(path, { ignoreAbsent: true });
-                }
-                this.writeFailed = false;
+                await work();
+                await this.refresh();
+                this.storageError = null;
+                return true;
             } catch {
-                this.writeFailed = true;
+                // Database errors can include bound parameters. Never log the draft.
+                Zotero.logError?.(new Error('Could not update local chat drafts'));
+                this.storageError = 'write';
+                return false;
+            } finally {
+                this.publish();
             }
-            if (failedBefore !== this.writeFailed) Zotero.Beaver.runtime?.publish(DRAFTS_CHANGED, undefined);
         });
-        Zotero.Beaver.runtime?.publish(DRAFTS_CHANGED, undefined);
+        this.pending = result.then(() => {});
+        return result;
     }
-
 }

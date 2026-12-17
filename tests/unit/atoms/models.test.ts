@@ -1,10 +1,17 @@
-import { createStore } from 'jotai';
+import { createStore, Provider } from 'jotai';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import * as models from '../../../react/atoms/models';
+import ModelSelectionButton from '../../../react/components/ui/buttons/ModelSelectionButton';
 import { setPref } from '../../../src/utils/prefs';
 
 vi.mock('../../../src/utils/prefs', () => ({ getPref: vi.fn(), setPref: vi.fn() }));
 vi.mock('../../../react/types/settings', () => ({ getCustomChatModelsFromPreferences: () => [] }));
+vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({
+    default: ({ menuItems }: { menuItems: { customContent?: React.ReactNode }[] }) =>
+        React.createElement(React.Fragment, null, ...menuItems.map(item => item.customContent)),
+}));
 
 const model: models.ModelConfig = {
     id: 'demo', snapshot: 'demo', name: 'Demo', provider: 'openai',
@@ -12,6 +19,24 @@ const model: models.ModelConfig = {
 };
 
 describe('model access changes', () => {
+    it.each([
+        [0, '0 credits'],
+        [0.5, '0.5 credits'],
+        [1, '1 credit'],
+        [2, '2 credits'],
+        [undefined, '1 credit'],
+    ] as const)('quotes the server rate of %s per question in the Beaver model menu', (credit_cost, expected) => {
+        const store = createStore();
+        const included = { ...model, allow_byok: false, is_enabled: true };
+        store.set(models.supportedModelsAtom, [
+            { ...included, credit_cost } as models.ModelConfig,
+            { ...included, id: 'other', name: 'Other', credit_cost: 3 },
+        ]);
+        const html = renderToStaticMarkup(React.createElement(Provider, { store }, React.createElement(ModelSelectionButton)));
+        expect(html).toContain(`${expected} per question`);
+        expect(html).toContain('3 credits per question');
+    });
+
     it.each([true, false])('updates the credit indicator and saved choice after key removal (dual mode: %s)', (dual) => {
         const store = createStore();
         const selected = dual ? model : { ...model, id: 'personal', allow_app_key: false, is_default: false };

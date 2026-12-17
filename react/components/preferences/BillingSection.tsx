@@ -2,6 +2,7 @@ import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useState } from "react";
 import Button from "@beaver/agent-ui/primitives/Button";
 import {SettingsGroup, SettingsRow, SectionLabel, DocLink} from "./components/SettingsElements";
+import { CreditPricing } from './CreditPricing';
 import EarnCreditsSection from "../featureCredits/EarnCreditsSection";
 import { Spinner } from '../icons/icons';
 import { activePreferencePageTabAtom } from "../../atoms/ui";
@@ -360,9 +361,7 @@ const BillingSection: React.FC = () => {
 
     return (
         <>
-            <div className="font-color-secondary text-base mb-2 ml-1">
-                Credits power Beaver's AI. Most messages cost 1 credit. Some actions such as external search or batch extraction cost extra. <DocLink path="credits">Learn more &rarr;</DocLink>
-            </div>
+            <CreditPricing />
 
             {/* --- Section 1: Plan Card --- */}
             <div className="display-flex flex-col rounded-card overflow-hidden border-card bg-senary p-5">
@@ -404,7 +403,7 @@ const BillingSection: React.FC = () => {
                             No active plan
                         </div>
                         <div className="text-base font-color-secondary" style={{ marginBottom: '12px' }}>
-                            Subscribe to get monthly credits and Plus Tools (external search, batch extraction, and more).
+                            Subscribe to get monthly credits and Plus Tools.
                         </div>
 
                         {plansLoading && (
@@ -638,7 +637,7 @@ const BillingSection: React.FC = () => {
                     title="Credit Limit"
                     description={
                         <>
-                            Ask before a single request uses more than this many credits in total. Leave empty to never ask. Only relevant when using Beaver credits. <DocLink path="credits">Learn more</DocLink>
+                            Ask before a question uses more than this many credits in total. Leave blank to turn off this check. You still approve batch jobs and table fills separately. <DocLink path="credits">Learn more</DocLink>
                         </>
                     }
                     control={

@@ -1,5 +1,7 @@
+import { runInNewContext } from 'node:vm';
+import { captureReaderSelection, selectionFromAnnotation } from '../../../src/runtime/readerSelection';
 import { describe, expect, it } from 'vitest';
-import { captureReaderActionLocation, getPdfSelectionPage, pdfPageFromIndex } from '../../../src/runtime/readerActionLocation';
+import { captureReaderActionLocation, pdfPageFromIndex } from '../../../src/runtime/readerActionLocation';
 it('captures an EPUB page independently of subsequent reader movement', () => {
     let page = 7;
     const reader = { type: 'epub', _internalReader: { _primaryView: {
@@ -13,23 +15,43 @@ it('preserves snapshot kind without inventing a PDF page', () => {
     expect(captureReaderActionLocation({ type: 'snapshot' })).toEqual({ contentKind: 'snapshot', currentPage: null });
 });
 
-describe('getPdfSelectionPage', () => {
+describe('captureReaderSelection', () => {
     const pdfReader = (ranges: unknown) => ({ type: 'pdf', _internalReader: { _primaryView: { _selectionRanges: ranges } } });
 
-    it('reports the page the selection is on, not the viewport page', () => {
-        expect(getPdfSelectionPage(pdfReader([{ text: 'regularize', position: { pageIndex: 5, rects: [] } }]))).toBe(6);
+    it('retains all pages and snapshots the native two-page flash position in reading order', () => {
+        const rects = [[1, 2, 3, 4]];
+        const reader = pdfReader([5, 4, 3].map(pageIndex => ({ text: String(pageIndex), position: { pageIndex, rects } })));
+        const live = captureReaderSelection(reader);
+        const popup = captureReaderSelection(reader, { text: '3 4', pageLabel: 'iv', position: { pageIndex: 3, rects, nextPageRects: rects } });
+        rects[0][0] = 9;
+        expect(live).toEqual({ text: '3\n\n4\n\n5', page: 4, position: { pageIndex: 3, rects: [[1,2,3,4]], nextPageRects: [[1,2,3,4]] } });
+        expect(popup).toEqual({ ...live, page_label: 'iv' });
     });
-    it('reports the first page of a selection spanning two pages', () => {
-        expect(getPdfSelectionPage(pdfReader([
-            { text: 'b', position: { pageIndex: 4 } },
-            { text: 'a', position: { pageIndex: 3 } },
-        ]))).toBe(4);
+
+    it('copies PDF geometry into local arrays without calling methods in the reader iframe', () => {
+        const rects = runInNewContext('[[1, 2, 3, 4]]');
+        rects.map = rects.every = () => { throw new Error('privileged callback'); };
+        const selection = selectionFromAnnotation({ text: 'passage', position: { pageIndex: 0, rects, nextPageRects: rects } });
+        expect(selection?.position).toEqual({ pageIndex: 0, rects: [[1,2,3,4]], nextPageRects: [[1,2,3,4]] });
+        if (!selection?.position || !('rects' in selection.position)) throw new Error('missing PDF position');
+        for (const rows of [selection.position.rects, selection.position.nextPageRects!]) {
+            expect(rows).toBeInstanceOf(Array);
+            expect(rows[0]).toBeInstanceOf(Array);
+        }
     });
-    it('returns null without a selection or outside PDFs', () => {
-        expect(getPdfSelectionPage(pdfReader([]))).toBeNull();
-        expect(getPdfSelectionPage(pdfReader([{ collapsed: true, position: { pageIndex: 2 } }]))).toBeNull();
-        expect(getPdfSelectionPage({ type: 'epub', _internalReader: { _primaryView: { _selectionRanges: [{ position: { pageIndex: 2 } }] } } })).toBeNull();
-        expect(getPdfSelectionPage(undefined)).toBeNull();
+
+    it('keeps the popup passage and page if the reader changed or the geometry is invalid', () => {
+        const reader = pdfReader([{ text: 'other', position: { pageIndex: 5 } }]);
+        expect(captureReaderSelection(reader, { text: 'excerpt', position: { pageIndex: 0, rects: [[NaN]] } }))
+            .toEqual({ text: 'excerpt', page: 1 });
+        expect(captureReaderSelection(pdfReader([{ text: 'old', collapsed: true }]))).toBeNull();
+        expect(captureReaderSelection(undefined)).toBeNull();
+    });
+
+    it('keeps DOM selectors without assigning PDF pages or copying unrelated drag metadata', () => {
+        const position = { type: 'CssSelector', value: '#chapter', refinedBy: { type: 'TextPositionSelector', start: 5, end: 7 } };
+        expect(selectionFromAnnotation({ text: 'ab', position, comment: 'ignore' })).toEqual({ text: 'ab', position });
+        expect(selectionFromAnnotation({ text: '   ' })).toBeNull();
     });
 });
 

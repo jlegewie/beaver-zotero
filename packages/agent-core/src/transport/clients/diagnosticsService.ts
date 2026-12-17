@@ -148,6 +148,7 @@ async function executeReport(
         ready_received: evidence.readyReceived,
         timed_out: evidence.timedOut,
         error_name: evidence.errorName ?? null,
+        ...(evidence.stage === 'auth' ? evidence.auth : undefined),
         ws_uptime_ms: evidence.wsUptimeMs ?? null,
         ms_since_last_ws_message_ms: evidence.msSinceLastWsMessageMs ?? null,
         run_id: report.run_id ?? null,

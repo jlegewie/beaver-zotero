@@ -52,10 +52,10 @@ export function ocrConsentCardTitle(creditPlan: string | null): string {
  * retention promises here are enforced by the backend's OCR storage rules and
  * must change with them.
  */
-export const OCR_CONSENT_DISCLOSURE = 'When Beaver reads a scanned PDF, it uploads the file to Beaver\'s OCR service to recognize its text. '
-    + 'Your PDF is deleted as soon as OCR finishes. A one-day automatic deletion policy provides an additional safeguard. '
-    + 'The text is stored on Beaver\'s servers, so the scan isn\'t uploaded again each time Beaver reads it. '
-    + 'It is deleted after 6 months without use, or when you turn OCR off.';
+export const OCR_CONSENT_DISCLOSURE = 'To read a scanned PDF, Beaver temporarily uploads the file to its OCR service. '
+    + 'Beaver deletes the uploaded PDF after processing and stores the extracted text on its servers for reuse. '
+    + 'It deletes the text when you turn OCR off or after 6 months without use. '
+    + 'Your original Zotero file is unchanged.';
 
 /** The help page on scanned PDFs: what OCR does, what it doesn't, and what is stored. */
 export const OCR_HELP_URL = 'https://www.beaverapp.ai/docs/scanned-pdfs';
@@ -78,7 +78,7 @@ export function OcrFeatureRow(props: { maxPages: number | null }): React.ReactEl
     return <FeatureRow
         icon={PdfIcon}
         title="Read scanned PDFs"
-        description={`OCR lets Beaver read, cite and annotate ${scans}. It doesn't change your PDF files.`}
+        description={`OCR lets Beaver read, cite and annotate ${scans}.`}
         credit
     />;
 }

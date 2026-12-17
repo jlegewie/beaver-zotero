@@ -106,13 +106,13 @@ describe('openQuickPromptAtom', () => {
     it('leaves a reply with its chat instead of carrying it into a new prompt', async () => {
         store.set(currentThreadIdAtom, 'chat');
         await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: false });
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: false });
     });
 
     it('starts a fresh thread but keeps the draft, and leaves the chat list view', async () => {
         store.set(isThreadListViewAtom, true);
         await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: true });
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
         expect(store.get(isThreadListViewAtom)).toBe(false);
         expect(store.get(isQuickPromptOpenAtom)).toBe(true);
@@ -128,7 +128,7 @@ describe('openQuickPromptAtom', () => {
             mocks.newThread.mockClear();
             live();
             await store.set(openQuickPromptAtom);
-            expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft });
+            expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft });
             expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
         }
     });

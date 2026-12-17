@@ -105,11 +105,15 @@ describe("account projection transitions", () => {
         expect(store.get(pinsPendingAtom)).toBe(pins);
     });
     it("saves the outgoing composition once, before the next account clears it", async () => {
-        const { ChatDrafts } = await import('../../../src/services/threads/chatDrafts');
+        const { ChatDraftStore } = await import('../../../src/services/threads/chatDrafts');
+        const { MockDBConnection } = await import('../../mocks/mockDBConnection');
+        const db = new MockDBConnection();
+        const drafts = new ChatDraftStore((sql, args, options) => db.queryAsync(sql, [...(args ?? [])], options));
+        await drafts.init();
+        (Zotero as any).Beaver.db = { chatDrafts: drafts };
         const { currentMessageContentAtom } = await import('../../../react/atoms/messageComposition');
         const runtime = await import('../../../react/runtime/windowRuntime');
         vi.spyOn(runtime, 'tryGetWindowRuntime').mockReturnValue({ id: 'sidebar' } as any);
-        const drafts = Zotero.Beaver.drafts = new ChatDrafts();
         emit({ generation: 1, session: { user: { id: "a" } } });
         store.set(currentMessageContentAtom, 'Edited after resuming');
         emit({ generation: 1, session: { user: { id: "a" } } });
@@ -117,9 +121,10 @@ describe("account projection transitions", () => {
         emit({ generation: 2, session: null });
         expect(store.get(currentMessageContentAtom)).toBe('');
         emit({ generation: 3, session: { user: { id: "b" } } });
-        expect(drafts.list('a')).toMatchObject([{ message: { content: 'Edited after resuming' } }]);
-        expect(drafts.list('b')).toHaveLength(0);
         await drafts.flush();
+        expect((await drafts.read(drafts.list('a')[0]))?.content).toBe('Edited after resuming');
+        expect(drafts.list('b')).toHaveLength(0);
+        await db.closeDatabase();
     });
     it("forgets what the status popup remembered of the previous account's chats", () => {
         emit({ generation: 1, session: { user: { id: "a" }, access_token: "token" } });

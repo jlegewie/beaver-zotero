@@ -322,6 +322,12 @@ function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', optio
     let tail: Promise<void> = Promise.resolve();
     const syncStarts: number[] = [];
     let throwOnce = options.delayIndefiniteThrows === 'once';
+    /** `Zotero.Notifier` observers of `sync` events. */
+    const observers = new Map<string, { notify: (event: string, type: string, ids: unknown[], extra: object) => void }>();
+    let nextObserverId = 0;
+    const notifySync = (event: string) => {
+        for (const observer of observers.values()) observer.notify(event, 'sync', [], {});
+    };
 
     const pending = () => holds.filter((hold) => hold.pending);
     async function sleepThroughDelay(): Promise<void> {
@@ -329,13 +335,16 @@ function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', optio
             await new Promise((resolve) => setTimeout(resolve, delaySyncUntil - Date.now()));
         }
     }
+    // Like Zotero: announce the sync, then wait for the delay and the holds.
     async function runSync(): Promise<void> {
         syncInProgress = true;
+        notifySync('start');
         await sleepThroughDelay();
         while (pending().length) await Promise.all(pending().map((hold) => hold.promise));
         syncStarts.push(Date.now());
         await new Promise((resolve) => setTimeout(resolve, 100));
         syncInProgress = false;
+        notifySync('finish');
         if (queued) {
             queued = false;
             void runner.sync();
@@ -343,6 +352,7 @@ function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', optio
     }
 
     const runner: any = {
+        get syncInProgress() { return syncInProgress; },
         sync: vi.fn(() => (tail = tail.then(runSync))),
         setSyncTimeout: vi.fn((seconds: number) => {
             if (autoSyncTimer) clearTimeout(autoSyncTimer);
@@ -374,9 +384,19 @@ function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', optio
             return resolve;
         }),
     };
+    const notifier = {
+        registerObserver: vi.fn((observer: any, types: string[]) => {
+            const id = `observer-${++nextObserverId}`;
+            if (types.includes('sync')) observers.set(id, observer);
+            return id;
+        }),
+        unregisterObserver: vi.fn((id: string) => { observers.delete(id); }),
+    };
     return {
         runner,
+        notifier,
         syncStarts,
+        syncObservers: () => observers.size,
         openHolds: () => pending().length,
         /** Settled hold promises Zotero still keeps (Zotero 7 only). */
         settledKept: () => holds.filter((hold) => !hold.pending).length,
@@ -389,6 +409,9 @@ function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', optio
 }
 
 describe('syncPause against a Zotero-like sync runner', () => {
+    const realNotifier = (globalThis as any).Zotero.Notifier;
+    const realBeaver = (globalThis as any).Zotero.Beaver;
+
     beforeEach(() => {
         vi.useFakeTimers();
     });
@@ -398,11 +421,14 @@ describe('syncPause against a Zotero-like sync runner', () => {
         vi.useRealTimers();
         vi.resetModules();
         (globalThis as any).Zotero.Sync.Runner = { syncInProgress: false };
+        (globalThis as any).Zotero.Notifier = realNotifier;
+        (globalThis as any).Zotero.Beaver = realBeaver;
     });
 
     async function load(fake: ReturnType<typeof createZoteroLikeRunner>) {
         vi.resetModules();
         (globalThis as any).Zotero.Sync.Runner = fake.runner;
+        (globalThis as any).Zotero.Notifier = { ...realNotifier, ...fake.notifier };
         const module = await import('../../../src/services/syncPause');
         const { logger } = await import('@beaver/agent-core/platform/logger');
         vi.mocked(logger).mockClear();
@@ -536,7 +562,7 @@ describe('syncPause against a Zotero-like sync runner', () => {
         await vi.advanceTimersByTimeAsync(service.HOLD_RETRY_MS * 5);
         expect(fake.runner.delayIndefinite.mock.calls.length).toBe(tries);
         expect(fake.openHolds()).toBe(0);
-        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false });
+        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false, syncWaitingOnHold: false });
     });
 
     it('releases the hold through the function Zotero handed out when the runner is missing at release', async () => {
@@ -563,7 +589,7 @@ describe('syncPause against a Zotero-like sync runner', () => {
         service.pauseSyncForMutatingRun(OWNER);
         expect(() => service.resumeSyncNow()).not.toThrow();
         expect(loggedError(service)).toBe(true);
-        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false });
+        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false, syncWaitingOnHold: false });
         service.pauseSyncForMutatingRun(OWNER);
         expect(fake.openHolds()).toBe(1);
         service.resumeSyncNow();
@@ -620,5 +646,84 @@ describe('syncPause against a Zotero-like sync runner', () => {
         void fake.runner.sync();
         await vi.advanceTimersByTimeAsync(0);
         expect(fake.syncStarts).toHaveLength(1);
+    });
+
+    describe('a sync that waits for the hold', () => {
+        /** The service, installed as `Zotero.Beaver.syncPause` for `isZoteroSyncRunning`. */
+        async function install(fake: ReturnType<typeof createZoteroLikeRunner>) {
+            const service = await load(fake);
+            (globalThis as any).Zotero.Beaver = { ...realBeaver, syncPause: service };
+            return service;
+        }
+
+        it('does not count as running until the hold is released', async () => {
+            const fake = createZoteroLikeRunner();
+            const service = await install(fake);
+
+            service.pauseSyncForMutatingRun(OWNER);
+            fake.edit();
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(fake.runner.syncInProgress).toBe(true);
+            expect(service.isSyncWaitingOnHold()).toBe(true);
+            expect(service.isZoteroSyncRunning()).toBe(false);
+            expect(service.getState().syncWaitingOnHold).toBe(true);
+
+            service.resumeSyncNow();
+            expect(service.isZoteroSyncRunning()).toBe(true);
+            expect(fake.syncObservers()).toBe(0);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.syncStarts).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(100);
+            expect(service.isZoteroSyncRunning()).toBe(false);
+        });
+
+        it('counts a sync already in progress when the hold is taken as running, until the next one starts', async () => {
+            const fake = createZoteroLikeRunner();
+            const service = await install(fake);
+
+            void fake.runner.sync();
+            await vi.advanceTimersByTimeAsync(0);
+            service.pauseSyncForMutatingRun(OWNER);
+            expect(service.isSyncWaitingOnHold()).toBe(false);
+            expect(service.isZoteroSyncRunning()).toBe(true);
+
+            // It finishes; the next sync starts under the hold and waits for it.
+            await vi.advanceTimersByTimeAsync(100);
+            expect(service.isZoteroSyncRunning()).toBe(false);
+            fake.edit();
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(fake.runner.syncInProgress).toBe(true);
+            expect(service.isSyncWaitingOnHold()).toBe(true);
+            expect(service.isZoteroSyncRunning()).toBe(false);
+        });
+
+        it('counts a released sync as running when another hold is taken while it runs', async () => {
+            const fake = createZoteroLikeRunner();
+            const service = await install(fake);
+
+            service.pauseSyncForMutatingRun(OWNER);
+            fake.edit();
+            await vi.advanceTimersByTimeAsync(3_000);
+            service.resumeSyncNow();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.syncStarts).toHaveLength(1);
+
+            service.pauseSyncForMutatingRun('chat:run:s2:run-2');
+            expect(service.isZoteroSyncRunning()).toBe(true);
+            service.resumeSyncNow();
+        });
+
+        it('counts a sync as running while Zotero refuses the hold', async () => {
+            const fake = createZoteroLikeRunner('Zotero 8 to 11', { delayIndefiniteThrows: 'always' });
+            const service = await install(fake);
+
+            service.pauseSyncForMutatingRun(OWNER);
+            void fake.runner.sync();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(service.isSyncWaitingOnHold()).toBe(false);
+            expect(service.isZoteroSyncRunning()).toBe(true);
+            expect(fake.syncObservers()).toBe(0);
+            service.resumeSyncNow();
+        });
     });
 });

@@ -76,7 +76,7 @@ it('uses a staged annotation-action paper instead of the destination reader cont
     const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
     store.set(currentReaderAttachmentAtom, { id: 99, libraryID: 1, key: 'DESTINATION' } as any);
     store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: null });
+    store.set(readerActionContextAtom, { item: source });
     expect(getReaderState(store.get, new Set([1]))).toMatchObject({ zotero_key: 'SOURCE', current_page: null });
     expect(getReaderState(store.get, new Set([2]))).toBeNull();
 });
@@ -89,28 +89,28 @@ it.each(['epub', 'snapshot'] as const)('preserves staged %s reader metadata afte
     mocks.reader = { itemID: 42, type: 'pdf' }; // A different live instance must not supply metadata.
     store.set(currentMessageItemsAtom, [source]);
     store.set(readerActionContextAtom, {
-        item: source, selection: { text: 'passage' },
+        item: source,
         location: { contentKind, currentPage: contentKind === 'epub' ? 8 : null },
     });
     expect(getReaderState(store.get, new Set([1]))).toMatchObject({
         zotero_key: 'SOURCE', content_kind: contentKind,
-        current_page: contentKind === 'epub' ? 8 : null, text_selection: { text: 'passage' },
+        current_page: contentKind === 'epub' ? 8 : null,
     });
 });
 
-it('reports a staged PDF selection on its own page and the viewport as the current page', async () => {
+it('keeps the viewport page without duplicating quote text in application state', async () => {
     const { getReaderState } = await import('../../../react/atoms/applicationState');
     const { readerActionContextAtom, currentMessageItemsAtom } = await import('../../../react/atoms/messageComposition');
     const store = createStore();
     const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
     store.set(currentMessageItemsAtom, [source]);
     store.set(readerActionContextAtom, {
-        item: source, selection: { text: 'regularize', page: 6 },
+        item: source,
         location: { contentKind: 'pdf', currentPage: 5 },
     });
-    expect(getReaderState(store.get, new Set([1]))).toMatchObject({
-        current_page: 5, text_selection: { text: 'regularize', page: 6 },
-    });
+    const state = getReaderState(store.get, new Set([1]));
+    expect(state?.current_page).toBe(5);
+    expect(state).not.toHaveProperty('text_selection');
 });
 
 it('suppresses destination library and note state for a staged reader action', async () => {
@@ -119,7 +119,7 @@ it('suppresses destination library and note state for a staged reader action', a
     const store = createStore();
     const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
     store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: null });
+    store.set(readerActionContextAtom, { item: source });
     store.set(currentNoteItemAtom, { libraryID: 1, key: 'DESTINATION', getNoteTitle: () => 'Other note' } as any);
     const state = await buildZoteroApplicationState(store.get);
     expect(state.current_view).toBe('file_reader');

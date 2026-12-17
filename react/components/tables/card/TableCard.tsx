@@ -948,7 +948,7 @@ export const TableCard: React.FC<TableCardProps> = ({ request, onSubmit, disable
                 <span>{runOption}</span>
             </label>
             {!fillNow ? (
-                <span className="table-card-receipt table-card-receipt-quiet">No credits used yet</span>
+                <span className="table-card-receipt table-card-receipt-quiet">No table fill charge</span>
             ) : cost ? (
                 <TableCardReceipt cost={cost} upperBound={upperBound} prices={prices} disabled={locked} part={part} />
             ) : runUnpriced ? (

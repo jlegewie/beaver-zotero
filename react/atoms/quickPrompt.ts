@@ -74,12 +74,10 @@ export const openQuickPromptAtom = atom(null, async (get, set) => {
         // The sidebar may have been left on the chat list; the send should land
         // in the thread view when Beaver is next opened.
         set(isThreadListViewAtom, false);
-        // No confirmation: a run in the chat being left goes on in its session
-        // (it joins the stack behind the composer), and a hotkey must not
-        // raise a modal.
+        // The shortcut cannot discard a reply in a chat shared with another window.
         const tab = get(selectedZoteroTabIdAtom);
         const firstMessage = !get(currentThreadIdAtom) && !get(activeRunAtom) && !get(sendingInShownChatAtom);
-        const navigation = await set(newThreadAtom, { preserveDraft: firstMessage });
+        const navigation = await set(newThreadAtom, { preserveDraft: firstMessage, window: null });
         const current = () => navigation === get(threadNavigationSeqAtom) && tab === get(selectedZoteroTabIdAtom);
         if (!current()) return;
         try {

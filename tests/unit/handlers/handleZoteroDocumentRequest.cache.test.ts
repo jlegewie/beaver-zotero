@@ -269,6 +269,7 @@ describe('handleZoteroDocumentRequest document cache integration', () => {
                 type: 'zotero_document',
                 request_id: 'req-lookup-timeout',
                 error_code: 'timeout',
+                timings: { total_ms: 2000, timeout_phase: 'resolve' },
             });
             expect(response).not.toHaveProperty('content_kind');
             expect(response.error).toContain('timed out after 2 seconds');
@@ -591,6 +592,7 @@ describe('handleZoteroDocumentRequest document cache integration', () => {
             getSourceIdentitySnapshot: vi.fn().mockResolvedValue(null),
             getMetadata: vi.fn().mockResolvedValue({
                 pageCount: 23,
+                sourceSizeBytes: 54321,
                 pageLabels: null,
                 errorCode: null,
                 contentType: 'application/pdf',
@@ -612,6 +614,13 @@ describe('handleZoteroDocumentRequest document cache integration', () => {
             request_id: 'req-too-many-pages',
             content_kind: 'pdf',
             total_pages: 23,
+            source_size_bytes: 54321,
+            timings: {
+                source: 'cache',
+                total_ms: expect.any(Number),
+                resolve_ms: expect.any(Number),
+                cache_lookup_ms: expect.any(Number),
+            },
             error: 'The PDF file for 1-ABCD1234 has 23 pages, which exceeds the 20-page limit.',
             error_code: 'too_many_pages',
             // This is a post-resolution error, so the served-file stub rides along

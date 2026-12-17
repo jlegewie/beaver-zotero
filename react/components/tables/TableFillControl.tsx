@@ -410,8 +410,8 @@ function FillPopover({
             <>
                 <div className="bt-fill-head">
                     <span className="bt-fill-title">{planTitle(plan)}</span>
-                    <span className="bt-fill-cost" title={pricingSentence(plan.prices, plan.title_abstract)}>
-                        {creditsText(plan.credits)}
+                    <span className="bt-fill-cost" title={pricingSentence(plan)}>
+                        {creditsText(plan.credits)} total
                     </span>
                 </div>
                 {lines.length || sources ? (
@@ -440,6 +440,7 @@ function FillPopover({
                         <Icon icon={SecurityWarningIcon} className="bt-fill-callout-icon" />
                         <span>
                             {shortfall.text}{' '}
+                            {part && <>Filling this part costs up to {creditsText(part.credits)}. </>}
                             {shortfall.blocked ? (
                                 FILL_BY_HAND_NOTE
                             ) : (
@@ -531,7 +532,10 @@ export function TableFillBanner({ job, showingFailed, onShowFailed, onDismiss }:
     useRefreshBalanceOnFocus(outOfCredits);
     return (
         <span className={`bt-fill-banner${outOfCredits ? ' bt-fill-banner-wrap' : ''}`}>
-            <span className="bt-fill-banner-text">{resultText(job)}</span>
+            <span className="bt-fill-banner-text">
+                {resultText(job)}
+                {job.result && ` · ${creditsText(job.result.credits_charged)} charged`}
+            </span>
             {failed > 0 ? (
                 <button type="button" className="bt-fill-banner-link" onClick={() => onShowFailed(!showingFailed)}>
                     {showingFailed ? 'Show all' : 'Show'}

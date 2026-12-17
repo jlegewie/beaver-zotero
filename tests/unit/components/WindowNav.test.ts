@@ -135,7 +135,7 @@ afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMo
 
 it('marks the new chat drafts heading once for multiple drafts', () => {
     mocks.store.set(storedChatDraftsAtom, ['First', 'Second'].map(content => ({
-        id: content, threadId: null, message: { content },
+        id: content, threadId: null, preview: content,
     })));
     render();
     const group = container.querySelector('section[aria-label="New chat drafts"]')!;

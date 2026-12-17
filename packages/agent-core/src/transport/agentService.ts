@@ -7,6 +7,7 @@
  * The Beaver agent is the primary agent that handles chat completions and tool execution.
  */
 
+import { AuthCheck, authErrorType, authSnapshot } from './authTelemetry';
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
 import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
@@ -53,6 +54,7 @@ import {
     ReattachFailureReason,
     isReattachRequest,
 } from '../protocol/agentProtocol';
+import { watchInstanceIdentity } from './clientIdentity';
 import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, executedAction, promptKey } from './runLink';
 import type { WSTableCardResponse } from '../protocol/tableCardProtocol';
 import { resolveBusyContext } from './busyContextProvider';
@@ -83,17 +85,20 @@ import {
  * macOS sleep between getSession()'s internal Date.now() check and here).
  * Shared by the chat connection (AgentService) and the provider connection.
  */
-export async function getWSAuthToken(): Promise<string> {
+export async function getWSAuthToken(check: AuthCheck = { stage: 'get_session' }): Promise<string> {
     const generation = getCredentialGeneration();
     const { data, error } = await credentials.getSession();
     assertCredentialGeneration(generation);
 
     if (error) {
         logger(`AgentService: Error getting session: ${error.message}`, 2);
+        check.reason = 'session_error';
+        check.errorType = authErrorType(error);
         throw new Error('Error getting user session');
     }
 
     if (!data.session?.access_token) {
+        check.reason = 'no_session';
         throw new Error('User not authenticated');
     }
 
@@ -101,10 +106,13 @@ export async function getWSAuthToken(): Promise<string> {
     const expiresAt = data.session.expires_at;
     if (expiresAt && expiresAt - Math.floor(Date.now() / 1000) < 30) {
         logger('AgentService: Access token expired or near-expiry, refreshing session');
+        check.stage = 'refresh_session';
         const refreshResult = await credentials.refreshSession();
         assertCredentialGeneration(generation);
         if (refreshResult.error || !refreshResult.data.session?.access_token) {
             logger(`AgentService: Session refresh failed: ${refreshResult.error?.message}`, 2);
+            check.reason = 'refresh_failed';
+            if (refreshResult.error) check.errorType = authErrorType(refreshResult.error);
             throw new Error('Session expired and refresh failed');
         }
         return refreshResult.data.session.access_token;
@@ -191,6 +199,7 @@ export interface LiveJobWait {
 }
 
 interface ConnectionAttemptState {
+    auth: AuthCheck;
     stage: ConnectionFailureStage;
     socketOpened: boolean;
     readyReceived: boolean;
@@ -251,6 +260,7 @@ export class AgentService {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private ws: WebSocket | null = null;
+    private stopWatchingIdentity?: () => void;
     private callbacks: WSCallbacks | null = null;
     private connecting: boolean = false;
     /**
@@ -362,6 +372,8 @@ export class AgentService {
      */
     private resetConnectionState(options: { keepRunQueues?: boolean } = {}): void {
         this.ws = null;
+        this.stopWatchingIdentity?.();
+        this.stopWatchingIdentity = undefined;
         this.callbacks = null;
         this.connectionId++;
         // Nothing more arrives for a stopped run on this socket.
@@ -463,13 +475,6 @@ export class AgentService {
     }
 
     /**
-     * Get auth token from Supabase session (see getWSAuthToken).
-     */
-    private async getAuthToken(): Promise<string> {
-        return getWSAuthToken();
-    }
-
-    /**
      * Check if WebSocket is currently connected
      */
     isConnected(): boolean {
@@ -561,6 +566,7 @@ export class AgentService {
         // before it creates a socket.
         const setupConnectionId = this.connectionId;
         const attempt: ConnectionAttemptState = {
+            auth: { stage: 'get_session' },
             stage: 'auth',
             socketOpened: false,
             readyReceived: false,
@@ -589,7 +595,9 @@ export class AgentService {
                 // Reject before close(): close() resolves the pending
                 // establishConnection promise, so closing first would let the
                 // race settle as a success and mask the timeout.
-                reject(new ConnectTimeoutError(attemptEvidence(attempt), CONNECT_TIMEOUT_MS));
+                reject(new ConnectTimeoutError(attemptEvidence(attempt, {
+                    auth: attempt.stage === 'auth' ? authSnapshot(attempt.auth, 'timeout') : undefined,
+                }), CONNECT_TIMEOUT_MS));
                 // A reattach attempt is retried by its loop; the run it is
                 // for is still going and must not see a close.
                 this.closeSocket(1000, 'Connection attempt timed out', {
@@ -648,13 +656,16 @@ export class AgentService {
     ): Promise<void> {
         let token: string;
         try {
-            token = await this.getAuthToken();
+            token = await getWSAuthToken(attempt.auth);
         } catch (error) {
             if (error instanceof AgentConnectionError) throw error;
             const message = error instanceof Error ? error.message : String(error);
+            const changed = (error as { code?: string } | null)?.code === 'ACCOUNT_CHANGED';
+            if (!changed && !attempt.auth.reason) attempt.auth.errorType = authErrorType(error);
             throw new AgentConnectionError(message || 'Could not check user session', attemptEvidence(attempt, {
                 stage: 'auth',
-                errorName: error instanceof Error ? error.name : 'UnknownError',
+                auth: authSnapshot(attempt.auth, changed ? 'account_changed' : attempt.auth.reason ?? 'unexpected'),
+                errorName: error instanceof Error ? 'Error' : 'UnknownError',
             }));
         }
 
@@ -962,6 +973,13 @@ export class AgentService {
                 }
                 reportClose(event.code, event.reason, event.wasClean);
             };
+            this.stopWatchingIdentity = watchInstanceIdentity(zoteroInstance, () => {
+                if (this.ws !== wsInstance) return;
+                // Use the same recoverable socket loss as a missed heartbeat.
+                // Retry/reattach resolves a fresh identity without resending the chat.
+                reportClose(1006, 'Zotero identity changed', false);
+                wsInstance.close(HEARTBEAT_TIMEOUT_CLOSE_CODE, 'Zotero identity changed');
+            });
         });
     }
 

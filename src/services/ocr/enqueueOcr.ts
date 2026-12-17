@@ -13,6 +13,7 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
+import { logOcrTiming } from './ocrTimings';
 import { isLibraryInScope } from '../libraryScope';
 import { OCR_ENGINE_VERSION, OCR_PRIORITY_ON_DEMAND } from './constants';
 
@@ -95,6 +96,7 @@ export async function enqueueOcrJob(args: MaybeEnqueueOcrArgs): Promise<boolean>
  * Same gates as {@link enqueueOcrJob}.
  */
 export async function requestOcrTicket(args: MaybeEnqueueOcrArgs): Promise<OcrTicketResult> {
+    const startedAt = Date.now();
     const onRead = args.onRead === true;
     // Library exclusion is an access boundary, so it gates the enqueue as well
     // as the executor: an excluded scan must not be hashed or ticketed at all.
@@ -154,10 +156,11 @@ export async function requestOcrTicket(args: MaybeEnqueueOcrArgs): Promise<OcrTi
         if (!inScope()) return denial() ?? unavailable;
         if (pending.promoted) {
             logger(`maybeEnqueueOcrJob: ${args.libraryId}-${args.zoteroKey} promoted existing OCR job (priority=${priority})`, 3);
-            Zotero.Beaver?.backgroundExtractor?.notify();
+            Zotero.Beaver?.backgroundExtractor?.notify(onRead ? 'ocr' : undefined);
         } else {
             logger(`maybeEnqueueOcrJob: ${args.libraryId}-${args.zoteroKey} OCR job already queued`, 4);
         }
+        logOcrTiming('ticket', { joined: true, promoted: pending.promoted, ticketMs: Date.now() - startedAt });
         return { status: 'queued' };
     }
 
@@ -166,6 +169,7 @@ export async function requestOcrTicket(args: MaybeEnqueueOcrArgs): Promise<OcrTi
     // an exclusion landing mid-hash is caught by the check before the enqueue.
     if (!inScope()) return denial() ?? unavailable;
 
+    const hashStartedAt = Date.now();
     let fileHash: string | undefined;
     try {
         fileHash = await args.item.attachmentHash;
@@ -178,6 +182,7 @@ export async function requestOcrTicket(args: MaybeEnqueueOcrArgs): Promise<OcrTi
     // content hash a local machine's attachmentHash produces — so a remote scan is
     // enqueued and its loop guard stays consistent with the OCR executor.
     if (!fileHash) fileHash = (inScope() && args.item.attachmentSyncedHash) || undefined;
+    const hashMs = Date.now() - hashStartedAt;
     // Truly hashless (rare not-yet-synced item): the backend OCR dedup needs a
     // content hash, so there is nothing actionable to enqueue.
     if (!fileHash) return unavailable;
@@ -212,6 +217,7 @@ export async function requestOcrTicket(args: MaybeEnqueueOcrArgs): Promise<OcrTi
     // An exclusion landing inside the insert leaves an inert row that the
     // claim-time gate retires; don't wake the dispatcher for it.
     if (!inScope()) return denial() ?? unavailable;
-    Zotero.Beaver?.backgroundExtractor?.notify();
+    Zotero.Beaver?.backgroundExtractor?.notify(onRead ? 'ocr' : undefined);
+    logOcrTiming('ticket', { joined: false, hashMs, ticketMs: Date.now() - startedAt });
     return { status: 'queued' };
 }

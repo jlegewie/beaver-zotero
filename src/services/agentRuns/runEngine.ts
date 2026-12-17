@@ -31,6 +31,7 @@ import { reattachResolutionAtom } from "@beaver/agent-core/run-state/runResoluti
 import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, sessionClaimHolder, type WriterLease } from './threadWriter';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import { currentRunScope } from './unrecordedResults';
 import { getSearchIndexState } from '../searchIndexState';
 import { atom, Getter, Setter } from 'jotai/vanilla';
@@ -785,6 +786,8 @@ async function startAutoRetryRunOwned(
         // Walk back to the original user message — resume runs carry an empty
         // user_prompt.content, so we need the root to preserve the question.
         const rootRun = findResumeChainRoot(failedRun, threadRuns);
+        // Keep the failed turn intact if a scheduled retry outlived library access.
+        if (!canRetryQuotes(session, set, rootRun.user_prompt)) return;
         const chainRootIndex = threadRuns.findIndex(r => r.id === rootRun.id);
         const truncateFromIndex = chainRootIndex >= 0 ? chainRootIndex : threadRuns.length;
         const runIdsToRemove = threadRuns.slice(truncateFromIndex).map(r => r.id);
@@ -837,6 +840,11 @@ async function startAutoRetryRunOwned(
                     .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
                 const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
                 const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
+                if (!canRetryQuotes(session, set, rootRun.user_prompt)) {
+                    set(retryPendingRunIdAtom, null);
+                    set(isWSChatPendingAtom, false);
+                    return;
+                }
                 commit = beginRetryCommit(session, failedRunId);
                 const outcome = persistedRemovals.length ? await truncateThreadOnServer(
                     session,
@@ -2233,6 +2241,23 @@ export function createWSCallbacks(
     return guarded as unknown as WSCallbacks;
 }
 
+function canRetryQuotes(session: RunSession, set: Setter, prompt: BeaverAgentPrompt, windowId?: string): boolean {
+    if (!hasUnavailableQuote(prompt)) return true;
+    session.host.notify(set, {
+        type: 'warning', title: 'Quote unavailable',
+        text: 'Remove quotes from unavailable or excluded libraries before retrying.', expire: true,
+    }, windowId);
+    return false;
+}
+
+function hasUnavailableQuote(prompt: BeaverAgentPrompt): boolean {
+    return !!prompt.attachments?.some(attachment => {
+        if (attachment.type !== 'quote') return false;
+        const libraryId = resolveLibraryRef(attachment.source);
+        return !libraryId || !currentRunScope().libraries?.includes(libraryId);
+    });
+}
+
 /**
  * Execute a WebSocket request with the given run and request.
  * Handles connection, callbacks, and error handling.
@@ -2298,7 +2323,10 @@ async function executeWSRequest(
     const sendable = (): boolean => !session.clientShutDown
         && ownsLiveRun()
         && generation === getCredentialGeneration()
-        && (Zotero.Beaver?.libraryRevocations ?? 0) === revocations;
+        && (Zotero.Beaver?.libraryRevocations ?? 0) === revocations
+        // Access can change while the server commits a retry. Withdraw the
+        // replacement locally so the user still has a recoverable turn.
+        && !hasUnavailableQuote(request.user_prompt);
     /**
      * The request will not be sent. Whatever ended the run (Stop, a scope or
      * account change) has settled it; a run still held here is ended as stopped.
@@ -2802,6 +2830,10 @@ async function startRegenerateRunOwned(
             targetRun = answer;
             runIndex = answerIndex;
         }
+
+        // Refuse before truncating history if this retry would send a quote
+        // whose source library is no longer accessible on this device.
+        if (!canRetryQuotes(session, set, editedPrompt ?? targetRun.user_prompt, options.retriedBy ?? undefined)) return;
 
         // Get thread ID from the target run (may not be set in currentThreadIdAtom yet).
         // Deliberately read after the cancel above: a first run's `thread` event

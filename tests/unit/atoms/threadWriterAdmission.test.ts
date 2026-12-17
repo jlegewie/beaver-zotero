@@ -1287,8 +1287,13 @@ describe("whose a message is, decided once at the click", () => {
     type Box = "empty" | "whitespace only" | "a draft with a slash action" | "a draft with a staged reader selection";
     const BOXES: Box[] = ["empty", "whitespace only", "a draft with a slash action", "a draft with a staged reader selection"];
 
+    const quote = {
+        type: 'quote' as const, quote_id: crypto.randomUUID(), origin: 'manual' as const,
+        source: { library_id: 1, library_ref: 'u', zotero_key: 'ABCDEFGH' },
+        text: 'a passage', page: 3, content_kind: 'pdf' as const,
+    };
     async function fillBox(box: Box) {
-        const { currentMessagePillsAtom, readerActionContextAtom } = await import("../../../react/atoms/messageComposition");
+        const { currentMessagePillsAtom, currentMessageQuotesAtom, updateLiveQuoteAtom } = await import("../../../react/atoms/messageComposition");
         const { isProfileLoadedAtom, localZoteroLibrariesAtom } = await import("../../../react/atoms/profile");
         const before = { loaded: store.get(isProfileLoadedAtom), libraries: store.get(localZoteroLibrariesAtom) };
         store.set(isProfileLoadedAtom, true);
@@ -1297,13 +1302,14 @@ describe("whose a message is, decided once at the click", () => {
             store.set(localZoteroLibrariesAtom, before.libraries);
             store.set(isProfileLoadedAtom, before.loaded);
             store.set(currentMessagePillsAtom, []);
-            store.set(readerActionContextAtom, null);
+            store.set(currentMessageQuotesAtom, []);
+            store.set(updateLiveQuoteAtom, null);
         });
         store.set(currentMessageContentAtom, box === "empty" ? "" : box === "whitespace only" ? "   " : "my draft");
         store.set(currentMessagePillsAtom, box === "a draft with a slash action" ? [{ command: "summarize" } as any] : []);
         store.set(currentMessageItemsAtom, box === "a draft with a staged reader selection" ? [item] : []);
-        store.set(readerActionContextAtom, box === "a draft with a staged reader selection" ? { item, selection: { text: "a passage", page: 3 } as any } : null);
-        return { currentMessagePillsAtom, readerActionContextAtom };
+        store.set(currentMessageQuotesAtom, box === 'a draft with a staged reader selection' ? [quote] : []);
+        return { currentMessagePillsAtom, currentMessageQuotesAtom, updateLiveQuoteAtom };
     }
 
     const sentRequest = () => connectMock.mock.calls.at(-1)![0];
@@ -1330,7 +1336,7 @@ describe("whose a message is, decided once at the click", () => {
                 expect(store.get(currentMessageContentAtom)).toBe("my draft");
                 expect(store.get(atoms.currentMessagePillsAtom)).toHaveLength(box === "a draft with a slash action" ? 1 : 0);
                 expect(store.get(currentMessageItemsAtom)).toEqual(box === "a draft with a staged reader selection" ? [item] : []);
-                expect(store.get(atoms.readerActionContextAtom)?.selection).toEqual(box === "a draft with a staged reader selection" ? { text: "a passage", page: 3 } : undefined);
+                expect(store.get(atoms.currentMessageQuotesAtom)).toEqual(box === "a draft with a staged reader selection" ? [quote] : []);
             }
         });
 
@@ -1357,18 +1363,45 @@ describe("whose a message is, decided once at the click", () => {
         expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "given back earlier" }), null, { silent: true });
     });
 
-    it.each(BOXES)("a reader action starts a new chat, whose empty box its source and selection go from, whatever the box held (%s)", async (box) => {
-        const { clearComposerAtom: clear } = await import("../../../react/atoms/messageComposition");
-        const atoms = await fillBox(box);
-        // The reader action's new chat empties the box, then stages the action's source.
-        store.set(clear);
-        store.set(currentMessageItemsAtom, [item]);
-        store.set(atoms.readerActionContextAtom, { item, selection: { text: "the action's passage", page: 5 } as any });
-        Zotero.Items = { ...(Zotero.Items ?? {}), loadDataTypes: vi.fn().mockResolvedValue(undefined) } as any;
-        expect(await store.set(sendWSMessageAtom, "Explain the selected passage")).toBe(true);
-        expect(sentRequest().user_prompt.attachments).toEqual([expect.objectContaining({ zotero_key: "BOXITEM1" })]);
-        expect(store.get(currentMessageItemsAtom)).toEqual([]);
+    it('sends distinct live and manual snapshots once without adding a source or legacy selection', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        store.set(currentMessageItemsAtom, []);
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => { (Zotero as any).Libraries = libraries; });
+        Object.assign(Zotero.Beaver!, { libraryScopeInitialized: true, searchableLibraryIds: [1] });
+        const live = { ...quote, quote_id: crypto.randomUUID(), text: 'new text', origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        const sending = store.set(sendWSMessageAtom, 'my draft', { fromComposer: true });
+        store.set(atoms.updateLiveQuoteAtom, null);
+        expect(await sending).toBe(true);
+        const prompt = sentRequest().user_prompt;
+        expect(prompt.attachments).toEqual([quote, live]);
+        expect(prompt.application_state?.reader_state?.text_selection).toBeUndefined();
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([]);
     });
+
+    it('leaves the draft untouched if multiple quotes together exceed the UTF-8 budget', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        const live = { ...quote, quote_id: crypto.randomUUID(), text: 'é'.repeat(32000), origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        expect(await store.set(sendWSMessageAtom, 'my draft', { fromComposer: true })).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe('my draft');
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([quote]);
+        expect(store.get(popupMessagesAtom).at(-1)?.title).toBe('Quoted text exceeds 64,000 bytes');
+        expect(connectMock).not.toHaveBeenCalled();
+    });
+
+    it('restores pinned and live passages together when a send is refused', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        store.set(currentMessageItemsAtom, []);
+        const live = { ...quote, quote_id: crypto.randomUUID(), page: 4, origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        presence.claim('b', 't', getCredentialGeneration());
+        expect(await store.set(sendWSMessageAtom, 'my draft', { fromComposer: true })).toBe(false);
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([quote, live]);
+    });
+
 });
 
 describe('local chat drafts', () => {
@@ -1377,19 +1410,22 @@ describe('local chat drafts', () => {
     });
 
     beforeEach(async () => {
-        const { ChatDrafts } = await import('../../../src/services/threads/chatDrafts');
+        const { ChatDraftStore } = await import('../../../src/services/threads/chatDrafts');
+        const { MockDBConnection } = await import('../../mocks/mockDBConnection');
+        const db = new MockDBConnection();
+        const drafts = new ChatDraftStore((sql, args, options) => db.queryAsync(sql, [...(args ?? [])], options));
+        await drafts.init();
+        (Zotero as any).Beaver.db = { chatDrafts: drafts };
         const { storedChatDraftsAtom } = await import('../../../react/atoms/threadList');
         const { stopFollowingMessageBox } = await import('../../../react/atoms/unsentMessages');
         stopFollowingMessageBox();
-        const drafts = new ChatDrafts();
-        (Zotero as any).Beaver.drafts = drafts;
         (Zotero as any).Beaver.runtime = { publish: () => store.set(storedChatDraftsAtom, drafts.list('user-1')) };
         store.set(storedChatDraftsAtom, []);
         store.set(clearComposerAtom);
         loadThreadRunsMock.mockResolvedValue({
             runs: [], citations: [], agentActions: [], tailRunId: null, activity: { state: 'idle', run_id: null },
         });
-        onTestFinished(() => drafts.flush());
+        onTestFinished(async () => { await drafts.flush(); await db.closeDatabase(); });
     });
 
     it('introduces drafts once across replies and first messages, only after a successful save', async () => {
@@ -1403,11 +1439,13 @@ describe('local chat drafts', () => {
         const leave = async (content: string) => {
             store.set(currentMessageContentAtom, content);
             await store.set(newThreadAtom, { skipAutoPopulate: true });
-            await Zotero.Beaver.drafts.flush();
+            await Zotero.Beaver.db.chatDrafts.flush();
             return store.get(popupMessagesAtom).map(message => message.id);
         };
-        vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
+        vi.spyOn(Zotero.Beaver.db.chatDrafts, 'query' as any).mockRejectedValueOnce(new Error('disk full'));
         expect(await leave('Reply')).toEqual([]);
+        expect(store.get(currentMessageContentAtom)).toBe('Reply');
+        expect(store.get(currentThreadIdAtom)).toBe('t');
         expect(await leave('First message')).toEqual(['feature-tip:chat-drafts']);
         store.set(popupMessagesAtom, []);
         await open('t');
@@ -1420,8 +1458,8 @@ describe('local chat drafts', () => {
         const token = store.get(composerResetTokenAtom);
         const nav = store.get(threadNavigationSeqAtom);
         const win = { alert: vi.fn(), focus: vi.fn() } as unknown as Window;
-        const drafts = Zotero.Beaver.drafts;
-        const first = drafts.save('user-1', 'main', null, { content: 'First' } as any);
+        const drafts = Zotero.Beaver.db.chatDrafts;
+        const first = await drafts.save('user-1', null, { content: 'First' } as any);
         store.set(currentMessageContentAtom, 'Still typing');
         if (kind === 'attachment') store.set(pendingAttachmentTokensAtom, [token]);
         else store.set(pendingPillInsertsAtom, [{ descriptor: { actionId: 'outline' } } as any]);
@@ -1452,6 +1490,7 @@ describe('local chat drafts', () => {
             const navigation = store.set(newThreadAtom, { skipAutoPopulate: true });
             store.set(pendingAttachmentTokensAtom, [store.get(composerResetTokenAtom)]);
             expect(await navigation).toBeUndefined();
+            expect(store.get((await import('../../../react/atoms/threads')).isLoadingThreadAtom)).toBe(true);
             return { runs: [], citations: [], agentActions: [], tailRunId: null, activity: { state: 'idle', run_id: null } };
         });
         try {
@@ -1471,50 +1510,118 @@ describe('local chat drafts', () => {
         store.set(currentMessagePillsAtom, pills);
         loadThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
         expect(await open('other')).toBe(false);
-        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1')).toHaveLength(0);
         expect(store.get(currentMessageContentAtom)).toBe('/outline First\nSecond');
         expect(await open('other')).toBe(true);
         expect(store.get(currentMessageContentAtom)).toBe('');
-        expect(Zotero.Beaver.drafts.list('user-1').map(d => d.threadId)).toEqual(['t']);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1').map(d => d.threadId)).toEqual(['t']);
         expect(await open('t')).toBe(true);
         expect(store.get(currentMessageContentAtom)).toBe('/outline First\nSecond');
         expect(store.get(currentMessagePillsAtom)).toEqual(pills);
-        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1')).toHaveLength(0);
         store.set(clearComposerAtom);
         await open('other');
         await open('t');
         expect(store.get(currentMessageContentAtom)).toBe('');
     });
 
-    it('keeps a visible reader passage with the original document, but never saves a highlight by itself', async () => {
+    it('saves only attached quotes, even without text, and leaves live highlights in the reader', async () => {
         const { isProfileLoadedAtom, localZoteroLibrariesAtom } = await import('../../../react/atoms/profile');
-        const { currentReaderAttachmentAtom, readerTextSelectionAtom, stagedReaderActionContextAtom } =
-            await import('../../../react/atoms/messageComposition');
-        const before = { loaded: store.get(isProfileLoadedAtom), libraries: store.get(localZoteroLibrariesAtom), items: Zotero.Items };
-        const item = { id: 77, libraryID: 1, key: 'SOURCE01' } as any;
-        const passage = { text: 'The reference code is pinecone 371.', page: 2 };
+        const { currentMessageQuotesAtom, readerTextSelectionAtom } = await import('../../../react/atoms/messageComposition');
+        const before = { loaded: store.get(isProfileLoadedAtom), libraries: store.get(localZoteroLibrariesAtom) };
+        const quote = {
+            type: 'quote' as const, quote_id: 'q', origin: 'manual' as const, content_kind: 'pdf' as const,
+            text: 'Explicitly attached', page: 2, source: { library_ref: 'u', library_id: 1, zotero_key: 'SOURCE01' },
+        };
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => { (Zotero as any).Libraries = libraries; });
+        const live = { ...quote, origin: 'automatic' as const, quote_id: 'live', text: 'Temporary selection' };
         store.set(isProfileLoadedAtom, true);
         store.set(localZoteroLibrariesAtom, [{ library_id: 1 }] as any);
-        Zotero.Items = { ...Zotero.Items, getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(item) } as any;
         onTestFinished(() => {
             store.set(isProfileLoadedAtom, before.loaded);
             store.set(localZoteroLibrariesAtom, before.libraries);
-            store.set(currentReaderAttachmentAtom, null);
+            store.set(currentMessageQuotesAtom, []);
             store.set(readerTextSelectionAtom, null);
-            Zotero.Items = before.items;
         });
-        store.set(currentReaderAttachmentAtom, item);
-        store.set(readerTextSelectionAtom, passage);
+        store.set(readerTextSelectionAtom, live);
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
-        store.set(currentMessageContentAtom, 'Explain this');
+        const drafts = Zotero.Beaver.db.chatDrafts;
+        expect(drafts.list('user-1')).toHaveLength(0);
+        store.set(currentMessageQuotesAtom, [quote]);
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        const [record] = Zotero.Beaver.drafts.list('user-1');
-        store.set(currentReaderAttachmentAtom, { id: 78, libraryID: 1, key: 'SOURCE02' } as any);
-        store.set(readerTextSelectionAtom, { text: 'Another passage', page: 1 });
+        const [record] = drafts.list('user-1');
+        const saved = await drafts.read(record);
+        expect(saved?.quotes).toEqual([quote]);
+        expect(JSON.stringify(saved)).not.toContain(live.text);
         await store.set(newThreadAtom, { resumeDraft: record });
-        expect(store.get(stagedReaderActionContextAtom)).toMatchObject({ item, selection: passage });
-        expect(store.get(currentMessageItemsAtom)).toEqual([item]);
+        expect(store.get(currentMessageQuotesAtom)).toEqual([quote]);
+        expect(store.get(readerTextSelectionAtom)).toEqual(live);
+        await open('other');
+        store.set(localZoteroLibrariesAtom, []);
+        await store.set(newThreadAtom, { resumeDraft: drafts.list('user-1')[0] });
+        expect(store.get(currentMessageQuotesAtom)).toEqual([]);
+        expect(store.get(popupMessagesAtom).some(p => p.id === 'draft-sources')).toBe(true);
+    });
+
+    it('keeps the active reply in the box only when another window claims the target during save', async () => {
+        const drafts = Zotero.Beaver.db.chatDrafts;
+        const { toUnsentDraft } = await import('../../../react/atoms/unsentMessages');
+        const { composerDraftAtom } = await import('../../../react/atoms/messageComposition');
+        const first = (await drafts.save('user-1', null, { ...toUnsentDraft(store.get(composerDraftAtom)), content: 'First' }))!;
+        store.set(currentMessageContentAtom, 'Here');
+        const save = drafts.save.bind(drafts);
+        vi.spyOn(drafts, 'save').mockImplementationOnce(async (...args) => {
+            const result = await save(...args);
+            expect(drafts.take(first)).toBe(true);
+            return result;
+        });
+        expect(await store.set(newThreadAtom, { resumeDraft: first })).toBeUndefined();
+        await drafts.flush();
+        expect(store.get(currentThreadIdAtom)).toBe('t');
+        expect(store.get(currentMessageContentAtom)).toBe('Here');
+        expect(drafts.list('user-1')).toEqual([]);
+    });
+
+    it.each(['saved reply', 'disk full'])('offers a safe way out after a conflict or failure: %s', async problem => {
+        const drafts = Zotero.Beaver.db.chatDrafts;
+        const prompt = Zotero.Prompt;
+        const confirm = vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(0);
+        (Zotero as any).Prompt = { confirm };
+        onTestFinished(() => { (Zotero as any).Prompt = prompt; });
+        if (problem === 'saved reply') {
+            await drafts.save('user-1', 't', { content: 'Existing' } as any);
+        } else vi.spyOn(drafts, 'save').mockResolvedValue(undefined);
+        store.set(currentMessageContentAtom, 'Here');
+        expect(await store.set(newThreadAtom, { window: null })).toBeUndefined();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(await open('other')).toBe(false);
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ defaultButton: 1, button1: 'Cancel' }));
+        expect(store.get(currentMessageContentAtom)).toBe('Here');
+        expect(await open('other')).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        if (problem === 'saved reply') {
+            const [existing] = drafts.list('user-1');
+            expect((await drafts.read(existing))?.content).toBe('Existing');
+        }
+    });
+
+    it('protects a shared reply on cancel, skips saving on discard and resumes saving when alone', async () => {
+        const shared = vi.spyOn(localRuns, 'hasOtherView').mockReturnValue(true);
+        const prompt = Zotero.Prompt;
+        (Zotero as any).Prompt = { confirm: vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(0) };
+        onTestFinished(() => { shared.mockRestore(); (Zotero as any).Prompt = prompt; });
+        store.set(currentMessageContentAtom, 'Only here');
+        expect(await open('other')).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe('Only here');
+        expect(await open('other')).toBe(true);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1')).toEqual([]);
+        shared.mockReturnValue(false);
+        store.set(currentMessageContentAtom, 'Saved again');
+        await open('t');
+        await open('other');
+        expect(store.get(currentMessageContentAtom)).toBe('Saved again');
     });
 
     it('warns about missing files and unavailable items while recovering the text', async () => {
@@ -1542,15 +1649,15 @@ describe('local chat drafts', () => {
         const run = store.get(activeRunAtom)!;
         store.set(currentMessageContentAtom, 'Follow-up');
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        const [pending] = Zotero.Beaver.drafts.list('user-1');
-        store.set(runActivityAtom, Zotero.Beaver.agentRuns.activitySnapshot().entries);
+        const [pending] = Zotero.Beaver.db.chatDrafts.list('user-1');
+        store.set(runActivityAtom, localRuns.activitySnapshot().entries);
         expect(store.get(chatDraftsAtom)).toEqual([]);
         expect(await store.set(newThreadAtom, { resumeDraft: pending })).toBeUndefined();
         callbacks.onRequestAck({ runId: run.id });
         callbacks.onThread('named-later');
         await settle();
         expect(store.get(chatDraftsAtom)).toMatchObject([
-            { threadId: 'named-later', message: { content: 'Follow-up' } },
+            { threadId: 'named-later' },
         ]);
         callbacks.onDone();
         store.set(runActivityAtom, []);
@@ -1559,11 +1666,11 @@ describe('local chat drafts', () => {
     it('keeps a saved reply tied to its chat when asked to resume it as a first message', async () => {
         store.set(currentMessageContentAtom, 'Recover this');
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        const [reply] = Zotero.Beaver.drafts.list('user-1');
+        const [reply] = Zotero.Beaver.db.chatDrafts.list('user-1');
         expect(reply.threadId).toBe('t');
         expect(await store.set(newThreadAtom, { resumeDraft: reply })).toBeUndefined();
         expect(store.get(currentMessageContentAtom)).toBe('');
-        expect(Zotero.Beaver.drafts.list('user-1')).toEqual([reply]);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1')).toEqual([reply]);
         expect(await open('t')).toBe(true);
         expect(store.get(currentMessageContentAtom)).toBe('Recover this');
     });
@@ -1572,7 +1679,7 @@ describe('local chat drafts', () => {
         presence.invalidate('t', true);
         store.set(currentMessageContentAtom, 'Keep this');
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        expect(Zotero.Beaver.drafts.list('user-1')).toMatchObject([{ threadId: null, message: { content: 'Keep this' } }]);
+        expect(Zotero.Beaver.db.chatDrafts.list('user-1')).toMatchObject([{ threadId: null, preview: 'Keep this' }]);
     });
 
     it('keeps edits made after an empty composer has switched to a still-loading chat', async () => {
@@ -1591,12 +1698,12 @@ describe('local chat drafts', () => {
             store.set(currentMessageContentAtom, content);
             await fresh();
         }
-        const drafts = Zotero.Beaver.drafts;
+        const drafts = Zotero.Beaver.db.chatDrafts;
         const [second, first] = drafts.list('user-1');
-        expect(drafts.list('user-1').map(d => d.message.content)).toEqual(['Second', 'First']);
+        expect(drafts.list('user-1').map(d => d.preview)).toEqual(['Second', 'First']);
         await store.set(newThreadAtom, { resumeDraft: first });
         expect(store.get(currentMessageContentAtom)).toBe('First');
-        expect(drafts.remove(second)).toBe(true);
+        expect(drafts.take(second)).toBe(true);
         expect(await store.set(newThreadAtom, { resumeDraft: second })).toBeUndefined();
         expect(store.get(currentMessageContentAtom)).toBe('First');
         expect(drafts.list('user-1')).toHaveLength(0);

@@ -46,7 +46,7 @@ import {
     awaitWithRequestAbort,
     createTimeoutController,
 } from './agentDataProvider/timeout';
-import type { ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
+import type { WSDocumentTimings, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
 import type { DocumentCacheExtractionMode } from './database';
 import type {
     DocumentCacheItemRef,
@@ -129,8 +129,8 @@ async function resolveExternalFileSource(
     filePath: string,
     maxMB: number,
 ): Promise<
-    | { kind: 'ok'; filePath: string }
-    | { kind: 'error'; code: 'file_missing' | 'file_too_large'; sizeMB?: number; maxMB?: number }
+    | { kind: 'ok'; filePath: string; sizeBytes?: number }
+    | { kind: 'error'; code: 'file_missing' | 'file_too_large'; sizeBytes?: number; sizeMB?: number; maxMB?: number }
 > {
     let stat: { size?: number | null };
     try {
@@ -140,9 +140,9 @@ async function resolveExternalFileSource(
     }
     const sizeMB = (stat.size ?? 0) / 1024 / 1024;
     if (sizeMB > maxMB) {
-        return { kind: 'error', code: 'file_too_large', sizeMB, maxMB };
+        return { kind: 'error', code: 'file_too_large', sizeMB, maxMB, sizeBytes: stat.size ?? undefined };
     }
-    return { kind: 'ok', filePath };
+    return { kind: 'ok', filePath, sizeBytes: stat.size ?? undefined };
 }
 
 /**
@@ -361,7 +361,11 @@ export interface PdfDocumentTimings {
      * request's extraction of the same document, or a cache entry written
      * meanwhile).
      */
-    source: 'cache' | 'extracted' | 'shared';
+    source?: WSDocumentTimings['source'];
+    sourceSizeBytes?: number;
+    timeoutPhase?: WSDocumentTimings['timeout_phase'];
+    residentDocument?: WorkerCallTiming['residentDocument'];
+    routeWaitMs?: number;
     /** Resolving the attachment's file (local path, size, remote availability). */
     resolveMs?: number;
     /** Document-cache lookups before extracting. */
@@ -405,7 +409,7 @@ export interface PdfDocumentTimings {
     cacheWriteMs?: number;
 }
 
-export type ExtractAndCacheResult =
+export type ExtractAndCacheResult = { timings?: PdfDocumentTimings } & (
     | {
           kind: 'ok';
           cached: boolean;
@@ -414,8 +418,6 @@ export type ExtractAndCacheResult =
           totalPages: number;
           resolvedAttachment: ResolvedAttachment;
           contentType: string;
-          /** Set by the PDF path. */
-          timings?: PdfDocumentTimings;
       }
     | {
           kind: 'ok';
@@ -425,8 +427,6 @@ export type ExtractAndCacheResult =
           totalPages: number;
           resolvedAttachment: ResolvedAttachment;
           contentType: string;
-          /** Set by the PDF path. */
-          timings?: PdfDocumentTimings;
       }
     | {
           kind: 'cached_error';
@@ -477,7 +477,8 @@ export type ExtractAndCacheResult =
           workerDispatched?: boolean;
           /** The worker slot this request dispatched to, when it did. */
           workerSlot?: PDFWorkerSlotName;
-      };
+      }
+);
 
 export type ExtractAndCacheEpubResult =
     | {
@@ -1150,7 +1151,9 @@ async function extractAndCacheResolvedPdfDocumentOwned(
     args: ExtractAndCacheResolvedPdfArgs,
 ): Promise<ExtractAndCacheResult> {
     const attemptedAt = Date.now();
-    const result = await extractAndCacheResolvedPdfDocumentImpl(args);
+    const report: { timings?: PdfDocumentTimings } = {};
+    const result = await extractAndCacheResolvedPdfDocumentImpl(args, report);
+    if (report.timings) result.timings = report.timings;
     if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
         && uncachedPdfSchemaVersion(args.schemaVersion) === null
         && !(result.kind === 'response_error' && result.code === 'too_many_pages'
@@ -1170,6 +1173,7 @@ function uncachedPdfSchemaVersion(schemaVersion: string | null | undefined): str
 
 async function extractAndCacheResolvedPdfDocumentImpl(
     args: ExtractAndCacheResolvedPdfArgs,
+    report: { timings?: PdfDocumentTimings },
 ): Promise<ExtractAndCacheResult> {
     const {
         mode,
@@ -1221,16 +1225,27 @@ async function extractAndCacheResolvedPdfDocumentImpl(
         affinityKey: `${sourceRef.libraryID}/${sourceRef.key}`,
     });
     const startedAt = Date.now();
-    const timings: PdfDocumentTimings = { source: 'extracted' };
+    const timings: PdfDocumentTimings = {};
+    let phase: NonNullable<PdfDocumentTimings['timeoutPhase']> = 'resolve';
+    let phaseStarted = startedAt;
+    const enter = (next: typeof phase) => {
+        if (phase === 'cache_lookup') {
+            timings.cacheLookupMs = (timings.cacheLookupMs ?? 0) + Date.now() - phaseStarted;
+        }
+        phase = next;
+        phaseStarted = Date.now();
+    };
     const pageCountTiming: WorkerCallTiming = {};
     const extractTiming: WorkerCallTiming = {};
-    /** Whether this request ran the extraction itself (`timings.source`). */
-    let extractedHere = false;
     const elapsed = (from: number) => Date.now() - from;
     const readFile = async (load: () => ReturnType<typeof loadAttachmentData>) => {
-        const t = Date.now();
+        enter('file_read');
+        const t = phaseStarted;
         try {
-            return await load();
+            const loaded = await load();
+            if (loaded.kind === 'ok') timings.sourceSizeBytes = loaded.data.byteLength;
+            else if (loaded.sizeMB != null) timings.sourceSizeBytes = loaded.sizeMB * 1024 * 1024;
+            return loaded;
         } finally {
             timings.fileReadMs = (timings.fileReadMs ?? 0) + elapsed(t);
         }
@@ -1241,14 +1256,81 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             ? 'starting'
             : extractTiming.workerState ?? pageCountTiming.workerState;
     const runExtraction = async <T>(run: () => Promise<T>): Promise<T> => {
-        const t = Date.now();
+        enter('extract');
+        timings.source = 'extracted';
+        const t = phaseStarted;
         try {
-            return await run();
+            const value = await run();
+            // Interactive reads return before the cache write completes.
+            if (!interactive && uncachedSchemaVersion === null && Zotero.Beaver?.documentCache) {
+                enter('cache_write');
+            }
+            return value;
         } finally {
-            extractedHere = true;
             timings.extractMs = Date.now() - t;
         }
     };
+    // A shared operation can keep running after this request detaches. Snapshot
+    // at the deadline, before worker cleanup or a late reply changes its state.
+    const finishTimings = (deadline: boolean) => {
+        if (report.timings) return;
+        const out = deadline ? { ...timings } : timings;
+        report.timings = out;
+        const waits = [pageCountTiming, extractTiming];
+        const ms = elapsed(phaseStarted);
+        if (phase === 'resolve') out.resolveMs ??= ms;
+        if (phase === 'cache_lookup') out.cacheLookupMs = (out.cacheLookupMs ?? 0) + ms;
+        if (phase === 'page_count') out.pageCountMs ??= ms;
+        if (deadline) {
+            if (phase === 'file_read') out.fileReadMs ??= ms;
+            if (phase === 'extract' && out.source === 'extracted') out.extractMs ??= ms;
+            if (phase === 'cache_write') out.cacheWriteMs ??= ms;
+            out.timeoutPhase = phase;
+            const index = phase === 'page_count' ? 0 : 1;
+            const active = waits[index].active;
+            if (worker.waitingForRoute) {
+                out.timeoutPhase = 'worker_route';
+            } else if (active) {
+                const partial = { ...waits[index] };
+                waits[index] = partial;
+                const spent = elapsed(active.since);
+                if (active.phase !== 'running') out.timeoutPhase = active.phase;
+                switch (active.phase) {
+                    case 'client_queue': partial.clientQueueMs = spent; break;
+                    case 'worker_start': partial.startMs = spent; break;
+                    case 'worker_queue': partial.queueMs = (partial.queueMs ?? 0) + spent; break;
+                    case 'running': partial.opMs = spent; break;
+                }
+            }
+        }
+        const sum = (part: 'clientQueueMs' | 'startMs' | 'queueMs') =>
+            waits.some((t) => t[part] !== undefined)
+                ? Math.round(waits.reduce((total, t) => total + (t[part] ?? 0), 0))
+                : undefined;
+        // Waiting for a worker before the first op is queue time too.
+        const opQueueMs = sum('clientQueueMs');
+        if (worker.slot || worker.waitingForRoute) out.routeWaitMs = worker.routeWaitMs;
+        if (opQueueMs !== undefined || out.routeWaitMs !== undefined) {
+            out.clientQueueMs = (opQueueMs ?? 0) + (out.routeWaitMs ?? 0);
+        }
+        const workerStartMs = sum('startMs');
+        const workerQueueMs = sum('queueMs');
+        if (workerStartMs !== undefined) out.workerStartMs = workerStartMs;
+        if (workerQueueMs !== undefined) out.workerQueueMs = workerQueueMs;
+        if (waits[1].opMs !== undefined) out.workerOpMs = Math.round(waits[1].opMs);
+        const heapTiming = extractTiming.heapBytes !== undefined ? extractTiming : pageCountTiming;
+        const toMb = (bytes: number) => Math.round(bytes / (1024 * 1024));
+        if (heapTiming.heapBytes !== undefined) out.workerHeapMb = toMb(heapTiming.heapBytes);
+        if (heapTiming.peakHeapBytes !== undefined) out.workerPeakHeapMb = toMb(heapTiming.peakHeapBytes);
+        const state = workerState();
+        if (state) out.workerState = state;
+        if (worker.slot) out.workerSlot = worker.slot;
+        if (worker.overflowSkip) out.overflowSkip = worker.overflowSkip;
+        if (extractTiming.residentDocument) out.residentDocument = extractTiming.residentDocument;
+    };
+    const captureDeadline = () => finishTimings(true);
+    signal.addEventListener('abort', captureDeadline, { once: true });
+
     // Interactive requests respond before their result is written to the
     // document cache; requests that join meanwhile share the in-memory result.
     const cacheWrite = {
@@ -1310,6 +1392,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             // External files: the managed copy is the only source — no remote
             // fallback, plain stat-based existence/size check.
             const externalSource = await resolveExternalFileSource(args.source.filePath, maxFileSizeMB);
+            timings.sourceSizeBytes = externalSource.sizeBytes;
             throwIfTimedOut('file_missing_response');
             if (externalSource.kind === 'error') {
                 if (externalSource.code === 'file_too_large') {
@@ -1373,7 +1456,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
         const isRemoteOnly = attachmentSource.isRemoteOnly;
         resolvedFilePath = effectiveFilePath;
         timings.resolveMs = elapsed(startedAt);
-        const cacheLookupStartedAt = Date.now();
+        enter('cache_lookup');
 
         // A non-current schema version never touches the cache; the cache
         // object only lends it single-flight for concurrent requests.
@@ -1392,7 +1475,11 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                 return null;
             })
             : null;
+        // Zotero's size check can include sibling files. Use only the PDF's
+        // signature, validated metadata, or the bytes actually read.
+        if (initialSourceIdentity) timings.sourceSizeBytes = initialSourceIdentity.sourceSizeBytes;
         const cachedMeta = cache ? await cache.getMetadata(docRef, effectiveFilePath).catch(() => null) : null;
+        if (cachedMeta && cachedMeta.sourceSizeBytes > 0) timings.sourceSizeBytes ??= cachedMeta.sourceSizeBytes;
         throwIfTimedOut('metadata_cache_lookup');
 
         const preflight = preflightCachedPdfMeta(cachedMeta, {
@@ -1401,6 +1488,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             maxPageCount: maxPages,
         });
         if (preflight) {
+            timings.source = 'cache';
             switch (preflight.code) {
                 case 'encrypted':
                     return {
@@ -1468,7 +1556,6 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             })
             : null;
         const availableResult = cachedResult ?? unwrittenResult;
-        timings.cacheLookupMs = elapsed(cacheLookupStartedAt);
         if (availableResult) {
             timings.source = cachedResult ? 'cache' : 'shared';
             if (availableResult.document.pageCount > maxPages) {
@@ -1489,7 +1576,6 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                 totalPages: availableResult.document.pageCount,
                 resolvedAttachment,
                 contentType: zoteroItem?.attachmentContentType || cachedMeta?.contentType || args.contentType || 'application/pdf',
-                timings,
             };
         }
 
@@ -1550,10 +1636,10 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             throwIfTimedOut('pdf_data_load_for_page_count');
             loadedPdfData = pdfData;
             workerDispatched = true;
-            const pageCountStartedAt = Date.now();
+            enter('page_count');
             const pageCountData = pdfData;
             totalPages = await worker.run((client) => client.getPageCount(pageCountData, signal, pageCountTiming));
-            timings.pageCountMs = elapsed(pageCountStartedAt);
+            timings.pageCountMs = elapsed(phaseStarted);
             throwIfTimedOut('page_count_extraction');
         }
 
@@ -1675,7 +1761,12 @@ async function extractAndCacheResolvedPdfDocumentImpl(
 
         // Joining another request's extraction: nothing left to run here, so
         // this request's worker is free for others (including that extraction).
-        const onJoin = () => worker.releaseWorker();
+        enter('cache_lookup');
+        const onJoin = () => {
+            timings.source = 'shared';
+            enter('extract');
+            worker.releaseWorker();
+        };
 
         const createUncachedSharedResult = (extractSignal: AbortSignal) =>
             createSharedResult(extractSignal).then((extracted) => args.serializedResult
@@ -1736,32 +1827,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             ? await awaitWithRequestAbort(resultPromise, signal, throwIfTimedOut, 'pdf_extract')
             : await resultPromise;
         throwIfTimedOut('document_result_ready');
-        if (!extractedHere) timings.source = 'shared';
-        const waits = [pageCountTiming, extractTiming];
-        const sum = (part: 'clientQueueMs' | 'startMs' | 'queueMs') =>
-            waits.some((t) => t[part] !== undefined)
-                ? Math.round(waits.reduce((total, t) => total + (t[part] ?? 0), 0))
-                : undefined;
-        // Waiting for a worker before the first op is queue time too.
-        const opQueueMs = sum('clientQueueMs');
-        const clientQueueMs = opQueueMs === undefined && worker.routeWaitMs === 0
-            ? undefined
-            : Math.round((opQueueMs ?? 0) + worker.routeWaitMs);
-        const workerStartMs = sum('startMs');
-        const workerQueueMs = sum('queueMs');
-        if (clientQueueMs !== undefined) timings.clientQueueMs = clientQueueMs;
-        if (workerStartMs !== undefined) timings.workerStartMs = workerStartMs;
-        if (workerQueueMs !== undefined) timings.workerQueueMs = workerQueueMs;
-        if (extractTiming.opMs !== undefined) timings.workerOpMs = Math.round(extractTiming.opMs);
-        const heapTiming = extractTiming.heapBytes !== undefined ? extractTiming : pageCountTiming;
-        const toMb = (bytes: number) => Math.round(bytes / (1024 * 1024));
-        if (heapTiming.heapBytes !== undefined) timings.workerHeapMb = toMb(heapTiming.heapBytes);
-        if (heapTiming.peakHeapBytes !== undefined) timings.workerPeakHeapMb = toMb(heapTiming.peakHeapBytes);
-        const state = workerState();
-        if (state) timings.workerState = state;
-        if (worker.slot) timings.workerSlot = worker.slot;
-        if (worker.overflowSkip) timings.overflowSkip = worker.overflowSkip;
-
+        timings.source ??= 'shared';
         if (!result && uncachedSchemaVersion !== null) {
             // The shared uncached extraction was aborted after it finished.
             throw new WorkerAbortError();
@@ -1796,9 +1862,10 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             totalPages: result.document.pageCount,
             resolvedAttachment,
             contentType: zoteroItem?.attachmentContentType || args.contentType || 'application/pdf',
-            timings,
         };
     } catch (error) {
+        finishTimings(signal.aborted || error instanceof ExternalAbortError || error instanceof TimeoutError
+            || error instanceof WorkerAbortError || isWorkerDeadlineError(error));
         if (error instanceof ExternalAbortError) {
             return {
                 kind: 'external_abort',
@@ -2038,6 +2105,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             resolvedAttachment,
         };
     } finally {
+        signal.removeEventListener('abort', captureDeadline);
+        finishTimings(signal.aborted);
         worker.close();
         if (ownsTimeout) {
             dispose();

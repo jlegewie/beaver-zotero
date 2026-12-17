@@ -55,8 +55,8 @@ export const threadHistoryStaleAtom = atom((get) => {
 export function attachThreadProjection(runtime: WindowRuntime): void {
     const instance = Zotero.Beaver;
     const refreshDrafts = () => {
-        store.set(storedChatDraftsAtom, instance.drafts?.list(store.get(userIdAtom)) ?? []);
-        store.set(draftStorageErrorAtom, instance.drafts?.storageError ?? null);
+        store.set(storedChatDraftsAtom, instance.db?.chatDrafts?.list(store.get(userIdAtom)) ?? []);
+        store.set(draftStorageErrorAtom, instance.db?.chatDrafts?.storageError ?? null);
     };
     instance.runtime.subscribeWindow(runtime, DRAFTS_CHANGED, refreshDrafts);
     const removeDrafts = store.sub(userIdAtom, refreshDrafts);

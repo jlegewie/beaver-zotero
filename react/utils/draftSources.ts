@@ -18,8 +18,10 @@ export async function lookupFile(extKey: string): Promise<ExternalFileRecord | n
     }
 }
 
-// Resolve only visible attachment-only rows. Titles and file paths stay out of the draft file.
+// Resolve only visible attachment-only rows. Only the preview is needed for text drafts.
 export async function draftSourceName(draft: UnsentDraft): Promise<string> {
+    const passage = draft.quotes?.[0]?.text;
+    if (passage) return passage.slice(0, 120).trim().replace(/\s+/g, ' ');
     for (const ref of draft.items) {
         const item = await lookupItem(ref);
         if (!item || item.deleted) continue;

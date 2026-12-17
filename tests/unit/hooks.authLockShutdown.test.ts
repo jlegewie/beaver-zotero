@@ -187,7 +187,6 @@ function setupGlobals() {
     };
 
     (globalThis as any).addon = {
-        drafts: { load: vi.fn().mockResolvedValue(undefined), flush: vi.fn().mockResolvedValue(undefined) },
         threads: { start: vi.fn(), dispose: vi.fn() },
         presence: { dispose: vi.fn() },
         account: { subscribe: vi.fn(() => () => {}), dispose: vi.fn().mockResolvedValue(undefined), start: vi.fn() },

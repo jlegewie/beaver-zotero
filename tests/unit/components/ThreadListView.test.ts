@@ -126,7 +126,7 @@ describe('the sidebar chat list', () => {
             },
         };
         const lookup = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(item);
-        vi.stubGlobal('Zotero', { ...Zotero, Items: { getByLibraryAndKeyAsync: lookup } });
+        vi.stubGlobal('Zotero', { ...Zotero, Items: { getByLibraryAndKeyAsync: lookup }, Beaver: { db: { chatDrafts: { read: async () => mocks.records[0].message } } } });
         try {
             const items = ['missing', 'available'].map(key => ({ key, libraryId: 1 }));
             mocks.records = [{ id: 'new', threadId: null, message: { content: '', items, collections: [], views: [] } }];
@@ -139,7 +139,7 @@ describe('the sidebar chat list', () => {
     });
 
     it('shows first messages above pinned chats and marks a reply without showing its text', async () => {
-        const first = { id: 'new', threadId: null, message: { content: 'Compare\ntwo sources' } };
+        const first = { id: 'new', threadId: null, preview: 'Compare two sources' };
         mocks.records = [
             first,
             { id: 'existing', threadId: thread.id, message: { content: 'private reply' } },
@@ -148,7 +148,7 @@ describe('the sidebar chat list', () => {
         mocks.history = makeHistory({ pinned: [thread], groups: [] });
         render();
         const buttons = container.querySelectorAll<HTMLButtonElement>('.history-row-main');
-        expect([...buttons].map(b => b.textContent)).toEqual(['Compare two sources', 'Reading listnow']);
+        expect([...buttons].map(b => b?.textContent)).toEqual(['Compare two sources', 'Reading listnow']);
         const group = container.querySelector('section[aria-label="New chat drafts"]')!;
         expect(group.querySelectorAll('.thread-draft-icon')).toHaveLength(1);
         expect(group.querySelector('.thread-group-header .thread-draft-icon')).not.toBeNull();
@@ -159,17 +159,17 @@ describe('the sidebar chat list', () => {
         expect(mocks.history.selectThread).not.toHaveBeenCalled();
     });
 
-    it('limits first messages, expands and collapses them, and clears even collapsed drafts after confirmation', () => {
-        const drafts = ['D', 'C', 'B', 'A'].map(id => ({ id, threadId: null, message: { content: 'Question ' + id } }));
+    it('limits first messages, expands and collapses them, and clears even collapsed drafts after confirmation', async () => {
+        const drafts = ['D', 'C', 'B', 'A'].map(id => ({ id, threadId: null, preview: 'Question ' + id }));
         mocks.records = [...drafts, { id: 'reply', threadId: thread.id, message: { content: 'Reply' } }];
         mocks.history = makeHistory({ pinned: [thread], groups: [] });
         const confirm = vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(0);
-        const removed = drafts.map(record => ({ record }));
+        const removed = drafts;
         const discard = vi.fn(() => removed);
-        vi.stubGlobal('Zotero', { ...Zotero, Prompt: { confirm }, Beaver: { drafts: { discard } } });
+        vi.stubGlobal('Zotero', { ...Zotero, Prompt: { confirm }, Beaver: { db: { chatDrafts: { changeFirstMessages: discard } } } });
         try {
             render();
-            const labels = () => [...container.querySelectorAll('.new-chat-draft')].map(row => row.textContent);
+            const labels = () => [...container.querySelectorAll('.new-chat-draft')].map(row => row?.textContent);
             expect(labels()).toEqual(['Question D', 'Question C', 'Question B']);
             const toggle = container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!;
             expect(toggle.textContent).toBe('Show all (4)');
@@ -177,10 +177,10 @@ describe('the sidebar chat list', () => {
             expect(labels()).toHaveLength(4);
             act(() => toggle.click());
             const clear = container.querySelector<HTMLButtonElement>('[aria-label="Clear all new chat drafts"]')!;
-            act(() => clear.click());
+            await act(async () => clear.click());
             expect(discard).not.toHaveBeenCalled();
-            act(() => clear.click());
-            expect(discard).toHaveBeenCalledExactlyOnceWith(drafts);
+            await act(async () => clear.click());
+            expect(discard).toHaveBeenCalledExactlyOnceWith(drafts, 'discard');
             expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual(removed);
             mocks.history.searchQuery = 'Question';
             render();
@@ -201,17 +201,17 @@ describe('the sidebar chat list', () => {
         expect(container.querySelector('.history-row-main')).toBeNull();
     });
 
-    it('deletes a first message without opening it or deleting a chat', () => {
-        const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, message: { content: 'A question' } };
+    it('deletes a first message without opening it or deleting a chat', async () => {
+        const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, preview: 'A question' };
         mocks.records = [first];
         mocks.history = makeHistory({ pinned: [], groups: [] });
         const discard = vi.fn(() => [{ record: first }]);
-        (Zotero as any).Beaver = { drafts: { discard } };
+        (Zotero as any).Beaver = { db: { chatDrafts: { changeFirstMessages: discard } } };
         render();
         expect(container.textContent).not.toContain('No chats yet');
-        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
-        expect(discard).toHaveBeenCalledWith([first]);
-        expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual([{ record: first }]);
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
+        expect(discard).toHaveBeenCalledWith([first], 'discard');
+        expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual([first]);
         expect(mocks.openDraft).not.toHaveBeenCalled();
         expect(mocks.history.deleteThread).not.toHaveBeenCalled();
     });

@@ -368,7 +368,9 @@ BEAVER_MULTI_WINDOW_TEST=1 ZOTERO_HTTP_PORT=<port> npm run test:live -- windowRu
 For the draft navigation integration tests, sign in to a disposable development profile
 with two existing, idle test chats and empty composers. Start with no saved drafts.
 Set the two chat IDs in the order you want them opened. The tests switch chats and
-edit local drafts without sending messages.
+edit local drafts without sending messages. With two windows, the tests also
+verify that a shared chat blocks unattended discard and saving resumes when
+the other window moves away.
 
 ```bash
 BEAVER_DRAFT_TEST_THREADS=<chat-a-id>,<chat-b-id> BEAVER_MULTI_WINDOW_TEST=1 ZOTERO_HTTP_PORT=<port> npm run test:integration -- chatDrafts

@@ -75,10 +75,10 @@ describe('deleting a chat from a window', () => {
     it('mentions both the response and saved replies before deleting a marked chat', async () => {
         const { storedChatDraftsAtom } = await import('../../../react/atoms/threadList');
         store.set(storedChatDraftsAtom, [{ threadId: 'thread-1' } as any]);
-        store.set(runActivityAtom, [{ threadId: 'thread-1', sessionId: 's1', awaiting: null, startedAt: 1 }]);
+        store.set(runActivityAtom, [{ threadId: 'thread-1', sessionId: 's1', awaiting: null, startedAt: 1, waitingSince: null, working: true }]);
         confirm.mockReturnValue(1);
         await confirmAndDeleteThread('thread-1', win);
-        expect(confirm.mock.calls[0][0].text).toContain('stop the response and discard its draft replies');
+        expect(confirm.mock.calls[0][0].text).toContain('stop the response and discard its draft reply');
         expect(deleteThread).not.toHaveBeenCalled();
         store.set(storedChatDraftsAtom, []);
     });
@@ -146,7 +146,7 @@ describe('a window showing a chat deleted in this Zotero', () => {
 
 const draftOf = (content: string, fromDeletedChat = true): UnsentDraft => ({ content, pills: [], items: [], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], fileKeys: [], readerAction: null, fromDeletedChat });
 
-describe('a message box in a chat another device deleted', () => {
+describe('the message box in an open chat', () => {
     let listeners: Map<string, (detail: unknown) => void>;
     let kept: UnsentMessages;
 
@@ -192,6 +192,12 @@ describe('a message box in a chat another device deleted', () => {
     });
 
     const notices = () => store.get(popupMessagesAtom).filter((message) => message.text === DELETED_ELSEWHERE_NOTICE);
+
+    it('shows no popup while typing a reply in a chat open in another window', () => {
+        zotero().Beaver.agentRuns.hasOtherView = () => true;
+        store.set(currentMessageContentAtom, 'Still composing');
+        expect(store.get(popupMessagesAtom)).toEqual([]);
+    });
 
     it('moves the text to a new chat and says so', async () => {
         store.set(currentMessageContentAtom, 'Summarize this');

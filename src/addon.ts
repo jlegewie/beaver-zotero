@@ -1,6 +1,5 @@
 import { ColumnOptions, DialogHelper } from "zotero-plugin-toolkit";
 import { config, version } from "../package.json";
-import { ChatDrafts } from './services/threads/chatDrafts';
 import { ThreadRepository } from './services/threads/threadRepository';
 import { ThreadPresence } from './services/threads/threadPresence';
 import hooks from "./hooks";
@@ -27,7 +26,6 @@ import { createZToolkit } from "./utils/ztoolkit";
 
 class Addon {
     public localEndpoints?: import("./services/instanceLocalEndpoints").InstanceLocalEndpoints;
-    public drafts = new ChatDrafts();
     public threads = new ThreadRepository();
     // A run session's holders and owners end with the session, which the
     // registry knows: neither service keeps a record of each ended session.

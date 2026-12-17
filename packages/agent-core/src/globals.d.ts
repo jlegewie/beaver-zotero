@@ -82,6 +82,7 @@ declare interface Response {
   readonly statusText: string;
   /** Read by the token-refresh guard to tell an auth-server answer from a proxy page. */
   readonly headers: { get(name: string): string | null };
+  clone(): Response;
   text(): Promise<string>;
   /** Read by `ApiService.postForBytes` for endpoints that answer with a file. */
   arrayBuffer(): Promise<ArrayBuffer>;

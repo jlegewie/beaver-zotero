@@ -42,6 +42,8 @@ export interface ClientIdentity {
 /** Resolves the current client identity. Called fresh on every connect attempt. */
 export type ClientIdentityProvider = () => ClientIdentity;
 
+type InstanceWatcher = (instance: ZoteroInstanceWire, changed: () => void) => () => void;
+let instanceWatcher: InstanceWatcher | undefined;
 let clientIdentityProvider: ClientIdentityProvider | null = null;
 
 /**
@@ -50,8 +52,14 @@ let clientIdentityProvider: ClientIdentityProvider | null = null;
  * `react/index.tsx`), before the `ProviderConnection` singleton opens its
  * first connection. A non-Zotero host registers its own provider.
  */
-export function setClientIdentityProvider(provider: ClientIdentityProvider): void {
+export function setClientIdentityProvider(provider: ClientIdentityProvider, watch?: InstanceWatcher): void {
     clientIdentityProvider = provider;
+    instanceWatcher = watch;
+}
+
+/** A host can invalidate a socket when the account in its handshake changes. */
+export function watchInstanceIdentity(instance: ZoteroInstanceWire | undefined, changed: () => void): (() => void) | undefined {
+    return instance && instanceWatcher?.(instance, changed);
 }
 
 /**

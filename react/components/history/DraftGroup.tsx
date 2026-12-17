@@ -26,13 +26,13 @@ function DraftRow({ record, density, onOpened, onDelete }: Pick<Props, 'density'
     onDelete: React.MouseEventHandler;
 }) {
     const store = useStore();
-    const text = record.message.content.trim().replace(/\s+/g, ' ').slice(0, 120);
+    const text = record.preview;
     const [source, setSource] = useState('');
     useEffect(() => {
         if (text) return;
         let current = true;
         setSource('');
-        void draftSourceName(record.message).then(label => {
+        void Zotero.Beaver.db.chatDrafts.read(record).then(message => message ? draftSourceName(message) : 'Source unavailable').then(label => {
             if (current) setSource(label);
         });
         return () => { current = false; };
@@ -73,7 +73,7 @@ export default function DraftGroup({ drafts, searching, density, onOpened, group
     if (!drafts.length) return null;
     const visible = searching || expanded ? drafts : drafts.slice(0, PREVIEW_LIMIT);
 
-    const discard = (event: React.MouseEvent, records: ChatDraft[]) => {
+    const discard = async (event: React.MouseEvent, records: ChatDraft[]) => {
         const doc = event.currentTarget.ownerDocument;
         if (records.length > 1 && Zotero.Prompt.confirm({
             window: doc.defaultView!,
@@ -83,9 +83,9 @@ export default function DraftGroup({ drafts, searching, density, onOpened, group
             button1: Zotero.Prompt.BUTTON_TITLE_CANCEL,
             defaultButton: 1,
         }) !== 0) return;
-        const deleted = Zotero.Beaver.drafts.discard(records);
-        if (!deleted.length) return;
-        setDeleted(previous => [...previous, ...deleted]);
+        const drafts = Zotero.Beaver.db.chatDrafts;
+        if (!await drafts.changeFirstMessages(records, 'discard')) return;
+        setDeleted(previous => [...previous, ...records]);
         if (event.detail === 0) doc.defaultView?.requestAnimationFrame(() => {
             doc.querySelector<HTMLButtonElement>('.draft-deleted button')?.focus();
         });

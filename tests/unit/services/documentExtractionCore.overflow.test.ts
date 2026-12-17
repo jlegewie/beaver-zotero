@@ -302,7 +302,8 @@ describe('extractAndCacheResolvedPdfDocument interactive overflow', () => {
         finishWarmup();
         const b = await second;
         expect(b).toMatchObject({ kind: 'ok', timings: { source: 'extracted', workerSlot: 'background' } });
-        expect((b as { timings: { clientQueueMs?: number } }).timings.clientQueueMs).toBeGreaterThanOrEqual(15);
+        expect(b.timings?.routeWaitMs).toBeGreaterThanOrEqual(15);
+        expect(b.timings?.clientQueueMs).toBe(b.timings?.routeWaitMs);
         expect(b).not.toHaveProperty('timings.overflowSkip');
         expect(workers.background.getPageCount).toHaveBeenCalledTimes(1);
         expect(workers.background.extract).toHaveBeenCalledTimes(1);
@@ -341,7 +342,10 @@ describe('extractAndCacheResolvedPdfDocument interactive overflow', () => {
 
         const result = await runPdf({ timeoutSeconds: 0.2 });
 
-        expect(result).toMatchObject({ kind: 'timeout', workerDispatched: false });
+        expect(result).toMatchObject({ kind: 'timeout', workerDispatched: false, timings: { timeoutPhase: 'worker_route' } });
+        expect(result.timings?.routeWaitMs).toBeGreaterThanOrEqual(150);
+        expect(result.timings?.clientQueueMs).toBe(result.timings?.routeWaitMs);
+        expect(result.timings).not.toHaveProperty('workerSlot');
         expect(result).not.toHaveProperty('workerSlot', expect.anything());
         expect(workers.hot.getPageCount).not.toHaveBeenCalled();
         expect(workers.background.getPageCount).not.toHaveBeenCalled();
@@ -363,7 +367,10 @@ describe('extractAndCacheResolvedPdfDocument interactive overflow', () => {
         const startedAt = Date.now();
         const result = await runPdf({ timeoutSeconds: 0.2 });
 
-        expect(result).toMatchObject({ kind: 'timeout', workerDispatched: true, workerSlot: 'background' });
+        expect(result).toMatchObject({
+            kind: 'timeout', workerDispatched: true, workerSlot: 'background',
+            timings: { timeoutPhase: 'extract', workerSlot: 'background', extractMs: expect.any(Number) },
+        });
         expect(Date.now() - startedAt).toBeLessThan(5_000);
         expect(extractSignal?.aborted).toBe(true);
         await vi.waitFor(() => expect(lane.isFree).toBe(true));

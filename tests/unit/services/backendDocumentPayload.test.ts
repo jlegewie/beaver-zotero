@@ -21,6 +21,7 @@ describe('toBackendDocumentPayload', () => {
         expect(payload).not.toHaveProperty('citationIndex');
         expect(payload.sections).toBe(document.sections);
         expect(payload.content_kind).toBe(contentKind);
+        expect(payload.schemaVersion).toBe(document.schemaVersion);
         // The cached source document is not modified.
         expect(document).toHaveProperty('citationIndex');
     });
@@ -104,6 +105,7 @@ describe('toBackendDocumentPayload', () => {
 
         const compact = toBackendDocumentPayload(source, { compact: true }) as any;
 
+        expect(compact.schemaVersion).toBe(source.schemaVersion);
         expect(compact).not.toHaveProperty('diagnostics');
         expect(compact).not.toHaveProperty('debug');
         expect(compact.document).not.toHaveProperty('citationIndex');
@@ -200,6 +202,7 @@ describe('toBackendDocumentPayload', () => {
         } as any;
 
         const compact = toBackendDocumentPayload(doc, { compact: true }) as any;
+        expect(compact.schemaVersion).toBe(doc.schemaVersion);
         expect(compact).not.toHaveProperty('citationIndex');
         expect(compact).not.toHaveProperty('diagnostics');
         expect(compact.sections[0].items[0]).toEqual({

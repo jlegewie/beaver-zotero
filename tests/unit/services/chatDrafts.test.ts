@@ -1,156 +1,112 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { ChatDrafts } from '../../../src/services/threads/chatDrafts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
+import { ChatDraftStore } from '../../../src/services/threads/chatDrafts';
 import type { UnsentDraft } from '../../../src/services/agentRuns/unsentMessages';
 
-const message = (content: string): UnsentDraft => ({
-    content, items: [], pills: [], collections: [], automaticCollections: [], automaticItemKeys: [],
-    files: [], fileKeys: [], views: [], readerAction: null,
+const draft = (content: string): UnsentDraft => ({
+    content, items: [], collections: [], automaticCollections: [], automaticItemKeys: [], pills: [],
+    files: [], fileKeys: ['external'], views: [], readerAction: null,
 });
 
-beforeEach(() => {
-    vi.clearAllMocks();
-    (Zotero as any).Beaver = { runtime: { publish: vi.fn() } };
-});
-
-it('restores separate replies across restarts and removes only the opened copy', async () => {
-    const drafts = new ChatDrafts();
-    drafts.save('one', 'sidebar', 'chat', message('First reply'));
-    drafts.save('one', 'window', 'chat', message('Second reply'));
-    drafts.save('one', 'sidebar', null, message('New question'));
-    drafts.save('two', 'sidebar', null, message('Other account'));
-    await drafts.flush();
-    const stored = vi.mocked(IOUtils.writeUTF8).mock.calls.at(-1)![1];
-    vi.mocked(IOUtils.exists).mockResolvedValueOnce(true);
-    vi.mocked(IOUtils.readUTF8).mockResolvedValueOnce(stored);
-    const restarted = new ChatDrafts();
-    await restarted.load();
-    expect(restarted.list(null)).toEqual([]);
-    const mine = restarted.list('one');
-    expect(mine.map(d => d.message.content)).toEqual(['New question', 'Second reply', 'First reply']);
-    expect(restarted.remove(mine[1])).toBe(true);
-    expect(restarted.remove(mine[1])).toBe(false);
-    expect(restarted.list('one')).toEqual([mine[0], mine[2]]);
-    restarted.chatDeleted('chat', true);
-    expect(restarted.list('one')).toEqual([mine[0]]);
-    expect(restarted.list('two')[0].message.content).toBe('Other account');
-    await restarted.flush();
-    expect(vi.mocked(IOUtils.writeUTF8).mock.calls.at(-1)![1]).not.toContain('reply');
-});
-
-it('keeps drafts in memory without overwriting an unreadable profile file', async () => {
-    vi.mocked(IOUtils.exists).mockResolvedValueOnce(true);
-    vi.mocked(IOUtils.readUTF8).mockRejectedValueOnce(new Error('unreadable'));
-    const drafts = new ChatDrafts();
-    await drafts.load();
-    expect(drafts.storageError).toBe('read');
-    drafts.save('user', 'sidebar', null, message('Question'));
-    await drafts.flush();
-    expect(drafts.list('user')).toHaveLength(1);
-    expect(IOUtils.writeUTF8).not.toHaveBeenCalled();
-    expect(drafts.storageError).toBe('read');
-});
-
-it('follows the first turn to its assigned chat and rescues a reply after a remote deletion', async () => {
-    const drafts = new ChatDrafts();
-    drafts.save('one', 'sidebar', null, message('Just a draft'));
-    drafts.save('one', 'sidebar', null, { ...message('Follow-up'), sessionId: 'pending' });
-    drafts.save('one', 'window', null, { ...message('Another reply'), sessionId: 'pending' });
-    drafts.nameChat('pending', 'created');
-    expect(drafts.list('one').map(d => d.threadId)).toEqual(['created', 'created', null]);
-    drafts.chatDeleted('created', false);
-    expect(drafts.list('one').map(d => [d.threadId, d.message.content])).toEqual([
-        [null, 'Another reply'], [null, 'Follow-up'], [null, 'Just a draft'],
-    ]);
-    await drafts.flush();
-});
-
-it('moves malformed JSON aside so the next draft can still be saved', async () => {
-    const move = vi.fn();
-    vi.stubGlobal('IOUtils', { ...IOUtils, move });
-    try {
-        vi.mocked(IOUtils.exists).mockResolvedValueOnce(true);
-        vi.mocked(IOUtils.readUTF8).mockResolvedValueOnce('{');
-        const drafts = new ChatDrafts();
-        await drafts.load();
-        drafts.save('one', 'sidebar', null, message('New question'));
+describe('SQLite chat drafts', () => {
+    let db: MockDBConnection;
+    let drafts: ChatDraftStore;
+    const open = async () => {
+        drafts = new ChatDraftStore((sql, args, options) => db.queryAsync(sql, [...(args ?? [])], options));
+        await drafts.init();
+    };
+    beforeEach(async () => {
+        db = new MockDBConnection();
+        await open();
+    });
+    afterEach(async () => {
         await drafts.flush();
-        expect(move).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/\.corrupt$/), { noOverwrite: true });
-        expect(IOUtils.writeUTF8).toHaveBeenCalledOnce();
-    } finally {
-        vi.unstubAllGlobals();
-    }
-});
+        await db.closeDatabase();
+    });
 
-it('keeps a failed write visible until a subsequent change persists the whole list', async () => {
-    const drafts = new ChatDrafts();
-    vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
-    drafts.save('one', 'sidebar', null, message('First'));
-    await drafts.flush();
-    expect(drafts.storageError).toBe('write');
-    drafts.save('one', 'sidebar', null, message('Second'));
-    await drafts.flush();
-    expect(drafts.storageError).toBeNull();
-    expect(JSON.parse(vi.mocked(IOUtils.writeUTF8).mock.calls.at(-1)![1])).toEqual(drafts.list('one'));
-});
+    it('stores one reply per account and chat, and never overwrites another window’s work', async () => {
+        const first = await drafts.save('a', 't', draft('First'));
+        const other = await drafts.save('b', 't', draft('Other user'));
+        expect(await drafts.save('a', 't', draft('Replacement'))).toBeUndefined();
+        expect(drafts.storageError).toBe('write');
+        await open();
+        expect(drafts.list('a')).toEqual([first]);
+        expect(await drafts.read(first!)).toEqual(draft('First'));
+        expect(drafts.take(first!)).toBe(true);
+        expect(drafts.take(first!)).toBe(false);
+        await drafts.flush();
+        expect(drafts.list('a')).toEqual([]);
+        expect(drafts.list('b')).toEqual([other]);
+    });
 
-it('undoes adjacent deletions in place even when navigation saved another draft', async () => {
-    const drafts = new ChatDrafts();
-    const save = (text: string) => drafts.save('one', 'sidebar', null, message(text));
-    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(save);
-    const batch = [...drafts.discard([c]), ...drafts.discard([b])];
-    expect(drafts.discard([c])).toEqual([]);
-    const e = save('e');
-    drafts.undo(batch);
-    expect(drafts.list('one')).toEqual([e, d, c, b, a]);
-    const removed = drafts.discard([d]);
-    drafts.remove(c);
-    drafts.undo(removed);
-    expect(drafts.list('one')).toEqual([e, d, b, a]);
-    await drafts.flush();
-});
+    it('keeps large text out of History while preserving search, context and exact contents across restarts', async () => {
+        const text = 'A\n    B ' + 'X'.repeat(5_000_000) + ' Final passage';
+        const record = (await drafts.save('a', null, draft(text)))!;
+        await open();
+        expect(record.preview).toHaveLength(120);
+        expect(record.preview.startsWith('A B ')).toBe(true);
+        expect(JSON.stringify(drafts.list('a')).length).toBeLessThan(350);
+        expect(await drafts.search('a', 'final PASSAGE')).toEqual(new Set([record.id]));
+        expect(await drafts.search('b', 'passage')).toEqual(new Set());
+        expect(await drafts.read(record)).toEqual(draft(text));
+    });
 
-it('clears a snapshot of first messages in one write and undoes it behind newer work', async () => {
-    const drafts = new ChatDrafts();
-    const save = (text: string) => drafts.save('one', 'sidebar', null, message(text));
-    const selected = ['A', 'B', 'C', 'D'].map(save).reverse();
-    const reply = drafts.save('one', 'window', 'chat', message('Reply'));
-    const other = drafts.save('two', 'window', null, message('Other account'));
-    drafts.remove(selected[2]);
-    const added = save('New while confirming');
-    await drafts.flush();
-    vi.mocked(IOUtils.writeUTF8).mockClear();
-    const deleted = drafts.discard([...selected, reply, other]);
-    await drafts.flush();
-    expect(IOUtils.writeUTF8).toHaveBeenCalledOnce();
-    expect(drafts.list('one')).toEqual([added, reply]);
-    expect(drafts.list('two')).toEqual([other]);
-    drafts.undo(deleted);
-    expect(drafts.list('one')).toEqual([added, reply, selected[0], selected[1], selected[3]]);
-    await drafts.flush();
-});
+    it('retries a busy delete at shutdown even when the restored message was never saved again', async () => {
+        const taken = (await drafts.save('a', 't', draft('Already sent')))!;
+        const untouched = await drafts.save('a', null, draft('Still editing'));
+        vi.spyOn(db, 'queryAsync').mockRejectedValueOnce(new Error('SQLite busy'));
+        expect(drafts.take(taken)).toBe(true);
+        await drafts.flush();
+        await open();
+        expect(drafts.list('a')).toEqual([untouched]);
+    });
 
-it('backs up damaged entries and keeps the readable drafts available', async () => {
-    const copy = vi.fn();
-    vi.stubGlobal('IOUtils', { ...IOUtils, copy });
-    try {
-        const valid = { id: '1', threadId: null, userId: 'one', windowId: 'a', message: message('Good') };
-        const damaged = { ...valid, id: '2', message: { ...message('Bad'), collections: [null] } };
-        const badLabel = { ...valid, id: '3', message: { ...message(''), views: [{ name: { broken: true } }] } };
-        vi.mocked(IOUtils.exists).mockResolvedValueOnce(true);
-        vi.mocked(IOUtils.readUTF8).mockResolvedValueOnce(JSON.stringify([damaged, badLabel, valid]));
-        const drafts = new ChatDrafts();
-        await drafts.load();
-        expect(drafts.storageError).toBe('damaged');
-        expect(copy).toHaveBeenCalledOnce();
-        expect(drafts.list('one')).toEqual([valid]);
-        vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
-        drafts.save('one', 'sidebar', null, message('First'));
+    it.each(['t', null])('retries a failed removal before saving the edited draft for %s', async threadId => {
+        const record = (await drafts.save('a', threadId, draft('Original')))!;
+        await db.queryAsync("CREATE TRIGGER refuse BEFORE DELETE ON chat_drafts BEGIN SELECT RAISE(ABORT, 'busy'); END");
+        expect(drafts.take(record)).toBe(true);
         await drafts.flush();
         expect(drafts.storageError).toBe('write');
-        drafts.save('one', 'sidebar', null, message('Next'));
+        expect(drafts.list('a')).toEqual([]);
+        expect(drafts.take(record)).toBe(false);
+        expect((await drafts.read(record))?.content).toBe('Original');
+        await db.queryAsync('DROP TRIGGER refuse');
+        const edited = await drafts.save('a', threadId, draft('Edited'));
+        expect(drafts.storageError).toBeNull();
+        await open();
+        expect(drafts.list('a')).toEqual([edited]);
+        expect((await drafts.read(edited!))?.content).toBe('Edited');
+    });
+
+    it('restores a cleared group in order alongside newer drafts and purges expired deletions', async () => {
+        const reply = await drafts.save('a', 't', draft('Reply'));
+        const a = await drafts.save('a', null, draft('A'));
+        const b = await drafts.save('a', null, draft('B'));
+        const old = drafts.list('a');
+        await drafts.changeFirstMessages(old, 'discard');
+        expect(drafts.list('a')).toEqual([reply]);
+        const c = await drafts.save('a', null, draft('C'));
+        await drafts.changeFirstMessages(old, 'undo');
+        expect(drafts.list('a')).toEqual([c, b, a, reply]);
+        await drafts.changeFirstMessages(old, 'discard');
+        await drafts.changeFirstMessages(old, 'expire');
+        await drafts.changeFirstMessages(old, 'undo');
+        await open();
+        expect(drafts.list('a')).toEqual([c, reply]);
+    });
+
+    it('binds a pending follow-up and ignores a stale first-message action on it', async () => {
+        const first = (await drafts.save('a', null, { ...draft('follow-up'), sessionId: 's' }))!;
+        drafts.nameChat('s', 't');
+        await drafts.changeFirstMessages([first], 'discard');
+        expect(drafts.take(first)).toBe(false);
+        expect(drafts.list('a')).toMatchObject([{ threadId: 't' }]);
+        drafts.chatDeleted('a', 't', false);
         await drafts.flush();
-        expect(drafts.storageError).toBe('damaged');
-    } finally {
-        vi.unstubAllGlobals();
-    }
+        expect(drafts.list('a')).toMatchObject([{ threadId: null }]);
+        await drafts.save('a', 'local', draft('deleted'));
+        drafts.chatDeleted('a', 'local', true);
+        await drafts.flush();
+        expect(drafts.list('a')).toHaveLength(1);
+    });
 });

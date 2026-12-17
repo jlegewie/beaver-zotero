@@ -286,14 +286,19 @@ Each window's Jotai store is a projection so React can re-render. Profile and au
 read-only copies filled by `attachAccountProjection` (`react/runtime/accountProjection.ts`).
 Do not write those atoms from components. Each window owns its active composer,
 unsaved settings editors and chat model selection. Switching chats or closing a window
-parks the composition in `addon.drafts`, stored in the local profile by Beaver account.
-Reopening it takes it into just that window. History shows first messages above
+saves the composition in `addon.db.chatDrafts`, scoped to this profile and Beaver account.
+A chat has one saved reply. While multiple windows show it, saving pauses and leaving
+with a reply by switching chats requires a discard decision. A closed sidebar
+still counts until it switches chats or its window closes. Closing a window or signing out while saving
+is paused does not save that reply. New chats have independent first messages.
+Only attached quotes are stored. A live reader selection stays with its tab.
+Reopening a draft takes it into one window. History shows first messages above
 the list and marks replies on their own chat rows. If a chat disappears without
 a confirmed deletion, the reply stays in the local profile without expiring.
 History cannot open or discard it while the chat is absent. A confirmed deletion
 on another device moves the reply to new chat drafts. Deleting the chat here
 discards its saved replies. Signing out or switching accounts saves the active
-composition under the outgoing account before clearing the composer.
+composition under the outgoing account unless saving is paused.
 Same-user token refresh preserves drafts and history.
 
 Renderers register `setCredentialAdapter` and `setSupabaseClientProvider` so the webpack

@@ -1,6 +1,7 @@
 import React from "react";
 import type { TableRecordColumn, TableRecordSource } from "@beaver/agent-core/protocol/artifactProtocol";
 import type { TableView } from "@beaver/agent-core/run-state/toolResultViews";
+import { creditsText } from "@beaver/agent-core/run-state/tableFillCopy";
 import { tableChangeLines, type TableChangeTone } from "@beaver/agent-core/run-state/tableEditCopy";
 import { ColumnOptionChips, ColumnTypeTag } from "../../tables/columnTypes";
 import { sourceKindIcon } from "../../tables/sourceKinds";
@@ -211,6 +212,10 @@ export function formatFillLines(record: TableRecord): string[] {
         lines.push(`${plural(fill.from_title_abstract, "answer")} from title and abstract only`);
     for (const [reason, cells] of Object.entries(fill.skipped ?? {})) {
         if (cells > 0) lines.push(`${plural(cells, "cell")} skipped: ${SKIP_REASONS[reason] ?? reason}`);
+    }
+    // Only completed, standalone fills have a separate receipt. Older fills ran inside chat.
+    if (fill.status === "done" && Number.isFinite(fill.credits_charged) && fill.credits_charged >= 0) {
+        lines.push(fill.credits_charged === 0 ? "No table fill charge" : `${creditsText(fill.credits_charged)} charged separately from chat`);
     }
     return lines;
 }

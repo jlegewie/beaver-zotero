@@ -7,10 +7,15 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 // Busy context resolves to `{}` by default (no provider registered in this
 // test environment), so it needs no mock.
 
+import { logger } from '@beaver/agent-core/platform/logger';
 import { ProviderConnection } from '@beaver/agent-core/transport/providerConnection';
 import { setTransportConfig } from '@beaver/agent-core/transport/config';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { ClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
+
+import {
+    buildZoteroInstanceWire, observeZoteroSyncIdentity, watchZoteroInstance,
+} from '../../../src/services/zoteroInstanceWire';
 
 const OriginalWebSocket = (globalThis as any).WebSocket;
 
@@ -157,6 +162,28 @@ describe('ProviderConnection', () => {
         });
     });
 
+    it('sends prepared citations only to the requesting socket and never logs the payload', async () => {
+        const reply = { type: 'prepare_citation', request_id: 'id', data: { field_code: 'private' } };
+        const handle = vi.fn().mockResolvedValue(reply);
+        const conn = new ProviderConnection(undefined, {
+            prepare_citation_request: { handle, errorResponse: vi.fn() },
+        });
+        const sent = installFakeSocket(conn);
+        const request = { event: 'prepare_citation_request', request_id: 'id', params: { locator: 'private' } };
+        await dispatchProviderMessage(conn, request);
+        expect(JSON.parse(sent[0])).toMatchObject(reply);
+
+        let settle!: (result: typeof reply) => void;
+        handle.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+        await dispatchProviderMessage(conn, request);
+        (conn as any).resetConnectionState();
+        const next = installFakeSocket(conn);
+        settle(reply);
+        await Promise.resolve();
+        expect(next).toEqual([]);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+    });
+
     describe('auth handshake identity', () => {
         beforeEach(() => {
             vi.useFakeTimers();
@@ -164,6 +191,17 @@ describe('ProviderConnection', () => {
 
         afterEach(() => {
             vi.useRealTimers();
+        });
+
+        it('advertises citation preparation without mutating shared chat features', async () => {
+            const clientFeatures = ['portable_ids'];
+            setClientIdentityProvider(() => ({ frontendVersion: '0.32.0', clientType: 'zotero-plugin', clientFeatures }));
+            const conn = new ProviderConnection('http://localhost', {
+                prepare_citation_request: { handle: vi.fn(), errorResponse: vi.fn() },
+            });
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.client_features).toEqual(['portable_ids', 'prepare_citation_v1']);
+            expect(clientFeatures).toEqual(['portable_ids']);
         });
 
         it('builds the auth message from the registered client identity provider', async () => {
@@ -204,6 +242,54 @@ describe('ProviderConnection', () => {
             const auth = await captureAuthMessage(() => conn.connect());
 
             expect(auth.extract_schema_versions).toEqual(extractSchemaVersions);
+        });
+
+        it('keeps a retained URI ID unconfirmed when reconnecting during an account switch', async ({ onTestFinished }) => {
+            const runner = { enabled: true };
+            const Notifier = { registerObserver: vi.fn(), unregisterObserver: vi.fn() };
+            const Prefs = { registerObserver: vi.fn(), unregisterObserver: vi.fn() };
+            const account: { zoteroSyncIdentity?: ReturnType<typeof observeZoteroSyncIdentity> } = {};
+            vi.stubGlobal('Zotero', {
+                Beaver: { account }, Sync: { Runner: runner }, Notifier, Prefs,
+                Users: { getLocalUserKey: () => 'install', getCurrentUserID: () => 42, getCurrentUsername: () => 'old' },
+            });
+            const identity = account.zoteroSyncIdentity = observeZoteroSyncIdentity();
+            const { notify } = Notifier.registerObserver.mock.calls[0][0];
+            setClientIdentityProvider(() => ({
+                frontendVersion: '1', clientType: 'zotero-plugin', clientFeatures: [],
+                zoteroInstance: buildZoteroInstanceWire([]),
+            }), watchZoteroInstance);
+            const conn = new ProviderConnection('https://api.example.com', {});
+            onTestFinished(() => {
+                conn.close();
+                identity.dispose();
+                vi.unstubAllGlobals();
+            });
+
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.zotero_instance).toMatchObject({ user_id: '42', sync_enabled: true, account_name: 'old' });
+            const first = TestWebSocket.instances[0];
+            first.onmessage?.({ data: JSON.stringify({ event: 'ready' }) });
+            await vi.advanceTimersByTimeAsync(0);
+
+            runner.enabled = false;
+            notify('delete', 'api-key', []);
+            expect(first.close).toHaveBeenCalledTimes(1);
+            // Before the reconnect, the new login sets credentials and waits
+            // for confirmation while the library still has its prior user ID.
+            runner.enabled = true;
+            notify('modify', 'api-key', []);
+            await vi.advanceTimersByTimeAsync(2000);
+            const second = TestWebSocket.instances[1];
+            second.emitOpen();
+            await vi.advanceTimersByTimeAsync(50);
+            const next = JSON.parse(second.send.mock.calls[0][0]).zotero_instance;
+            expect(next).toMatchObject({ local_user_key: 'install', user_id: '42', sync_enabled: false });
+            expect(next).not.toHaveProperty('account_name');
+
+            runner.enabled = false;
+            notify('delete', 'api-key', []);
+            expect(second.close).not.toHaveBeenCalled();
         });
 
         it('re-resolves the identity provider on a second connect attempt', async () => {

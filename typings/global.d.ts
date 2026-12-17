@@ -90,7 +90,6 @@ declare namespace Zotero {
 
     namespace Beaver {
         let localEndpoints: import("../src/services/instanceLocalEndpoints").InstanceLocalEndpoints | undefined;
-        const drafts: import('../src/services/threads/chatDrafts').ChatDrafts;
         const threads: import('../src/services/threads/threadRepository').ThreadRepository;
         const presence: import('../src/services/threads/threadPresence').ThreadPresence;
         let background: import("../src/services/instanceBackground").InstanceBackground | undefined;
@@ -127,6 +126,7 @@ declare namespace Zotero {
         const remoteMissingFiles: Map<string, number> | undefined;
 
         const db: {
+            readonly chatDrafts: import('../src/services/threads/chatDrafts').ChatDraftStore;
             /**
              * Initialize the database by creating tables if they don't exist.
              * Should be called once after constructing the class.

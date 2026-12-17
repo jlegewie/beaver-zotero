@@ -98,7 +98,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
         // session's run; the instance does that (`addon.agentRuns`).
         if (generation !== snapshot.generation) {
             // The old user and chat still own the box until the projection changes.
-            if (generation !== -1 && runtime.kind !== 'table') parkComposer(store.get);
+            if (generation !== -1 && runtime.kind !== 'table') void parkComposer(store.get);
             store.set(deletedDraftsAtom, []);
             store.set(backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS);
             modelsKey = "";

@@ -69,20 +69,21 @@ describe.runIf(!!process.env.BEAVER_DRAFT_TEST_THREADS)('local draft navigation 
         expect(await main.state()).toEqual({ editing: false, saved: [], error: null });
     });
 
-    it.runIf(process.env.BEAVER_MULTI_WINDOW_TEST === '1')('keeps each window’s reply to the same chat', async () => {
+    it.runIf(process.env.BEAVER_MULTI_WINDOW_TEST === '1')('pauses saving while two windows share a chat and resumes when alone', async () => {
         expect(windows.length).toBeGreaterThanOrEqual(2);
-        const pair = windows.slice(0, 2);
-        for (const [i, win] of pair.entries()) {
-            expect(await win.switchTo(a)).toBe(true);
-            await win.type('Reply ' + i);
-        }
-        for (const win of pair) expect(await win.switchTo(b)).toBe(true);
-        expect((await main.state()).saved.map(d => d.threadId)).toEqual([a, a]);
-        for (const [i, win] of pair.entries()) {
-            expect(await win.switchTo(a)).toBe(true);
-            expect((await win.box()).draft).toBe('Reply ' + i);
-            await win.type('');
-        }
-        expect(await main.state()).toEqual({ editing: false, saved: [], error: null });
+        const [first, second] = windows;
+        for (const win of [first, second]) expect(await win.switchTo(a)).toBe(true);
+        await first.type('Reply in a shared chat');
+        // Headless switches may never confirm a discard on the user's behalf.
+        expect(await first.switchTo(b)).toBe(false);
+        expect(await first.box()).toMatchObject({ threadId: a, draft: 'Reply in a shared chat' });
+        expect((await first.state()).saved).toEqual([]);
+        expect(await second.switchTo(b)).toBe(true);
+        expect(await first.switchTo(b)).toBe(true);
+        expect((await first.state()).saved).toMatchObject([{ threadId: a }]);
+        expect(await second.switchTo(a)).toBe(true);
+        expect((await second.box()).draft).toBe('Reply in a shared chat');
+        await second.type('');
+        expect((await first.state()).saved).toEqual([]);
     });
 });

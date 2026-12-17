@@ -1,12 +1,12 @@
 import React from 'react';
-import { CSSIcon, CSSItemTypeIcon, Icon, LibraryIcon, NoteIcon, HighlighterIcon, ExternalLinkIcon, TableIcon } from '../../icons/icons';
+import { CSSIcon, CSSItemTypeIcon, Icon, LibraryIcon, NoteIcon, HighlighterIcon, PinIcon, FileViewIcon, ExternalLinkIcon, TableIcon } from '../../icons/icons';
 import { ZoteroIcon, ZOTERO_ICONS } from '../../icons/ZoteroIcon';
 import { getHost } from '@beaver/agent-ui/host';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ContentKind } from '@beaver/agent-core/types/zotero';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { ANNOTATION_ICON_BY_TYPE, ANNOTATION_TEXT_BY_TYPE } from '../../../utils/annotationDisplay';
-import type { ValidAnnotationType, ExternalFileContentKind, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { QuoteAttachment, ValidAnnotationType, ExternalFileContentKind, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { ChipWithPopup, type ChipPopupContent, type ChipPopupSubtitle } from '@beaver/agent-ui/chat/ChipPopup';
 import { collectionMenuItems } from '@beaver/agent-ui/chat/useItemContextMenu';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
@@ -73,7 +73,7 @@ const tableChipIcon = (
     </span>
 );
 
-const MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH = 160;
+const MAX_PASSAGE_PREVIEW_LENGTH = 160;
 
 /**
  * Makes a chip removable. Passed only while the parent message is being
@@ -115,6 +115,8 @@ function ChipShell({
     remove,
     itemRef,
     menuItems,
+    className = '',
+    ariaLabel,
     invalid = false,
 }: {
     icon: React.ReactNode;
@@ -127,6 +129,8 @@ function ChipShell({
     menuItems?: MenuItem[];
     /** Marks a source that cannot be used: red outline and label. */
     invalid?: boolean;
+    className?: string;
+    ariaLabel?: string;
 }) {
     const { isRemoveMenuOpen, contextMenuHandlers, removeHandlers, removeMenu } = useRemoveContextMenu({
         onRemove: () => remove?.onRemove(),
@@ -137,7 +141,7 @@ function ChipShell({
     });
 
     const button = (
-        <ChipButton onClick={onClick} className={invalid ? 'border-red' : ''} {...contextMenuHandlers}>
+        <ChipButton onClick={onClick} className={invalid ? 'border-red' : className} aria-label={ariaLabel} {...contextMenuHandlers}>
             {remove ? (
                 <ChipRemovableIcon
                     normalIcon={icon}
@@ -170,6 +174,57 @@ function ChipShell({
 const filterGlyph = (
     <CSSIcon name="filter" className="icon-16 scale-60 mt-015 -ml-1" style={{ fill: 'var(--fill-tertiary)' }} />
 );
+
+function compactQuoteSource(source: string): string {
+    const limit = 40;
+    if (source.length <= limit) return source;
+    const year = source.match(/ \d{4}$/)?.[0] ?? '';
+    return source.slice(0, limit - year.length).trimEnd() + '…' + year;
+}
+
+/** Live passages become durable quotes when clicked or submitted. */
+export function QuoteChip({ quote, onAttach, remove }: {
+    quote: QuoteAttachment;
+    onAttach?: () => void;
+    remove?: ChipRemoveConfig;
+}) {
+    const text = quote.text.trim().replace(/\s+/g, ' ');
+    const page = quote.page_label || quote.page;
+    const parent = quote.parent_item;
+    // Prefer the file's own label over the placeholder for an unnamed parent.
+    const source = parent?.display_name?.trim().replace(/^Unknown Author(?: \d{4})?$/, '')
+        || parent?.title?.trim() || quote.attachment?.title?.trim() || quote.attachment?.filename?.trim()
+        || (quote.content_kind === 'snapshot' ? 'Snapshot' : quote.content_kind.toUpperCase());
+    const excerpt = truncateText(text, 22);
+    const pageLabel = page ? `(p.${page})` : '';
+    const heading = onAttach ? 'Text Selection' : `From ${compactQuoteSource(source)}`;
+    const pageSuffix = pageLabel ? ` ${pageLabel}` : '';
+    const reveal = () => {
+        const navigation = getHost().navigation;
+        if (navigation?.openQuote) void navigation.openQuote(quote);
+        else void navigation?.openSource(quote.source);
+    };
+    const icon = <span className="quote-glyph" aria-hidden="true">“</span>;
+    const openLabel = quote.position ? 'Show quote in document' : 'Open source document';
+    return (
+        <ChipShell
+            className={onAttach ? 'quote-chip live-quote' : 'quote-chip'}
+            ariaLabel={`${onAttach ? 'Keep selection' : openLabel}, ${excerpt}, ${source}${pageSuffix}`}
+            icon={icon}
+            label={excerpt}
+            trailing={pageLabel && <span className="whitespace-nowrap">{pageLabel}</span>}
+            popup={{
+                icon,
+                title: heading + pageSuffix,
+                subtitle: { text: truncateText(text, MAX_PASSAGE_PREVIEW_LENGTH) },
+                action: onAttach ? { icon: PinIcon, label: 'Click to keep this quote' } : { icon: FileViewIcon, label: openLabel },
+            }}
+            onClick={onAttach ?? reveal}
+            menuItems={[{ label: openLabel, icon: FileViewIcon, onClick: reveal }]}
+            remove={remove}
+        />
+    );
+}
 
 export function ItemChip({
     label,
@@ -249,7 +304,7 @@ export function buildAnnotationChipPopup({
 }): ChipPopupContent {
     const icon = ANNOTATION_ICON_BY_TYPE[annotationType] || ZOTERO_ICONS.ANNOTATION;
     const typeLabel = ANNOTATION_TEXT_BY_TYPE[annotationType] || 'Annotation';
-    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH) : '';
+    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_PASSAGE_PREVIEW_LENGTH) : '';
     return {
         icon: <ZoteroIcon icon={icon} size={16} style={color ? { color } : undefined} />,
         title: typeLabel,

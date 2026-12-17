@@ -463,10 +463,10 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
         case 'thread-cache':
             return { entities: [...store.get(threadEntitiesAtom).values()] };
         case 'draft-state':
-            return Zotero.Beaver.drafts.flush().then(() => ({
+            return Zotero.Beaver.db.chatDrafts.flush().then(() => ({
                 editing: store.get(hasComposerDraftAtom) || !!store.get(readerActionContextAtom),
                 saved: store.get(chatDraftsAtom).map(({ id, threadId }) => ({ id, threadId })),
-                error: Zotero.Beaver.drafts.storageError,
+                error: Zotero.Beaver.db.chatDrafts.storageError,
             }));
         case 'draft-resume': {
             const resumeDraft = store.get(chatDraftsAtom).find(record => record.id === request.draft);

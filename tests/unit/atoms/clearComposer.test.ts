@@ -85,7 +85,8 @@ const {
     removeItemFromMessageAtom,
     readerActionContextAtom,
     stagedReaderActionContextAtom,
-    effectiveReaderTextSelectionAtom,
+    liveQuoteAtom, attachQuoteAtom, updateLiveQuoteAtom, removeQuoteAtom,
+    dismissLiveQuoteAtom, currentMessageQuotesAtom, hasComposerDraftAtom,
     readerTextSelectionAtom,
 } = await import('../../../react/atoms/messageComposition');
 
@@ -177,31 +178,60 @@ it('does not revive an old reader selection when its removed source is reattache
     const store = createStore();
     const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
     store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: { text: 'old passage' } });
+    store.set(readerActionContextAtom, { item: source });
     store.set(removeItemFromMessageAtom, source);
     store.set(currentMessageItemsAtom, [source]);
     expect(store.get(stagedReaderActionContextAtom)).toBeNull();
 });
 
 
-it('displays and removes the staged selection without falling back to destination text', () => {
-    const store = createStore();
-    const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
-    store.set(readerTextSelectionAtom, { text: 'destination passage' });
-    store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: { text: 'source passage', page: 3 } });
-    expect(store.get(effectiveReaderTextSelectionAtom)).toEqual({ text: 'source passage', page: 3 });
-    store.set(effectiveReaderTextSelectionAtom, null);
-    expect(store.get(effectiveReaderTextSelectionAtom)).toBeNull();
-    expect(store.get(stagedReaderActionContextAtom)?.selection).toBeNull();
+const passage = (text: string, page = 3) => ({
+    type: 'quote' as const, quote_id: crypto.randomUUID(), origin: 'automatic' as const,
+    text, page, content_kind: 'pdf' as const, source: { library_id: 1, library_ref: 'u', zotero_key: 'ITEMKEY1' },
 });
 
-it('removes the live selection when no reader action is staged', () => {
+it('pins several passages while live context follows the reader and dismisses only the current selection', () => {
     const store = createStore();
-    store.set(readerTextSelectionAtom, { text: 'live passage' });
-    expect(store.get(effectiveReaderTextSelectionAtom)).toEqual({ text: 'live passage' });
-    store.set(effectiveReaderTextSelectionAtom, null);
-    expect(store.get(readerTextSelectionAtom)).toBeNull();
+    const a = passage('same words');
+    const b = passage('same words', 4);
+    store.set(updateLiveQuoteAtom, a);
+    expect(store.get(liveQuoteAtom)).toEqual(a);
+    expect(store.get(hasComposerDraftAtom)).toBe(false);
+    const manual = store.set(attachQuoteAtom, a);
+    store.set(attachQuoteAtom, passage('same  words'));
+    expect(store.get(hasComposerDraftAtom)).toBe(true);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(updateLiveQuoteAtom, b);
+    expect(store.get(liveQuoteAtom)).toEqual(b);
+    const second = store.set(attachQuoteAtom, b);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([manual, second]);
+    store.set(removeQuoteAtom, second);
+    store.set(updateLiveQuoteAtom, passage('same words', 4));
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(updateLiveQuoteAtom, null);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([manual]);
+    store.set(updateLiveQuoteAtom, b);
+    expect(store.get(liveQuoteAtom)).toEqual(b);
+    store.set(dismissLiveQuoteAtom);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(clearComposerAtom);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([]);
+});
+
+it('suppresses a matching passage from sent history without preventing a deliberate new quote', async () => {
+    const { threadRunsAtom } = await import('@beaver/agent-core/run-state/atoms');
+    const store = createStore();
+    const prompt = { attachments: [passage('already sent')] };
+    store.set(threadRunsAtom, [{ status: 'error', user_prompt: prompt }] as any);
+    const live = passage('already sent');
+    store.set(updateLiveQuoteAtom, live);
+    expect(store.get(liveQuoteAtom)).toEqual(live);
+    store.set(threadRunsAtom, [{ status: 'completed', user_prompt: prompt }] as any);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(attachQuoteAtom, live);
+    expect(store.get(currentMessageQuotesAtom)).toHaveLength(1);
+    store.set(updateLiveQuoteAtom, { ...live, source: { ...live.source, library_ref: 'g42' } });
+    expect(store.get(liveQuoteAtom)?.text).toBe('already sent');
 });
 
 // An item from a library not opened this session carries only primary data;

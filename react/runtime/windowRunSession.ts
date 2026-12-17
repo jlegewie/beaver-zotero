@@ -71,7 +71,7 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
 
 function detachWindowRunSession(): void {
     if (!attached) return;
-    parkComposer(store.get);
+    void parkComposer(store.get);
     keepFollowedMessageBox();
     projection?.detach();
     projection = null;

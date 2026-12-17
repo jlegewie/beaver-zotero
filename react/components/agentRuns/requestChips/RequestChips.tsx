@@ -15,6 +15,7 @@ import type { ZoteroCollection, ZoteroItemReference, ZoteroTag } from '@beaver/a
 import { EXTERNAL_LIBRARY_ID } from '../../../../src/services/externalFiles';
 import {
     AnnotationChip,
+    QuoteChip,
     CollectionChip,
     ExternalFileChip,
     ItemChip,
@@ -163,6 +164,8 @@ export function RequestChips({
             {attachments.map((att) => {
                 const attachmentRemove = removeConfig({ kind: 'attachment', key: messageAttachmentIdentity(att) });
                 switch (att.type) {
+                    case 'quote':
+                        return <QuoteChip key={att.quote_id} quote={att} remove={attachmentRemove} />;
                     case 'table':
                         return <TableChip key={messageAttachmentIdentity(att)} title={att.reference.title} tableKey={att.reference.key} remove={attachmentRemove} />;
                     case 'item': {

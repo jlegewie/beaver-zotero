@@ -1,4 +1,4 @@
-import type { ChatDraft, DeletedDraft, DraftStorageError } from "../../src/services/threads/chatDrafts";
+import type { ChatDraft, ChatDraftStore } from "../../src/services/threads/chatDrafts";
 import { atom } from "jotai";
 import { runActivityAtom } from "./runActivity";
 import { currentThreadIdAtom } from "@beaver/agent-core/run-state/atoms";
@@ -26,15 +26,15 @@ export type {
     PinLock,
 } from "../../src/services/threads/types";
 
-export const draftStorageErrorAtom = atom<DraftStorageError | null>(null);
-export const deletedDraftsAtom = atom<DeletedDraft[]>([]);
+export const draftStorageErrorAtom = atom<ChatDraftStore['storageError']>(null);
+export const deletedDraftsAtom = atom<ChatDraft[]>([]);
 export const storedChatDraftsAtom = atom<ChatDraft[]>([]);
 // A follow-up belongs to the pending first turn. If that turn ends without
 // an id, the text becomes available again as a first message.
 export const chatDraftsAtom = atom(get => {
     const drafts = get(storedChatDraftsAtom);
-    return drafts.filter(({ threadId, message }) => threadId || !message.sessionId ||
-        !get(runActivityAtom).some(run => run.sessionId === message.sessionId));
+    return drafts.filter(({ threadId, sessionId }) => threadId || !sessionId ||
+        !get(runActivityAtom).some(run => run.sessionId === sessionId));
 });
 export const draftThreadIdsAtom = atom(get => new Set(get(chatDraftsAtom).map(record => record.threadId)));
 
