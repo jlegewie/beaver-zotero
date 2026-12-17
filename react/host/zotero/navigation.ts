@@ -11,6 +11,8 @@ import { selectCollection, selectLibrary, selectTagFilter, selectView } from '..
 import { activateCitation } from './citationActivation';
 import { itemMenuItems } from './itemMenu';
 import { launchExternalFile, notifyReferenceUnavailable, notifyTagAmbiguous } from './sourceActions';
+import { openReader } from '../../runtime/navigation';
+import { quotePosition } from '../../../src/runtime/readerSelection';
 import { navigateToAnnotation } from '../../utils/readerUtils';
 import { navigateToAttachmentMatch as navigateToAttachmentMatchImpl } from '../../utils/attachmentMatchNavigation';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
@@ -151,6 +153,27 @@ export const zoteroNavigation: NavigationHost = {
             return Promise.resolve();
         }
         return openZoteroSource({ ...ref, library_id: resolved.libraryID });
+    },
+    async openQuote(quote) {
+        const resolved = resolveItemID(quote.source);
+        if (!resolved || resolved === 'library_unavailable') {
+            notifyReferenceUnavailable('item', resolved === 'library_unavailable' ? 'library_unavailable' : 'missing');
+            return;
+        }
+        const position = quotePosition(quote.position);
+        const fallback = quote.page ? { pageIndex: quote.page - 1 } : undefined;
+        try {
+            await openReader(resolved.itemID, position ? { position } : fallback);
+        } catch (error) {
+            if (position && (error as any)?.code !== 'attachment_file_unavailable') {
+                try {
+                    await openReader(resolved.itemID, fallback);
+                    return;
+                } catch { /* report below */ }
+            }
+            logger(`Could not open quote: ${error}`, 2);
+            notifyReferenceUnavailable('item', 'missing');
+        }
     },
     async openAnnotation(ref: ZoteroItemReference): Promise<void> {
         const resolved = await resolveItemReference(ref);

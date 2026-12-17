@@ -73,7 +73,7 @@ export function useReaderAnnotationActionHandler() {
                 if (!isCurrent()) return;
                 await addItems([attachment, ...annotationItems]);
                 if (!isCurrent()) return;
-                setReaderActionContext({ item: attachment, selection: null, location: readerLocation });
+                setReaderActionContext({ item: attachment, location: readerLocation });
 
                 if (action === 'explain') {
                     const { prompt, origin } = readerExplainMessage(getPref('readerExplainPrompt'));

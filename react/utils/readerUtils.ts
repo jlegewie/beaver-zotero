@@ -1,11 +1,10 @@
 import { openReader } from '../runtime/navigation';
 import { getContextWindow } from '../runtime/windowRuntime';
-import { TextSelection } from '@beaver/agent-core/types/attachments/apiTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ZoteroReader } from './annotationUtils';
 import { waitForPDFDocument } from './pdfUtils';
 import type { CitationReaderTarget } from '@beaver/agent-ui/host/types';
-import { getPdfSelectionPage } from '../../src/runtime/readerActionLocation';
+import { captureReaderSelection as getSelectedTextAsTextSelection, type ReaderSelection } from '../../src/runtime/readerSelection';
 
 
 /**
@@ -232,60 +231,6 @@ function getEpubReaderPage(reader?: any): number | null {
 }
 
 /**
- * Retrieves the selected text from the reader.
- *
- * @param reader - The reader instance.
- * @returns The selected text or null if the reader is not a PDF reader.
- */
-function getSelectedText(reader?: _ZoteroTypes.Reader): string | null {
-    try {
-        // Get reader
-        reader = reader || getCurrentReader();
-        if (!reader) return null;
-
-        // EPUB and snapshot are DOM-based views that expose the selection through
-        // the content iframe's window selection rather than _selectionRanges.
-        if (reader.type === 'epub' || reader.type === 'snapshot') {
-            const selection = (reader as any)._internalReader?._primaryView?._iframeWindow?.getSelection();
-            const text = selection?.toString();
-            return text?.trim() ? text : null;
-        }
-        if (reader.type !== 'pdf') return null;
-
-        // Access primaryView
-        const primaryView = reader._internalReader._primaryView;
-        
-        // Get text selection
-        const hasSelection = primaryView._selectionRanges.length > 0
-        if (!hasSelection) return null;
-        // const selection = primaryView._selectionRanges[0].text;
-        const selection = primaryView._selectionRanges.map((range: any) => range.text).join('\n\n');
-        if (!selection) return null;
-        return selection;
-
-        // Access the PDF.js iframe window
-        // const iframeWindow = primaryView._iframeWindow;
-        // const selection = iframeWindow.getSelection();
-        // return selection.toString();
-    }
-    catch (e) {
-        console.error('Error getting selected text:', e);
-        return null;
-    }
-}
-
-function getSelectedTextAsTextSelection(reader: any): TextSelection | null {
-    const text = getSelectedText(reader);
-    if (!text) return null;
-    // Prefer the page the PDF selection is on; the viewer's current page is
-    // only the page filling most of the viewport.
-    return {
-        text,
-        page: getPdfSelectionPage(reader) ?? getCurrentPage(reader)
-    } as TextSelection;
-}
-
-/**
  * Context for the reader.
  */
 export type ReaderContext = {
@@ -308,7 +253,7 @@ export type ReaderContext = {
  */
 function addSelectionChangeListener(
     reader: any,
-    callback: (selection: TextSelection | null) => void,
+    callback: (selection: ReaderSelection | null) => void,
     canRead: () => boolean = () => true,
 ) {
     // PDF, EPUB, and snapshot views all render content into an iframe whose
@@ -317,34 +262,15 @@ function addSelectionChangeListener(
         return null;
     }
     try {
-        // Handle initial selection
-        if (!canRead()) return null;
-        const selection = getSelectedTextAsTextSelection(reader);
-        if (selection) callback(selection);
-
-        // Define the event handler for selection changes
+        const internal = reader._internalReader;
+        const documents = [internal._primaryView, internal._secondaryView]
+            .map(view => view?._iframeWindow?.document).filter(Boolean);
         const handleSelectionChange = () => {
-            if (!canRead()) return;
-            const selection = getSelectedTextAsTextSelection(reader);
-            if (selection) {
-                callback(selection);
-            } else {
-                callback(null);
-            }
+            if (canRead()) callback(getSelectedTextAsTextSelection(reader));
         };
-        
-        // Add the event listener
-        reader._internalReader._primaryView._iframeWindow.document.addEventListener(
-            "selectionchange",
-            handleSelectionChange,
-        );
-        
-        // Return a function to remove the event listener when no longer needed
+        for (const doc of documents) doc.addEventListener('selectionchange', handleSelectionChange);
         return () => {
-            reader._internalReader._primaryView._iframeWindow.document.removeEventListener(
-                "selectionchange",
-                handleSelectionChange,
-            );
+            for (const doc of documents) doc.removeEventListener('selectionchange', handleSelectionChange);
         };
     } catch (e) {
         console.error("Error setting up selection listener:", e);
@@ -398,7 +324,6 @@ export {
     getCurrentPage,
     getEpubReaderPage,
     navigateToPage,
-    getSelectedText,
     ensureReaderInitialized,
     addSelectionChangeListener,
     getSelectedTextAsTextSelection,

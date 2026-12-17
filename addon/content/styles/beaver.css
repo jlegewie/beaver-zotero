@@ -4111,6 +4111,22 @@
     font-size: 0.85rem;
 }
 
+.beaver-root .source-button.quote-chip {
+    gap: 3px;
+}
+
+.beaver-root .source-button.live-quote {
+    border-style: dashed;
+    border-color: var(--fill-tertiary);
+}
+
+.beaver-root .quote-glyph {
+    display: inline-block;
+    font: bold 19px/1 Georgia, serif;
+    transform: translateY(3px);
+    color: var(--fill-secondary);
+}
+
 [id^="beaver-pane-"] .source-citation {
     font-size: 0.8em;
     margin-left: 0.15em;

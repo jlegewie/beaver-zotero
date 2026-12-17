@@ -9,6 +9,7 @@
  * Lives in the esbuild bundle — must NOT import from react/store or Jotai.
  */
 
+import { captureReaderSelection } from '../runtime/readerSelection';
 import { captureReaderActionLocation } from '../runtime/readerActionLocation';
 import { resolveChatWindow } from '../runtime/navigation';
 
@@ -227,17 +228,13 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
     askItem.setAttribute('label', 'Ask Beaver');
     askItem.addEventListener('command', async () => {
         const readerLocation = captureReaderActionLocation(reader);
+        const selection = captureReaderSelection(reader);
         const mainWin = await resolveChatWindow(win);
         const eventBus = mainWin?.__beaverEventBus;
         if (!eventBus) return;
         eventBus.dispatchEvent(new mainWin.CustomEvent('readerSelectionAction', {
-            detail: { action: 'ask', text: '', readerItemID: reader.itemID, readerLocation },
+            detail: { action: 'ask', ...(selection ?? { text: '' }), readerItemID: reader.itemID, readerLocation },
         }));
-        setTimeout(() => {
-            eventBus.dispatchEvent(new mainWin.CustomEvent('focusInput', {
-                detail: {},
-            }));
-        }, 100);
     });
     popup.appendChild(askItem);
 

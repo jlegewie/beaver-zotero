@@ -8,7 +8,7 @@
  */
 
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
-import type { ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { ViewAttachment, QuoteAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 
 /**
  * Published with `KeptUnsentMessage[]` whenever kept messages change. A window
@@ -33,10 +33,11 @@ export interface UnsentDraft {
     collections: CollectionReference[];
     automaticCollections: CollectionReference[];
     views: ViewAttachment[];
+    quotes?: QuoteAttachment[];
     files: unknown[];
     /** External file keys of a draft rebuilt from a sent message; the window resolves them. */
     fileKeys?: string[];
-    readerAction: { item: UnsentItemRef; selection: unknown; location?: unknown } | null;
+    readerAction: { item: UnsentItemRef; quoteId?: string; location?: unknown } | null;
     /** The text combines several messages (`mergeUnsentDrafts`); whoever restores it tells the user. */
     merged?: boolean;
     /** Typed in a since-deleted chat: it goes only into an empty new chat's box, never another chat's. */
@@ -127,6 +128,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         collections: union(earlier.collections, later.collections, json),
         automaticCollections: union(earlier.automaticCollections, later.automaticCollections, json),
         views: union(earlier.views, later.views, json),
+        quotes: union(earlier.quotes ?? [], later.quotes ?? [], q => q.quote_id),
         files: union(earlier.files, later.files, json),
         fileKeys: union(earlier.fileKeys ?? [], later.fileKeys ?? [], String),
         readerAction: later.readerAction ?? earlier.readerAction,

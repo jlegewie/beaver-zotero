@@ -1,3 +1,4 @@
+import type { ReaderSelection } from '../../src/runtime/readerSelection';
 import type { ReaderActionLocation } from '../../src/runtime/readerActionLocation';
 import type { ActionTargetType } from '@beaver/agent-core/types/actions';
 
@@ -31,10 +32,8 @@ export interface BeaverEvents {
          *  is the collections-tree row type; `key` is set for saved searches. */
         views: { libraryId: number; type: string; name: string; key?: string }[];
     };
-    readerSelectionAction: {
+    readerSelectionAction: ReaderSelection & {
         action: 'explain' | 'ask';
-        text: string;
-        page?: number;
         readerItemID: number;
         readerLocation?: ReaderActionLocation;
     };

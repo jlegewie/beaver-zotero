@@ -696,7 +696,7 @@ const InputArea: React.FC<InputAreaProps> = ({
         if (waitsOnJob) return isStoppingJobs ? "Stopping the table fill…" : "Beaver continues once the table is filled";
         if (isLibraryTab) return "@ to add a source, / for actions";
         if (currentNoteItem) return "@ to add a source, / for actions";
-        return "@ to add a source, / for actions, drag to add annotations";
+        return "@ to add a source, / for actions, drag text or annotations";
     }
 
     const webSearchTooltipContent = isWebSearchAllowed
@@ -815,7 +815,7 @@ const InputArea: React.FC<InputAreaProps> = ({
             {/* Message attachments — absent entirely when nothing is attached.
                 Hidden during approval: the message cannot be sent until the
                 decision is made. */}
-            {!hideAttachmentMenu && !isAwaitingApproval && <MessageAttachmentDisplay />}
+            {!hideAttachmentMenu && !isAwaitingApproval && <MessageAttachmentDisplay sending={isSending} />}
 
             <SearchMenu
                 menuItems={slashMenuItems}

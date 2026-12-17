@@ -3,8 +3,11 @@ import { getPref } from '../../../src/utils/prefs';
 import { ZoteroIcon, ZOTERO_ICONS } from '../icons/ZoteroIcon';
 import { CSSItemTypeIcon, CSSIcon } from '../icons/zotero';
 import { isValidAnnotationType, type ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
-import { addItemToCurrentMessageItemsAtom, addItemsToCurrentMessageItemsAtom, addViewsToCurrentMessageAtom, currentMessageFiltersAtom } from '../../atoms/messageComposition';
-import { useSetAtom, useAtomValue } from 'jotai';
+import { selectionFromAnnotation } from '../../../src/runtime/readerSelection';
+import { toQuoteAttachment } from '../../types/attachments/converters';
+import { getCurrentReader } from '../../utils/readerUtils';
+import { readerTextSelectionAtom, attachQuoteAtom, addItemToCurrentMessageItemsAtom, addItemsToCurrentMessageItemsAtom, addViewsToCurrentMessageAtom, currentMessageFiltersAtom } from '../../atoms/messageComposition';
+import { useSetAtom, useAtomValue, useStore } from 'jotai';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
 import { useAttachExternalFiles } from '../../hooks/useAttachExternalFiles';
 import { importActionAtom, stageActionPillAtom } from '../../atoms/actions';
@@ -16,6 +19,15 @@ import { SettingsIcon } from '../icons/icons';
 import { VIEW_ROW_DRAG_TYPE } from '../../../src/utils/zoteroSelection';
 import { viewToAttachment, type ViewSelection } from '../../utils/zoteroReferences';
 import { viewChipDisplay } from '../agentRuns/requestChips/RequestChipPrimitives';
+
+function draggedAnnotations(transfer: DataTransfer): any[] {
+    try {
+        const entries = JSON.parse(transfer.getData('zotero/annotation'));
+        return Array.isArray(entries) ? entries.filter(entry => Number.isSafeInteger(entry?.attachmentItemID)) : [];
+    } catch {
+        return [];
+    }
+}
 
 interface DragDropWrapperProps {
     children: React.ReactNode;
@@ -77,11 +89,12 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
     overlayBorderRadius = 6
 }) => {
     // Drag and drop states
+    const store = useStore();
     const [objectIcon, setObjectIcon] = useState<string | null>(null);
     const [isDragging, setIsDragging] = useState(false);
     const [dragError, setDragError] = useState<string | null>(null);
     const [dragCount, setDragCount] = useState<number>(0);
-    const [dragType, setDragType] = useState<'item' | 'annotation' | 'collection' | 'view' | 'file' | null>(null);
+    const [dragType, setDragType] = useState<'item' | 'annotation' | 'quote' | 'collection' | 'view' | 'file' | null>(null);
     // The first dragged saved search or view, for the overlay's icon and name.
     const [draggedView, setDraggedView] = useState<ViewAttachment | null>(null);
     const dragErrorTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -181,6 +194,39 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
         }
     }
 
+    // The reader uses the annotation flavor for both saved highlights and
+    // unsaved selections. Only saved annotations have an item key.
+    const showAnnotationDrag = (transfer: DataTransfer) => {
+        const entries = draggedAnnotations(transfer);
+        const first = entries[0];
+        if (!first) return;
+        if (!isValidAnnotationType(first.type)) {
+            showErrorMessage('Annotation type not supported');
+            return;
+        }
+        setObjectIcon(getObjectIcon(first.type));
+        setIsDragging(true);
+        setDragType(!first.id && first.text ? 'quote' : 'annotation');
+        setDragCount(entries.length);
+    };
+
+    // For selections longer than two pages Zotero supplies only plain text.
+    // Never infer a source from matching text dragged from another document.
+    const plainReaderDrag = (transfer: DataTransfer) => {
+        if (!transfer.types.includes('text/plain') || transfer.types.includes('zotero/annotation')) return null;
+        const document = (transfer as any).mozSourceNode?.ownerDocument;
+        const live = store.get(readerTextSelectionAtom);
+        if (!document || !live || live.content_kind !== 'pdf') return null;
+        const reader = getCurrentReader();
+        const internal = reader?._internalReader;
+        if (![internal?._primaryView, internal?._secondaryView].some(view =>
+            view?._iframeWindow?.document === document && view._selectionRanges?.length > 2)) return null;
+        const ref = Zotero.Items.getLibraryAndKeyFromID(reader.itemID);
+        if (!ref || ref.key !== live.source.zotero_key || ref.libraryID !== live.source.library_id
+            || !store.get(searchableLibraryIdsAtom).includes(ref.libraryID)) return null;
+        return live;
+    };
+
     // Handle drag events
     const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         e.preventDefault();
@@ -189,7 +235,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
         const itemCount = e.dataTransfer.types.includes('zotero/item')
             ? e.dataTransfer.getData('zotero/item').split(',').length
             : e.dataTransfer.types.includes('zotero/annotation')
-            ? JSON.parse(e.dataTransfer.getData('zotero/annotation')).length
+            ? draggedAnnotations(e.dataTransfer).length
             : 0;
 
         if (itemCount > maxAddAttachmentToMessage) {
@@ -210,26 +256,12 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
             e.dataTransfer.dropEffect = 'copy';
         }
             
-        // Handle Zotero annotations
-        if (e.dataTransfer.types.includes('zotero/annotation')) {
-            try {
-                const annotationData = JSON.parse(e.dataTransfer.getData('zotero/annotation'));
-                if (annotationData && annotationData.length > 0) {
-                    const annotationType = annotationData[0].type;
-                    if(isValidAnnotationType(annotationType)) {
-                        setObjectIcon(getObjectIcon(annotationType));
-                        setIsDragging(true);
-                        setDragType('annotation');
-                        setDragCount(annotationData.length);
-                    }
-                    else {
-                        setObjectIcon(ZOTERO_ICONS.ANNOTATION);
-                        setDragError("Annotation type not supported");
-                    }
-                }
-            } catch (error) {
-                console.error("Error parsing annotation data:", error);
-            }
+        if (plainReaderDrag(e.dataTransfer)) {
+            e.dataTransfer.dropEffect = 'copy';
+            setIsDragging(true);
+            setDragType('quote');
+        } else if (e.dataTransfer.types.includes('zotero/annotation')) {
+            showAnnotationDrag(e.dataTransfer);
         }
         
         // Handle Zotero collections
@@ -313,7 +345,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
         const itemCount = e.dataTransfer.types.includes('zotero/item')
             ? e.dataTransfer.getData('zotero/item').split(',').length
             : e.dataTransfer.types.includes('zotero/annotation')
-            ? JSON.parse(e.dataTransfer.getData('zotero/annotation')).length
+            ? draggedAnnotations(e.dataTransfer).length
             : 0;
         
         if (itemCount > maxAddAttachmentToMessage) {
@@ -323,26 +355,12 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
             return;
         }
         
-        // Handle Zotero annotations
-        if (e.dataTransfer.types.includes('zotero/annotation')) {
-            try {
-                const annotationData = JSON.parse(e.dataTransfer.getData('zotero/annotation'));
-                if (annotationData && annotationData.length > 0) {
-                    const annotationType = annotationData[0].type;
-                    if(isValidAnnotationType(annotationType)) {
-                        setObjectIcon(getObjectIcon(annotationType));
-                        setIsDragging(true);
-                        setDragType('annotation');
-                        setDragCount(annotationData.length);
-                    }
-                    else {
-                        setObjectIcon(ZOTERO_ICONS.ANNOTATION);
-                        setDragError("Annotation type not supported");
-                    }
-                }
-            } catch (error) {
-                console.error("Error parsing annotation data:", error);
-            }
+        if (plainReaderDrag(e.dataTransfer)) {
+            e.dataTransfer.dropEffect = 'copy';
+            setIsDragging(true);
+            setDragType('quote');
+        } else if (e.dataTransfer.types.includes('zotero/annotation')) {
+            showAnnotationDrag(e.dataTransfer);
         }
         
         // Handle Zotero collections
@@ -483,7 +501,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
         const itemCount = e.dataTransfer.types.includes('zotero/item')
             ? e.dataTransfer.getData('zotero/item').split(',').length
             : e.dataTransfer.types.includes('zotero/annotation')
-            ? JSON.parse(e.dataTransfer.getData('zotero/annotation')).length
+            ? draggedAnnotations(e.dataTransfer).length
             : 0;
 
         if (itemCount > maxAddAttachmentToMessage) {
@@ -549,21 +567,50 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
             return;
         }
 
+        const live = plainReaderDrag(e.dataTransfer);
+        if (live) {
+            const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
+            if (normalize(live.text) !== normalize(e.dataTransfer.getData('text/plain'))) {
+                showErrorMessage('Selection changed. Drag the passage again.');
+                return;
+            }
+            store.set(attachQuoteAtom, live);
+            return;
+        }
+
         // Handle Zotero annotations
         if (e.dataTransfer.types.includes("zotero/annotation")) {
-            const annotationData = JSON.parse(e.dataTransfer.getData('zotero/annotation'));
-            for (const data of annotationData) {
-                const attachment = Zotero.Items.get(data.attachmentItemID);
-                if (!attachment) continue;
-                const item = await Zotero.Items.getByLibraryAndKeyAsync(attachment.libraryID, data.id);
-                // Skip if item is not an annotation or has an invalid annotation type
-                if(!item || !item.isAnnotation() || !isValidAnnotationType(item.annotationType)) return;
-                // Add the annotation to the current message items
-                await addItemToCurrentMessageItems(item);
+            const entries = draggedAnnotations(e.dataTransfer);
+            if (!entries.length) return showErrorMessage('Unable to read the selection');
+            for (const data of entries) {
+                const ref = Zotero.Items.getLibraryAndKeyFromID(data.attachmentItemID);
+                if (!ref || !store.get(searchableLibraryIdsAtom).includes(ref.libraryID)) {
+                    showErrorMessage('The source library is unavailable or excluded');
+                    continue;
+                }
+                if (!data.id) {
+                    try {
+                        const selection = selectionFromAnnotation(data);
+                        const source = Zotero.Items.get(data.attachmentItemID);
+                        const quote = source && selection && toQuoteAttachment(source, selection, 'manual');
+                        if (quote) {
+                            store.set(attachQuoteAtom, quote);
+                            continue;
+                        }
+                    } catch {
+                        // The reader can close or its source disappear mid-drag.
+                    }
+                    showErrorMessage('Unable to attach this selection');
+                    continue;
+                }
+                const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryID, data.id);
+                if (item && item.isAnnotation() && isValidAnnotationType(item.annotationType)) {
+                    await addItemToCurrentMessageItems(item);
+                }
             }
             return;
         }
-        
+
         // Handle OS file drops (files from disk become external file attachments)
         if (isFileDrag(e.dataTransfer)) {
             const files = getDroppedFiles(e.dataTransfer);
@@ -634,7 +681,9 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                         </div>
                     )}
                     <div className="text-lg">
-                        {dragType === 'annotation'
+                        {dragType === 'quote'
+                            ? 'Drop here to attach quote'
+                            : dragType === 'annotation'
                             ? `Drop here to add ${dragCount} annotation${dragCount !== 1 ? 's' : ''}`
                             : dragType === 'collection'
                             ? `Drop here to filter by ${dragCount} collection${dragCount !== 1 ? 's' : ''}`

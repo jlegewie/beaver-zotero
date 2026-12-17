@@ -314,6 +314,33 @@ describe('retry via synchronous truncation', () => {
                 makeRun("live", { status: "in_progress" }),
             );
         });
+        it('keeps a canceled copy when quote access changes during retry truncation', async () => {
+            const quote = {
+                type: 'quote', source: { library_id: 1, library_ref: 'u', zotero_key: 'ABCD2345' },
+                origin: 'manual', content_kind: 'pdf', text: 'quoted', quote_id: crypto.randomUUID(),
+            } as const;
+            const before = Zotero.Beaver;
+            const libraries = Zotero.Libraries;
+            (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+            (Zotero as any).Beaver = { ...before, libraryScopeInitialized: true, searchableLibraryIds: [1] };
+            onTestFinished(() => { (Zotero as any).Beaver = before; (Zotero as any).Libraries = libraries; });
+            chatStore().set(activeRunAtom, null);
+            chatStore().set(threadRunsAtom, [makeRun('live', {
+                status: 'error', user_prompt: { content: 'Explain', attachments: [quote] },
+            })]);
+            chatStore().set(threadAdmissionAtom, { threadId: 'thread-1', tailRunId: 'live', activity: { state: 'idle', run_id: null } });
+            truncateMock.mockImplementationOnce(async () => {
+                Zotero.Beaver!.searchableLibraryIds = [];
+                return okReport(['live']);
+            });
+            await store.set(autoRetryErroredRunAtom, 'live');
+            expect(truncateMock).toHaveBeenCalledOnce();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(store.get(threadRunsAtom)).toMatchObject([{
+                status: 'canceled', user_prompt: { content: 'Explain', attachments: [quote] },
+            }]);
+        });
+
         it("retries a local failure while a persisted successor is running", async () => {
             chatStore().set(threadRunsAtom, [makeRun("a"), makeRun("local", { status: "error" })]);
             chatStore().set(activeRunAtom, makeRun("live", { status: "in_progress" }));
@@ -1562,6 +1589,27 @@ describe('retry via synchronous truncation', () => {
         expect(truncateMock).toHaveBeenCalledWith('thread-1', ['a', 'b'], null);
         expect(threadRunIds()).toEqual([]);
         expect(sentRequest().user_prompt.content).toBe('prompt for a');
+    });
+
+    it.each(['automatic', 'manual'])('keeps the original turn on %s retry when the quoted group is unavailable', async mode => {
+        const quote = {
+            type: 'quote', source: { library_id: 7, library_ref: 'g42', zotero_key: 'ABCD2345' },
+            origin: 'manual', content_kind: 'pdf', text: 'passage', quote_id: crypto.randomUUID(),
+        } as const;
+        // The old local ID belongs to an accessible library here. It cannot
+        // replace the portable identity of the missing group.
+        const before = Zotero.Beaver;
+        (Zotero as any).Beaver = { ...before, libraryScopeInitialized: true, searchableLibraryIds: [7] };
+        onTestFinished(() => { (Zotero as any).Beaver = before; });
+        chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('failed', {
+            status: 'error', user_prompt: { content: 'Explain', attachments: [quote] },
+        })]);
+        if (mode === 'automatic') await store.set(autoRetryErroredRunAtom, 'failed');
+        else await store.set(regenerateFromRunAtom, { runId: 'failed' });
+        expect(threadRunIds()).toEqual(['a', 'failed']);
+        expect(truncateMock).not.toHaveBeenCalled();
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(store.get(isWSChatPendingAtom)).toBe(false);
     });
 
     describe('auto-retry', () => {
