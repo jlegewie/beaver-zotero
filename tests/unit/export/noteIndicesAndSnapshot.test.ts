@@ -47,6 +47,26 @@ describe('assignNotePlacements with repeated footnotes', () => {
 });
 
 describe('buildCitationSnapshot', () => {
+    it('omits private provenance without losing page coordinates or changing chat history', () => {
+        const citation: Citation = {
+            citation_id: 'a',
+            resolved_ref: { kind: 'zotero', library_ref: 'u', library_id: 1, zotero_key: 'AAAAAAAA' },
+            origin: { account_id: 'user-1', local_user_key: 'profile-a', extract_schema_version: '4' },
+            locations: [{ part_id: 's1', page_idx: 0, origin: 'b', boxes: [[1, 2, 3, 4]] }],
+        };
+        const key = 'zotero:u-AAAAAAAA:s1';
+        const snapshot = buildCitationSnapshot({
+            blocks: [{ type: 'markdown', markdown: '<citation id="u-AAAAAAAA" loc="s1"/>' }],
+            citationsByKey: { [key]: citation },
+            externalReferences: {},
+            externalItemMapping: {},
+        });
+
+        expect(snapshot.citationsByKey[key]).not.toHaveProperty('origin');
+        expect(snapshot.citationsByKey[key].locations?.[0].origin).toBe('b');
+        expect(citation.origin?.local_user_key).toBe('profile-a');
+    });
+
     it('keeps only the metadata and external references the blocks cite', () => {
         const cited: Citation = { citation_id: 'a', resolved_ref: { kind: 'external', external_id: 'W9' } };
         const other: Citation = { citation_id: 'b' };

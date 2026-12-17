@@ -10,7 +10,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 import type { AgentRun, ModelMessage } from '@beaver/agent-core/agents/types';
 import { collectCitationKeys, getCitationMarkerBaseKeys } from '@beaver/agent-core/citations/atoms';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
-import { getCitationKey, type Citation } from '@beaver/agent-core/types/citations';
+import { getCitationKey, type Citation, type CitationOrigin } from '@beaver/agent-core/types/citations';
 
 function makeRun(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -129,20 +129,20 @@ describe('loadThreadRuns', () => {
         ]);
     });
 
-    it('keeps Word origin scoped to its saved citation without changing lookup or marker keys', async () => {
+    it('keeps provenance scoped to each saved citation without changing lookup or marker keys', async () => {
         const unbound: Citation = {
             citation_id: 'c1',
             resolved_ref: { kind: 'zotero', library_id: 1, library_ref: 'u', zotero_key: 'ITEM0001' },
         };
-        const bound: Citation = {
-            ...unbound,
-            word_origin: { account_id: 'user-1', local_user_key: 'profile-a' },
-        };
+        const origin: CitationOrigin = { account_id: 'user-1', local_user_key: 'profile-a' };
+        const bound = { ...unbound, origin };
+        const passage = { ...bound, origin: { ...origin, extract_schema_version: '4' } };
         const { citations } = await loadThreadRuns('thread-1', {
             history: {
                 runs: [
                     makeRun('run-1', { metadata: { citations: [unbound] } }),
                     makeRun('run-2', { metadata: { citations: [bound] } }),
+                    makeRun('run-3', { metadata: { citations: [passage] } }),
                 ],
                 agent_actions: null,
             },
@@ -151,10 +151,36 @@ describe('loadThreadRuns', () => {
         expect(citations).toStrictEqual([
             { ...unbound, run_id: 'run-1' },
             { ...bound, run_id: 'run-2' },
+            { ...passage, run_id: 'run-3' },
         ]);
-        expect(getCitationKey(citations[1])).toBe(getCitationKey(citations[0]));
-        expect(collectCitationKeys(citations[1])).toEqual(collectCitationKeys(citations[0]));
-        expect(getCitationMarkerBaseKeys(citations[1])).toEqual(getCitationMarkerBaseKeys(citations[0]));
+        for (const citation of citations.slice(1)) {
+            expect(getCitationKey(citation)).toBe(getCitationKey(unbound));
+            expect(collectCitationKeys(citation)).toEqual(collectCitationKeys(unbound));
+            expect(getCitationMarkerBaseKeys(citation)).toEqual(getCitationMarkerBaseKeys(unbound));
+        }
+    });
+
+    it('does not infer provenance from legacy fields, raw tags or run metadata', async () => {
+        const legacy = {
+            citation_id: 'old',
+            resolved_ref: { kind: 'zotero', library_id: 1, zotero_key: 'ITEM0001' },
+            word_origin: { account_id: 'user-1', local_user_key: 'profile-a' },
+            raw_tag: '<citation id="1-ITEM0001" local_user_key="profile-b"/>',
+        } as const;
+        const metadata = {
+            origin: legacy.word_origin,
+            citations: [
+                legacy,
+                { citation_id: 'invalid', invalid: true },
+                { citation_id: 'external', resolved_ref: { kind: 'external' as const, external_id: 'W1' } },
+            ],
+        };
+        const { citations } = await loadThreadRuns('thread-1', {
+            history: { runs: [makeRun('run-1', { metadata })], agent_actions: null },
+        });
+
+        expect(citations.map(citation => citation.citation_id)).toEqual(['old', 'invalid', 'external']);
+        for (const citation of citations) expect(citation).not.toHaveProperty('origin');
     });
 
     it('invokes the handler once per tool-return part, in run and message order', async () => {

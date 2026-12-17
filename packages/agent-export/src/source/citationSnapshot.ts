@@ -6,7 +6,7 @@
  * host stays proportional to the exported content.
  */
 
-import type { Citation } from '@beaver/agent-core/types/citations';
+import { withoutCitationOrigin, type Citation } from '@beaver/agent-core/types/citations';
 import {
     baseCitationKey,
     CITATION_TAG_PATTERN,
@@ -65,7 +65,7 @@ export function buildCitationSnapshot(input: CitationSnapshotInput): CitationSna
         for (const key of keys) {
             const citation = input.citationsByKey[key];
             if (!citation) continue;
-            citationsByKey[key] = citation;
+            citationsByKey[key] = withoutCitationOrigin(citation);
             for (const metaRef of [getRequestedRef(citation), getResolvedRef(citation)]) {
                 if (metaRef?.kind === 'external') externalIds.add(metaRef.external_id);
             }

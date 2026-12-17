@@ -200,6 +200,15 @@ export interface WebPageCitation {
     icon?: string;
 }
 
+/** Private provenance supplied by the backend when it can verify the resolving Zotero profile. */
+export interface CitationOrigin {
+    /** Authenticated Beaver account at resolution time. */
+    account_id: string;
+    local_user_key: string;
+    /** Present only when the cited passage traces to one known extraction schema version. */
+    extract_schema_version?: string;
+}
+
 /**
  * V2 self-contained citation (mirrors the backend Citation model).
  *
@@ -219,11 +228,8 @@ export interface Citation {
     resolved_ref?: CitationRef;
     /** Owning bibliographic item, when known; not part of citation identity. */
     parent_ref?: ZoteroCitationRef;
-    /** Beaver account and resolving Zotero profile for Word insertion. Never infer these from the current session. */
-    word_origin?: {
-        account_id: string;
-        local_user_key: string;
-    };
+    /** Independent of citation identity. Never infer missing provenance from the current session. */
+    origin?: CitationOrigin;
     /** Kind of object the citation resolved to. */
     citation_type?: CitationType;
     content_kind?: ContentKind;
@@ -264,6 +270,13 @@ export interface Citation {
 
 /** A citation entry in the cited-sources list, with its thread-scoped marker. */
 export type CitedSource = Citation & { numericCitation: string | null };
+
+/** Keep account and profile identifiers out of exports and diagnostics, including older wire data. */
+export function withoutCitationOrigin(citation: Citation): Citation {
+    if (!('origin' in citation) && !('word_origin' in citation)) return citation;
+    const { origin: _origin, word_origin: _legacy, ...rest } = citation as Citation & { word_origin?: unknown };
+    return rest;
+}
 
 /**
  * A run's citations as the client keeps them: stamped with the run's id, and

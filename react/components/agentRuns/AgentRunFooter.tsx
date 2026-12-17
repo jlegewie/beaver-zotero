@@ -15,7 +15,7 @@ import { copyResponseMarkdown } from '../../utils/exportSource';
 import CopyButton from '../ui/buttons/CopyButton';
 import { citationMapAtom, citationsByRunIdAtom, citationKeyToMarkerAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import { CitedSource, getCitationKey } from '@beaver/agent-core/types/citations';
+import { CitedSource, getCitationKey, withoutCitationOrigin } from '@beaver/agent-core/types/citations';
 import { messageSourcesVisibilityAtom, toggleMessageSourcesVisibilityAtom, setMessageSourcesVisibilityAtom } from '../../atoms/messageUIState';
 import { allRunsAtom, mergeRunToolResults, resumeChainAtom } from '@beaver/agent-core/run-state/atoms';
 import { sumChainUsage } from '@beaver/agent-core/run-state/runResumeHelpers';
@@ -292,7 +292,7 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
     };
 
     const copyCitationMetadata = async () => {
-        await copyToClipboard(JSON.stringify(runCitations, null, 2));
+        await copyToClipboard(JSON.stringify(runCitations.map(withoutCitationOrigin), null, 2));
     };
 
     const threadReadOnly = useAtomValue(threadReadOnlyAtom);

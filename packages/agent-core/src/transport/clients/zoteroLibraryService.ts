@@ -337,16 +337,12 @@ export function isZoteroOffline(error: unknown): boolean {
 // Connection state
 // =============================================================================
 
-/**
- * What the backend knows about this user's provider connection.
- *
- * Returned by both `getStatus` and `keepAlive`. `provider` is the only field
- * that is always meaningful: everything else describes a connection, so it is
- * null when there is none.
- */
+/** Provider state and backend capabilities returned by both `getStatus` and `keepAlive`. */
 export interface ZoteroProviderStatus {
     /** Whether a Zotero is currently connected to the backend for this user. */
     provider: 'connected' | 'absent';
+    /** Whether the backend enables `prepare_citation`, independent of provider connectivity. */
+    prepare_citation_enabled?: boolean;
     /**
      * Discriminates the Zotero install serving this user, so a client can tell
      * "still the same one" from "a different machine answered". Null when
