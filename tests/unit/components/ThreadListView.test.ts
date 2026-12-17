@@ -169,7 +169,7 @@ describe('the sidebar chat list', () => {
         vi.stubGlobal('Zotero', { ...Zotero, Prompt: { confirm }, Beaver: { db: { chatDrafts: { changeFirstMessages: discard } } } });
         try {
             render();
-            const labels = () => [...container.querySelectorAll('.new-chat-draft')].map(row => row?.textContent);
+            const labels = () => [...container.querySelectorAll('[data-draft-id] .history-row-main')].map(row => row?.textContent);
             expect(labels()).toEqual(['Question D', 'Question C', 'Question B']);
             const toggle = container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!;
             expect(toggle.textContent).toBe('Show all (4)');
@@ -201,15 +201,29 @@ describe('the sidebar chat list', () => {
         expect(container.querySelector('.history-row-main')).toBeNull();
     });
 
-    it('deletes a first message without opening it or deleting a chat', async () => {
+    it('moves keyboard focus to Undo without opening the draft or deleting a chat', async () => {
         const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, preview: 'A question' };
         mocks.records = [first];
         mocks.history = makeHistory({ pinned: [], groups: [] });
         const discard = vi.fn(() => [{ record: first }]);
         (Zotero as any).Beaver = { db: { chatDrafts: { changeFirstMessages: discard } } };
-        render();
+        // Mount Undo in response to the deletion, as DraftStatus does outside the list.
+        const ListWithUndo = () => {
+            const [deleted, setDeleted] = React.useState<typeof first[]>([]);
+            React.useEffect(() => { mocks.setDeleted.mockImplementationOnce(setDeleted); }, []);
+            return React.createElement(React.Fragment, null,
+                React.createElement(ThreadListView),
+                deleted.length > 0 && React.createElement('div', { className: 'draft-deleted' },
+                    React.createElement('button', null, 'Undo')));
+        };
+        act(() => root.render(React.createElement(ListWithUndo)));
         expect(container.textContent).not.toContain('No chats yet');
-        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
+        const button = container.querySelector<HTMLButtonElement>('.history-row[data-draft-id="new"] .history-row-action-danger')!;
+        expect(button.title).toBe('Delete draft');
+        expect(button.getAttribute('aria-label')).toBe('Delete draft: A question');
+        button.focus();
+        await act(async () => button.click());
+        expect(document.activeElement?.textContent).toBe('Undo');
         expect(discard).toHaveBeenCalledWith([first], 'discard');
         expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual([first]);
         expect(mocks.openDraft).not.toHaveBeenCalled();

@@ -139,7 +139,7 @@ it('marks the new chat drafts heading once for multiple drafts', () => {
     })));
     render();
     const group = container.querySelector('section[aria-label="New chat drafts"]')!;
-    expect(group.querySelectorAll('.new-chat-draft')).toHaveLength(2);
+    expect(group.querySelectorAll('.history-row-nav[data-draft-id] .history-row-action-danger')).toHaveLength(2);
     expect(group.querySelectorAll('.thread-draft-icon')).toHaveLength(1);
     expect(group.querySelector('.beaver-window-nav-group-label .thread-draft-icon')).not.toBeNull();
 });

@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useSetAtom, useStore } from 'jotai';
 import HistoryRow, { type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
-import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import type { ChatDraft } from '../../../src/services/threads/chatDrafts';
 import { deletedDraftsAtom } from '../../atoms/threadList';
 import { newThreadAtom } from '../../atoms/threads';
 import { draftSourceName } from '../../utils/draftSources';
 import { eventManager } from '../../events/eventManager';
-import { CancelIcon } from '../icons/icons';
+import { DeleteIcon } from '../icons/icons';
 import DraftIcon from '../icons/DraftIcon';
 
 const PREVIEW_LIMIT = 3;
@@ -47,22 +47,20 @@ function DraftRow({ record, density, onOpened, onDelete }: Pick<Props, 'density'
     };
 
     return (
-        <div data-draft-id={record.id} className="new-chat-draft">
-            <HistoryRow
-                density={density}
-                className="flex-1"
-                name={name}
-                ariaLabel={`Resume new chat draft, ${name}`}
-                onOpen={open}
-            />
-            <IconButton
-                icon={CancelIcon}
-                variant="ghost-secondary"
-                ariaLabel={`Delete draft: ${name}`}
-                title="Delete draft"
-                onClick={onDelete}
-            />
-        </div>
+        <HistoryRow
+            density={density}
+            rowAttributes={{ 'data-draft-id': record.id }}
+            name={name}
+            ariaLabel={`Resume new chat draft, ${name}`}
+            onOpen={open}
+            quickActions={[{
+                label: 'Delete draft',
+                ariaLabel: `Delete draft: ${name}`,
+                icon: DeleteIcon,
+                onClick: onDelete,
+                danger: true,
+            }]}
+        />
     );
 }
 
@@ -85,10 +83,11 @@ export default function DraftGroup({ drafts, searching, density, onOpened, group
         }) !== 0) return;
         const drafts = Zotero.Beaver.db.chatDrafts;
         if (!await drafts.changeFirstMessages(records, 'discard')) return;
-        setDeleted(previous => [...previous, ...records]);
-        if (event.detail === 0) doc.defaultView?.requestAnimationFrame(() => {
-            doc.querySelector<HTMLButtonElement>('.draft-deleted button')?.focus();
-        });
+        const showUndo = () => setDeleted(previous => [...previous, ...records]);
+        if (event.detail !== 0) return showUndo();
+        // The next animation frame can run before React mounts the Undo button.
+        flushSync(showUndo);
+        doc.querySelector<HTMLButtonElement>('.draft-deleted button')?.focus();
     };
 
     return (

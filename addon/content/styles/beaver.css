@@ -5058,28 +5058,6 @@
     transform: translateY(-0.5px);
 }
 
-[id^="beaver-pane-"] .new-chat-draft {
-    display: flex;
-    align-items: center;
-}
-
-[id^="beaver-pane-"] .new-chat-draft:is(:hover, :focus-within) .history-row {
-    background-color: var(--history-row-hover);
-}
-
-/* Match the target and inset of the other history actions. Detailed rows
-   have an additional 4px outer margin. */
-[id^="beaver-pane-"] .new-chat-draft > .icon-only {
-    width: 24px;
-    height: 24px;
-    margin: 0;
-    margin-inline-end: 4px;
-}
-
-[id^="beaver-pane-"] .new-chat-draft .history-row-detailed + .icon-only {
-    margin-inline-end: 8px;
-}
-
 [id^="beaver-pane-"] .draft-deleted {
     display: flex;
     align-items: center;
