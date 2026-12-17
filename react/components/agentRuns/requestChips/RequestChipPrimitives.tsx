@@ -73,7 +73,7 @@ const tableChipIcon = (
     </span>
 );
 
-const MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH = 160;
+const MAX_PASSAGE_PREVIEW_LENGTH = 160;
 
 /**
  * Makes a chip removable. Passed only while the parent message is being
@@ -175,6 +175,13 @@ const filterGlyph = (
     <CSSIcon name="filter" className="icon-16 scale-60 mt-015 -ml-1" style={{ fill: 'var(--fill-tertiary)' }} />
 );
 
+function compactQuoteSource(source: string): string {
+    const limit = 40;
+    if (source.length <= limit) return source;
+    const year = source.match(/ \d{4}$/)?.[0] ?? '';
+    return source.slice(0, limit - year.length).trimEnd() + '…' + year;
+}
+
 /** Live passages become durable quotes when clicked or submitted. */
 export function QuoteChip({ quote, onAttach, remove }: {
     quote: QuoteAttachment;
@@ -183,11 +190,15 @@ export function QuoteChip({ quote, onAttach, remove }: {
 }) {
     const text = quote.text.trim().replace(/\s+/g, ' ');
     const page = quote.page_label || quote.page;
-    const title = quote.parent_item?.title || quote.attachment?.title || quote.attachment?.filename;
-    const source = title || (quote.content_kind === 'snapshot' ? 'Snapshot' : quote.content_kind.toUpperCase());
+    const parent = quote.parent_item;
+    // Prefer the file's own label over the placeholder for an unnamed parent.
+    const source = parent?.display_name?.trim().replace(/^Unknown Author(?: \d{4})?$/, '')
+        || parent?.title?.trim() || quote.attachment?.title?.trim() || quote.attachment?.filename?.trim()
+        || (quote.content_kind === 'snapshot' ? 'Snapshot' : quote.content_kind.toUpperCase());
     const excerpt = truncateText(text, 22);
     const pageLabel = page ? `(p.${page})` : '';
-    const sourceLabel = pageLabel ? `${source} ${pageLabel}` : source;
+    const heading = onAttach ? 'Text Selection' : `From ${compactQuoteSource(source)}`;
+    const pageSuffix = pageLabel ? ` ${pageLabel}` : '';
     const reveal = () => {
         const navigation = getHost().navigation;
         if (navigation?.openQuote) void navigation.openQuote(quote);
@@ -198,15 +209,14 @@ export function QuoteChip({ quote, onAttach, remove }: {
     return (
         <ChipShell
             className={onAttach ? 'quote-chip live-quote' : 'quote-chip'}
-            ariaLabel={`${onAttach ? 'Keep selection' : openLabel}, ${excerpt}, ${sourceLabel}`}
+            ariaLabel={`${onAttach ? 'Keep selection' : openLabel}, ${excerpt}, ${source}${pageSuffix}`}
             icon={icon}
             label={excerpt}
             trailing={pageLabel && <span className="whitespace-nowrap">{pageLabel}</span>}
             popup={{
                 icon,
-                title: sourceLabel,
-                subtitle: { text: truncateText(text, 260) },
-                status: onAttach ? { label: 'Follows your selection and is included when you send' } : null,
+                title: heading + pageSuffix,
+                subtitle: { text: truncateText(text, MAX_PASSAGE_PREVIEW_LENGTH) },
                 action: onAttach ? { icon: PinIcon, label: 'Click to keep this quote' } : { icon: FileViewIcon, label: openLabel },
             }}
             onClick={onAttach ?? reveal}
@@ -294,7 +304,7 @@ export function buildAnnotationChipPopup({
 }): ChipPopupContent {
     const icon = ANNOTATION_ICON_BY_TYPE[annotationType] || ZOTERO_ICONS.ANNOTATION;
     const typeLabel = ANNOTATION_TEXT_BY_TYPE[annotationType] || 'Annotation';
-    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH) : '';
+    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_PASSAGE_PREVIEW_LENGTH) : '';
     return {
         icon: <ZoteroIcon icon={icon} size={16} style={color ? { color } : undefined} />,
         title: typeLabel,
