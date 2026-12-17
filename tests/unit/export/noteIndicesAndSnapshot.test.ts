@@ -51,7 +51,7 @@ describe('buildCitationSnapshot', () => {
         const citation: Citation = {
             citation_id: 'a',
             resolved_ref: { kind: 'zotero', library_ref: 'u', library_id: 1, zotero_key: 'AAAAAAAA' },
-            origin: { account_id: 'user-1', local_user_key: 'profile-a', extract_schema_version: '4' },
+            origin: { local_user_key: 'profile-a', zotero_user_id: '42', extract_schema_version: '4' },
             locations: [{ part_id: 's1', page_idx: 0, origin: 'b', boxes: [[1, 2, 3, 4]] }],
         };
         const key = 'zotero:u-AAAAAAAA:s1';

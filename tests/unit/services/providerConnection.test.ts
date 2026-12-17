@@ -13,6 +13,10 @@ import { setTransportConfig } from '@beaver/agent-core/transport/config';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { ClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
 
+import {
+    buildZoteroInstanceWire, observeZoteroSyncIdentity, watchZoteroInstance,
+} from '../../../src/services/zoteroInstanceWire';
+
 const OriginalWebSocket = (globalThis as any).WebSocket;
 
 class TestWebSocket {
@@ -238,6 +242,54 @@ describe('ProviderConnection', () => {
             const auth = await captureAuthMessage(() => conn.connect());
 
             expect(auth.extract_schema_versions).toEqual(extractSchemaVersions);
+        });
+
+        it('keeps a retained URI ID unconfirmed when reconnecting during an account switch', async ({ onTestFinished }) => {
+            const runner = { enabled: true };
+            const Notifier = { registerObserver: vi.fn(), unregisterObserver: vi.fn() };
+            const Prefs = { registerObserver: vi.fn(), unregisterObserver: vi.fn() };
+            const account: { zoteroSyncIdentity?: ReturnType<typeof observeZoteroSyncIdentity> } = {};
+            vi.stubGlobal('Zotero', {
+                Beaver: { account }, Sync: { Runner: runner }, Notifier, Prefs,
+                Users: { getLocalUserKey: () => 'install', getCurrentUserID: () => 42, getCurrentUsername: () => 'old' },
+            });
+            const identity = account.zoteroSyncIdentity = observeZoteroSyncIdentity();
+            const { notify } = Notifier.registerObserver.mock.calls[0][0];
+            setClientIdentityProvider(() => ({
+                frontendVersion: '1', clientType: 'zotero-plugin', clientFeatures: [],
+                zoteroInstance: buildZoteroInstanceWire([]),
+            }), watchZoteroInstance);
+            const conn = new ProviderConnection('https://api.example.com', {});
+            onTestFinished(() => {
+                conn.close();
+                identity.dispose();
+                vi.unstubAllGlobals();
+            });
+
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.zotero_instance).toMatchObject({ user_id: '42', sync_enabled: true, account_name: 'old' });
+            const first = TestWebSocket.instances[0];
+            first.onmessage?.({ data: JSON.stringify({ event: 'ready' }) });
+            await vi.advanceTimersByTimeAsync(0);
+
+            runner.enabled = false;
+            notify('delete', 'api-key', []);
+            expect(first.close).toHaveBeenCalledTimes(1);
+            // Before the reconnect, the new login sets credentials and waits
+            // for confirmation while the library still has its prior user ID.
+            runner.enabled = true;
+            notify('modify', 'api-key', []);
+            await vi.advanceTimersByTimeAsync(2000);
+            const second = TestWebSocket.instances[1];
+            second.emitOpen();
+            await vi.advanceTimersByTimeAsync(50);
+            const next = JSON.parse(second.send.mock.calls[0][0]).zotero_instance;
+            expect(next).toMatchObject({ local_user_key: 'install', user_id: '42', sync_enabled: false });
+            expect(next).not.toHaveProperty('account_name');
+
+            runner.enabled = false;
+            notify('delete', 'api-key', []);
+            expect(second.close).not.toHaveBeenCalled();
         });
 
         it('re-resolves the identity provider on a second connect attempt', async () => {

@@ -23,6 +23,7 @@ import {
 } from "@beaver/agent-core/transport/connectionFailure";
 import { registerZoteroSupabaseStorage } from "./zoteroSupabaseStorage";
 import { registerZoteroClientIdentity } from "./zoteroClientIdentity";
+import { observeZoteroSyncIdentity } from "./zoteroInstanceWire";
 import { openCookieSocket, prepareServiceRealm } from "../runtime/realm";
 import { getPref, setPref } from "../utils/prefs";
 import { libraryRefForLibraryID } from "../utils/libraryIdentity";
@@ -169,6 +170,7 @@ export class InstanceAccount {
             }
         },
     };
+    zoteroSyncIdentity?: ReturnType<typeof observeZoteroSyncIdentity>;
     readonly realtime: InstanceRealtime;
     readonly auth: SupabaseClient["auth"];
     readonly client: SupabaseClient;
@@ -251,6 +253,7 @@ export class InstanceAccount {
 
     start(): void {
         if (this.authSubscription || this.disposed) return;
+        this.zoteroSyncIdentity = observeZoteroSyncIdentity();
         if (typeof Services !== "undefined" && Services.obs?.addObserver) {
             Services.obs.addObserver(
                 this.networkObserver,
@@ -1003,6 +1006,8 @@ export class InstanceAccount {
             );
             this.observingNetwork = false;
         }
+        this.zoteroSyncIdentity?.dispose();
+        this.zoteroSyncIdentity = undefined;
         this.authSubscription?.unsubscribe();
         this.endRestore();
         this.listeners.clear();

@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-vi.mock('../../../src/services/zoteroInstanceWire', () => ({ buildZoteroInstanceWire: () => ({ local_user_key: 'test', index_scope_refs: [] }) }));
+vi.mock('../../../src/services/zoteroInstanceWire', () => ({
+    buildZoteroInstanceWire: () => ({ local_user_key: 'test', index_scope_refs: [] }),
+    watchZoteroInstance: () => vi.fn(),
+}));
 import { registerZoteroClientIdentity } from '../../../src/services/zoteroClientIdentity';
 import { resolveClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
 import { EPUB_SCHEMA_VERSION } from '@beaver/agent-core/extract/document/epub/schema';

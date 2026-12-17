@@ -202,9 +202,10 @@ export interface WebPageCitation {
 
 /** Private provenance supplied by the backend when it can verify the resolving Zotero profile. */
 export interface CitationOrigin {
-    /** Authenticated Beaver account at resolution time. */
-    account_id: string;
+    /** The resolving installation, even when multiple installations share a Zotero account. */
     local_user_key: string;
+    /** Signed-in Zotero account at resolution, independent of the Beaver owner of the run. */
+    zotero_user_id?: string;
     /** Present only when the cited passage traces to one known extraction schema version. */
     extract_schema_version?: string;
 }

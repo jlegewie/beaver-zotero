@@ -11,17 +11,18 @@ const customModel = () => ({
 
 describe('redactSecrets', () => {
     it('removes citation provenance from live and saved diagnostics without touching other origins', () => {
-        const origin = { account_id: 'user-1', local_user_key: 'profile-a' };
+        const origin = { local_user_key: 'profile-a', zotero_user_id: '42', extract_schema_version: '4' };
+        const legacy = { account_id: 'user-1', local_user_key: 'profile-b' };
         const citation = { citation_id: 'c1', locations: [{ origin: 'b' }] };
         const state = {
             citationMetadata: [{ ...citation, origin }],
-            threadRuns: [{ metadata: { citations: [{ ...citation, word_origin: origin }] } }],
+            threadRuns: [{ metadata: { citations: [{ ...citation, origin: legacy }, { ...citation, word_origin: legacy }] } }],
             user_prompt: { origin: { kind: 'first_run' } },
         };
 
         expect(redactSecrets(state)).toEqual({
             citationMetadata: [citation],
-            threadRuns: [{ metadata: { citations: [citation] } }],
+            threadRuns: [{ metadata: { citations: [citation, citation] } }],
             user_prompt: state.user_prompt,
         });
         expect(state.citationMetadata[0].origin).toBe(origin);

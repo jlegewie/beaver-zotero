@@ -83,10 +83,10 @@ it.each(['run_complete', 'run_citations'] as const)('preserves citation and coor
     const citation: Citation = {
         citation_id: 'c1',
         resolved_ref: { kind: 'zotero', library_id: 2, library_ref: 'g123', zotero_key: 'ITEM0001' },
-        origin: { account_id: 'user-1', local_user_key: 'profile-a', extract_schema_version: '4' },
+        origin: { local_user_key: 'profile-a', zotero_user_id: '42', extract_schema_version: '4' },
         locations: [{ part_id: 's1', page_idx: 0, boxes: [[1, 2, 3, 4]], origin: 'b' }],
     };
-    const payload = { run_id: 'run-1', citations: [citation] };
+    const payload = { run_id: 'run-1', user_id: 'beaver-owner', citations: [citation] };
     if (event === 'run_complete') {
         await callbacks.onRunComplete({ event, ...payload, usage: null, cost: null, agent_actions: null });
     } else {

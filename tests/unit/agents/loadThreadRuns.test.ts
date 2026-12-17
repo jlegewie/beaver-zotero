@@ -134,24 +134,28 @@ describe('loadThreadRuns', () => {
             citation_id: 'c1',
             resolved_ref: { kind: 'zotero', library_id: 1, library_ref: 'u', zotero_key: 'ITEM0001' },
         };
-        const origin: CitationOrigin = { account_id: 'user-1', local_user_key: 'profile-a' };
+        const origin: CitationOrigin = { local_user_key: 'profile-a' };
         const bound = { ...unbound, origin };
-        const passage = { ...bound, origin: { ...origin, extract_schema_version: '4' } };
-        const { citations } = await loadThreadRuns('thread-1', {
+        const passage = { ...bound, origin: { ...origin, zotero_user_id: '42', extract_schema_version: '4' } };
+        const otherInstall = { ...bound, origin: { local_user_key: 'profile-b', zotero_user_id: '42' } };
+        const { citations, runs } = await loadThreadRuns('thread-1', {
             history: {
                 runs: [
                     makeRun('run-1', { metadata: { citations: [unbound] } }),
                     makeRun('run-2', { metadata: { citations: [bound] } }),
-                    makeRun('run-3', { metadata: { citations: [passage] } }),
+                    makeRun('run-3', { user_id: 'saved-owner', metadata: { citations: [passage] } }),
+                    makeRun('run-4', { metadata: { citations: [otherInstall] } }),
                 ],
                 agent_actions: null,
             },
         });
 
+        expect(runs.map(run => run.user_id)).toEqual(['user-1', 'user-1', 'saved-owner', 'user-1']);
         expect(citations).toStrictEqual([
             { ...unbound, run_id: 'run-1' },
             { ...bound, run_id: 'run-2' },
             { ...passage, run_id: 'run-3' },
+            { ...otherInstall, run_id: 'run-4' },
         ]);
         for (const citation of citations.slice(1)) {
             expect(getCitationKey(citation)).toBe(getCitationKey(unbound));
@@ -175,10 +179,15 @@ describe('loadThreadRuns', () => {
                 { citation_id: 'external', resolved_ref: { kind: 'external' as const, external_id: 'W1' } },
             ],
         };
-        const { citations } = await loadThreadRuns('thread-1', {
-            history: { runs: [makeRun('run-1', { metadata })], agent_actions: null },
+        // An older response missing the run owner must remain unbound even if
+        // an account ID is present on a legacy citation.
+        const saved = makeRun('run-1', { metadata });
+        Reflect.deleteProperty(saved, 'user_id');
+        const { citations, runs } = await loadThreadRuns('thread-1', {
+            history: { runs: [saved], agent_actions: null },
         });
 
+        expect(runs[0]).not.toHaveProperty('user_id');
         expect(citations.map(citation => citation.citation_id)).toEqual(['old', 'invalid', 'external']);
         for (const citation of citations) expect(citation).not.toHaveProperty('origin');
     });
