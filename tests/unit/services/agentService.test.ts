@@ -147,7 +147,7 @@ async function completeConnect(
     const initialCount = MockWebSocket.instances.length;
     const connectPromise = service.connect(request, callbacks, frontendVersion);
 
-    // connect() awaits getAuthToken() (which awaits the mocked supabase
+    // connect() awaits getWSAuthToken() (which awaits the mocked supabase
     // session) before `new WebSocket(...)` runs, so we need to flush the
     // microtask queue before the new socket instance appears.
     for (let i = 0; i < 20 && MockWebSocket.instances.length === initialCount; i++) {
@@ -635,6 +635,36 @@ describe('AgentService reconnect handling', () => {
         const secondSocket = await completeConnect(service, secondCallbacks, request);
         expect(secondSocket).not.toBe(socket);
         expect(secondCallbacks.onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['session_error', { error: { name: 'AuthRetryableFetchError' } }, 'retryable_fetch'],
+        ['no_session', { data: { session: null } }, undefined],
+        ['account_changed', Object.assign(new Error('private error'), { code: 'ACCOUNT_CHANGED' }), undefined],
+        ['unexpected', Object.assign(new Error('private error'), { name: 'private name' }), 'other'],
+    ] as const)('reports %s without copying raw SDK errors', async (reason, result, type) => {
+        if (result instanceof Error) mockSupabase.auth.getSession.mockRejectedValueOnce(result);
+        else mockSupabase.auth.getSession.mockResolvedValueOnce(result);
+        const service = new AgentService('https://api.example.com');
+        const error = await service.connect({ type: 'chat' } as AgentRunRequest, createCallbacks()).catch(e => e);
+        expect(error.evidence.auth).toMatchObject({
+            auth_stage: 'get_session', auth_failure_reason: reason, auth_error_type: type,
+        });
+        expect(JSON.stringify(error.evidence)).not.toContain('private');
+        expect(MockWebSocket.instances).toHaveLength(0);
+    });
+
+    it('distinguishes an explicit refresh failure from an implicit session refresh', async () => {
+        mockSupabase.auth.getSession.mockResolvedValueOnce({
+            data: { session: { access_token: 'old', expires_at: Math.floor(Date.now() / 1000) + 10 } },
+        });
+        mockSupabase.auth.refreshSession.mockResolvedValueOnce({ error: { name: 'AuthApiError' } });
+        const service = new AgentService('https://api.example.com');
+        await expect(service.connect({ type: 'chat' } as AgentRunRequest, createCallbacks())).rejects.toMatchObject({
+            evidence: { auth: {
+                auth_stage: 'refresh_session', auth_failure_reason: 'refresh_failed', auth_error_type: 'auth_api',
+            } },
+        });
     });
 
     it('identifies a timeout that occurs while checking the auth session', async () => {

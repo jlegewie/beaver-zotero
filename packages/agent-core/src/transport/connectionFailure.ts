@@ -7,6 +7,8 @@
  * check, and keeps ambiguous causes explicitly tentative.
  */
 
+import type { AuthEvidence } from './authTelemetry';
+
 export type ConnectionFailureStage =
     | 'auth'
     | 'opening'
@@ -24,6 +26,7 @@ export interface ConnectionFailureEvidence {
     timedOut: boolean;
     navigatorOnline: boolean | null;
     errorName?: string;
+    auth?: AuthEvidence;
     /** How long the socket had been open when the failure was observed (null if it never opened). */
     wsUptimeMs?: number | null;
     /**

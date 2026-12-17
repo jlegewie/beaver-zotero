@@ -114,7 +114,21 @@ describe('supabaseClient auth lock reload handling', () => {
         module.supabase.auth;
 
         expect(mockCreateClient).toHaveBeenCalledTimes(1);
-        expect(mockCreateClient.mock.calls[0][2].auth.storage).toBe(registeredStorage);
+        const storage = mockCreateClient.mock.calls[0][2].auth.storage as typeof registeredStorage;
+        const { authSnapshot } = await import('@beaver/agent-core/transport/authTelemetry');
+        const read = createDeferred<string>();
+        registeredStorage.getItem.mockReturnValue(read.promise);
+        const pending = storage.getItem('session');
+        const snapshot = () => authSnapshot({ stage: 'get_session' }, 'timeout');
+        expect(snapshot().auth_activity).toBe('storage_read');
+        read.resolve('stored');
+        await expect(pending).resolves.toBe('stored');
+        expect(snapshot().auth_activity).toBeUndefined();
+        expect(registeredStorage.getItem).toHaveBeenCalledWith('session');
+        await storage.setItem('session', 'rotated');
+        expect(registeredStorage.setItem).toHaveBeenCalledWith('session', 'rotated');
+        await storage.removeItem('session');
+        expect(registeredStorage.removeItem).toHaveBeenCalledWith('session');
     });
 
     it('creates the client with the configured project URL and anon key, and pins them', async () => {

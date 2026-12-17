@@ -1025,9 +1025,7 @@ export function createInstanceAccount(): InstanceAccount {
     registerZoteroSupabaseStorage();
     setSupabaseAuthPolicy({ forceAutoRefresh: false });
     const lifetime = new AbortController();
-    setSupabaseFetchAdapter((input, init) =>
-        fetch(input, { ...init, signal: init?.signal ?? lifetime.signal }),
-    );
+    setSupabaseFetchAdapter(fetch, lifetime.signal);
     const service = new InstanceAccount(supabase, () => lifetime.abort());
     setCredentialAdapter({
         auth: service.auth,
