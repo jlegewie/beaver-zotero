@@ -8,7 +8,9 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 }));
 
 import type { AgentRun, ModelMessage } from '@beaver/agent-core/agents/types';
+import { collectCitationKeys, getCitationMarkerBaseKeys } from '@beaver/agent-core/citations/atoms';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
+import { getCitationKey, type Citation } from '@beaver/agent-core/types/citations';
 
 function makeRun(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -125,6 +127,34 @@ describe('loadThreadRuns', () => {
             { citation_id: 'c2', run_id: 'run-1' },
             { citation_id: 'c3', run_id: 'run-3' },
         ]);
+    });
+
+    it('keeps Word origin scoped to its saved citation without changing lookup or marker keys', async () => {
+        const unbound: Citation = {
+            citation_id: 'c1',
+            resolved_ref: { kind: 'zotero', library_id: 1, library_ref: 'u', zotero_key: 'ITEM0001' },
+        };
+        const bound: Citation = {
+            ...unbound,
+            word_origin: { account_id: 'user-1', local_user_key: 'profile-a' },
+        };
+        const { citations } = await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', { metadata: { citations: [unbound] } }),
+                    makeRun('run-2', { metadata: { citations: [bound] } }),
+                ],
+                agent_actions: null,
+            },
+        });
+
+        expect(citations).toStrictEqual([
+            { ...unbound, run_id: 'run-1' },
+            { ...bound, run_id: 'run-2' },
+        ]);
+        expect(getCitationKey(citations[1])).toBe(getCitationKey(citations[0]));
+        expect(collectCitationKeys(citations[1])).toEqual(collectCitationKeys(citations[0]));
+        expect(getCitationMarkerBaseKeys(citations[1])).toEqual(getCitationMarkerBaseKeys(citations[0]));
     });
 
     it('invokes the handler once per tool-return part, in run and message order', async () => {

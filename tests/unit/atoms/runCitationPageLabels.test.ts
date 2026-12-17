@@ -33,6 +33,7 @@ vi.mock('../../../src/services/agentDataProvider', () => ({}));
 import type { Setter } from 'jotai';
 import type { WSRunCitationsEvent, WSRunCompleteEvent } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import type { Citation } from '@beaver/agent-core/types/citations';
 import { citationsAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { abandonActiveRunLocallyAtom, createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
@@ -73,6 +74,25 @@ describe('run citation page labels', () => {
             expect(store.get(pageLabelsByAttachmentIdAtom)).toEqual({ 101: { 1: '1302' } });
         });
     });
+});
+
+it.each(['run_complete', 'run_citations'] as const)('preserves Word origin on %s', async (event) => {
+    preloadPageLabelsForCitations.mockResolvedValue({});
+    chatStore().set(citationsAtom, []);
+    const callbacks = createWSCallbacks(chatStore().set, shownSession());
+    const citation: Citation = {
+        citation_id: 'c1',
+        resolved_ref: { kind: 'zotero', library_id: 2, library_ref: 'g123', zotero_key: 'ITEM0001' },
+        word_origin: { account_id: 'user-1', local_user_key: 'profile-a' },
+    };
+    const payload = { run_id: 'run-1', citations: [citation] };
+    if (event === 'run_complete') {
+        await callbacks.onRunComplete({ event, ...payload, usage: null, cost: null, agent_actions: null });
+    } else {
+        await callbacks.onRunCitations?.({ event, ...payload });
+    }
+
+    expect(store.get(citationsAtom)).toStrictEqual([{ ...citation, run_id: 'run-1' }]);
 });
 
 const CITATION = {

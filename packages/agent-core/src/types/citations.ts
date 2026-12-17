@@ -219,6 +219,11 @@ export interface Citation {
     resolved_ref?: CitationRef;
     /** Owning bibliographic item, when known; not part of citation identity. */
     parent_ref?: ZoteroCitationRef;
+    /** Beaver account and resolving Zotero profile for Word insertion. Never infer these from the current session. */
+    word_origin?: {
+        account_id: string;
+        local_user_key: string;
+    };
     /** Kind of object the citation resolved to. */
     citation_type?: CitationType;
     content_kind?: ContentKind;
