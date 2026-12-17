@@ -1,6 +1,7 @@
 import { createClient, AuthApiError, type SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseConfig, markSupabaseConfigInUse } from './config';
 import { logger } from '../platform/logger';
+import { authLockAcquired, authLockReleased, trackAuthActivity } from './authTelemetry';
 import { guardTokenRefreshFetch } from './tokenRefreshFetch';
 
 /**
@@ -37,10 +38,12 @@ export function setSupabaseStorageAdapter(adapter: SupabaseStorageAdapter): void
 }
 
 let fetchAdapter: typeof fetch | undefined;
+let lifetimeSignal: AbortSignal | undefined;
 /** Optional host-lifetime cancellation for SDK network requests. */
-export function setSupabaseFetchAdapter(value: typeof fetch): void {
+export function setSupabaseFetchAdapter(value: typeof fetch, lifetime?: AbortSignal): void {
     if (supabaseInstance) throw new Error('Supabase fetch adapter must be set before first use');
     fetchAdapter = value;
+    lifetimeSignal = lifetime;
 }
 
 /** How the auth client's token-refresh ticker is driven. */
@@ -231,6 +234,7 @@ async function acquireAuthLock<T>(
         logger(`Auth lock: Acquired "${name}" after waiting ${waitTime}ms`);
     }
 
+    authLockAcquired(authLock.queue);
     try {
         const result = await fn();
         // Log when auto-refresh operations complete — helps diagnose silent token failures
@@ -242,6 +246,7 @@ async function acquireAuthLock<T>(
         handleAuthError(error, name);
         throw error;
     } finally {
+        authLockReleased();
         releaseLock(lockToken);
     }
 }
@@ -397,12 +402,16 @@ function createSupabaseClient(): SupabaseClientInstance {
     const baseFetch: typeof fetch = fetchAdapter ?? ((input, init) => fetch(input, init));
 
     const client = createClient(url, anonKey, {
-        global: { fetch: guardTokenRefreshFetch(baseFetch) },
+        global: { fetch: guardTokenRefreshFetch(baseFetch, lifetimeSignal) },
         auth: {
             persistSession: true,
             autoRefreshToken: true,
             detectSessionInUrl: false,
-            storage: sessionStorage,
+            storage: {
+                getItem: key => trackAuthActivity('storage_read', () => sessionStorage.getItem(key)),
+                setItem: (key, value) => trackAuthActivity('storage_write', () => sessionStorage.setItem(key, value)),
+                removeItem: key => trackAuthActivity('storage_remove', () => sessionStorage.removeItem(key)),
+            } satisfies SupabaseStorageAdapter,
             // Mutex-based lock to prevent concurrent token refresh operations
             lock: acquireAuthLock
         }

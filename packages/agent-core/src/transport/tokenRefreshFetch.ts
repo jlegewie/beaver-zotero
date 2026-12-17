@@ -1,15 +1,6 @@
-/**
- * Keeps a saved session through token-refresh failures that do not come from
- * the auth server rejecting the refresh token.
- *
- * auth-js deletes the stored session on every refresh error it does not
- * classify as a network failure, and it only treats a failed request and
- * HTTP 502/503/504 as one. A 500 or 429 from the auth server, or an HTML page
- * from a proxy, firewall or CDN in front of it, therefore signs the user out,
- * although none of them says the refresh token is invalid. Throwing from
- * `fetch` turns these into `AuthRetryableFetchError`, which keeps the session
- * and lets the next refresh attempt try again.
- */
+import { beginRefreshRequest, trackAuthActivity } from './authTelemetry';
+
+const REFRESH_TIMEOUT_MS = 10_000;
 
 /** Statuses that say nothing about the refresh token: retry them. */
 const RETRYABLE_CLIENT_STATUSES = new Set([408, 425, 429]);
@@ -43,16 +34,54 @@ export function isAuthServerRejection(response: Response): boolean {
 }
 
 /**
- * Wrap `baseFetch` so a refresh-token request either resolves with a response
- * auth-js may act on, or rejects like a network failure.
+ * Bound the complete refresh grant, including a response that stalls after
+ * headers. Reject inside fetch so auth-js keeps the saved session and owns
+ * retries. Only a JSON rejection goes through its invalid-token handling.
  */
-export function guardTokenRefreshFetch(baseFetch: typeof fetch): typeof fetch {
+export function guardTokenRefreshFetch(baseFetch: typeof fetch, lifetime?: AbortSignal): typeof fetch {
     return async (url, init) => {
-        const response = await baseFetch(url, init);
-        if (response.ok || !isTokenRefreshRequest(url) || isAuthServerRejection(response)) {
-            return response;
+        if (!isTokenRefreshRequest(url)) {
+            const send = () => baseFetch(url, lifetime && !init?.signal ? { ...init, signal: lifetime } : init);
+            return requestUrl(url).includes('/auth/v1/') ? trackAuthActivity('other_auth_fetch', send) : send();
         }
-        const contentType = response.headers.get('content-type') || 'no content type';
-        throw new TypeError(`Token refresh failed with HTTP ${response.status} (${contentType}); keeping the saved session`);
+
+        const controller = new AbortController();
+        const request = beginRefreshRequest();
+        let timedOut = false;
+        let failure: 'network' | 'body' | 'http' = 'network';
+        const abort = () => controller.abort();
+        const caller = init?.signal ?? (url as { signal?: AbortSignal }).signal;
+        const signals = [caller, lifetime];
+        const cancelled = new Promise<never>((_, reject) => {
+            controller.signal.addEventListener('abort', () => reject(new TypeError('Token refresh aborted')));
+        });
+        for (const signal of signals) {
+            if (signal?.aborted) abort();
+            else signal?.addEventListener('abort', abort);
+        }
+        const timer = setTimeout(() => {
+            timedOut = true;
+            abort();
+        }, REFRESH_TIMEOUT_MS);
+        try {
+            if (controller.signal.aborted) return await cancelled;
+            const response = await Promise.race([baseFetch(url, { ...init, signal: controller.signal }), cancelled]);
+            request.headers(response.status);
+            if (!response.ok && !isAuthServerRejection(response)) {
+                failure = 'http';
+                throw new TypeError(`Token refresh failed with HTTP ${response.status}`);
+            }
+            // Drain a copy of the small grant so the SDK can still read the original.
+            failure = 'body';
+            await Promise.race([response.clone().arrayBuffer(), cancelled]);
+            request.finish(response.ok ? undefined : 'http');
+            return response;
+        } catch (error) {
+            request.finish(timedOut ? 'timeout' : controller.signal.aborted ? 'aborted' : failure);
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            for (const signal of signals) signal?.removeEventListener('abort', abort);
+        }
     };
 }
