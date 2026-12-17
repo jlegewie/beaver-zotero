@@ -29,6 +29,7 @@ import { ActionExecutionError, actionError, assertLibraryNotExcluded, toExecuteR
 import { extractCitationReferences } from './extractCitationReferences';
 import { checkNoteMarkdownCitations, INVALID_NOTE_CITATION_CODE, renderNoteMarkdown, wrapNewNoteHtml } from './noteCitationRendering';
 import { resolveCreateNoteParent } from './resolveCreateNoteParent';
+import { rethrowWithDatabaseError, validateWithDatabaseErrors } from './zoteroDatabaseError';
 
 
 /**
@@ -95,7 +96,9 @@ export interface CreateNoteResultData {
  * Resolves the target library, parent item, and collection.
  * Returns the user's preference for this tool.
  */
-async function validateCreateNoteAction(
+const validateCreateNoteAction = validateWithDatabaseErrors(validateCreateNote);
+
+async function validateCreateNote(
     request: ActionValidateRequest
 ): Promise<WSAgentActionValidateResponse> {
     const start = Date.now();
@@ -827,7 +830,8 @@ async function executeCreateNoteAction(
     // Only the execute request can authoritatively associate this mutation
     // with a run. MCP/HTTP executions intentionally omit run_id.
     return toExecuteResponse(request.request_id, 'executeCreateNoteAction',
-        () => applyCreateNote(request.action_data as CreateNoteApplyData, ctx, request.operation, { runId: request.run_id, timing, readBack }),
+        () => applyCreateNote(request.action_data as CreateNoteApplyData, ctx, request.operation, { runId: request.run_id, timing, readBack })
+            .catch(rethrowWithDatabaseError),
         () => timing);
 }
 
