@@ -3,11 +3,12 @@ import { selectedTableTabItemID, TABLE_TAB_TYPE } from '../../src/ui/tableTabCon
 import { getContextWindow } from '../runtime/windowRuntime';
 import { useEffect, useRef, useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { readerTextSelectionAtom } from '../atoms/messageComposition';
-import { currentReaderAttachmentAtom, updateReaderAttachmentAtom, clearReaderAttachmentAtom, isReaderLibrarySearchable, addItemToCurrentMessageItemsAtom, currentMessageItemsAtom, notifyReaderLibraryExcludedAtom, updateTableTabContextAtom } from '../atoms/messageComposition';
+import { toQuoteAttachment } from '../types/attachments/converters';
+import { updateLiveQuoteAtom, readerActionContextAtom, currentReaderAttachmentAtom, updateReaderAttachmentAtom, clearReaderAttachmentAtom, isReaderLibrarySearchable, addItemToCurrentMessageItemsAtom, currentMessageItemsAtom, notifyReaderLibraryExcludedAtom, updateTableTabContextAtom } from '../atoms/messageComposition';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { addSelectionChangeListener, getCurrentReader, getSelectedTextAsTextSelection } from '../utils/readerUtils';
-import { isValidAnnotationType, TextSelection } from '@beaver/agent-core/types/attachments/apiTypes';
+import { isValidAnnotationType } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { ReaderSelection } from '../../src/runtime/readerSelection';
 import { isAuthenticatedAtom } from "../atoms/auth";
 import { isBeaverUIVisibleAtom } from '../atoms/ui';
 import {
@@ -45,6 +46,12 @@ async function waitForReaderByTabID(tabID: string, mainWindow: Window, timeoutMs
     }
 }
 
+// Only quote routes yield to fresh reader context. Annotation commands stay
+// associated with their original file until that attachment leaves the draft.
+function clearQuoteRoute() {
+    if (store.get(readerActionContextAtom)?.quoteId) store.set(readerActionContextAtom, null);
+}
+
 /**
  * Tracks the currently active Zotero reader tab: the open attachment
  * (`currentReaderAttachmentAtom`), its text selection
@@ -67,10 +74,9 @@ export function useReaderTabSelection() {
     const clearReaderAttachment = useSetAtom(clearReaderAttachmentAtom);
     const updateTableTabContext = useSetAtom(updateTableTabContextAtom);
     const notifyReaderLibraryExcluded = useSetAtom(notifyReaderLibraryExcludedAtom);
-    const setReaderTextSelection = useSetAtom(readerTextSelectionAtom);
+    const setReaderTextSelection = useSetAtom(updateLiveQuoteAtom);
     const setCurrentMessageItems = useSetAtom(currentMessageItemsAtom);
     const addItemToCurrentMessageItems = useSetAtom(addItemToCurrentMessageItemsAtom);
-    const getValidation = useAtomValue(getItemValidationAtom);
 
     // Refs to store cleanup functions, the current reader instance, and mounted state
     const selectionCleanupRef = useRef<(() => void) | null>(null);
@@ -235,7 +241,7 @@ export function useReaderTabSelection() {
         }
 
         // Wait for the reader to be ready before setting initial selection and listener
-        waitForInternalReader(reader, async () => {
+        waitForInternalReader(reader, () => {
             // Check if this setup still owns the reader context after waiting
             if (!isActiveSetup()) {
                 logger(`useReaderTabSelection:setupReader: Reader changed after waitForInternalReader for ${reader.itemID}. Skipping setup.`);
@@ -244,67 +250,21 @@ export function useReaderTabSelection() {
 
             if (!canStillReadReader()) return;
 
-            // Get current selection and update state
-            const initialSelection = getSelectedTextAsTextSelection(reader);
-            logger(`useReaderTabSelection:setupReader: Initial selection for reader ${reader.itemID}: ${initialSelection?.text ? '"' + initialSelection.text + '"' : 'null'}`);
-            // Ensure the reader item is valid
-            const item = await Zotero.Items.getAsync(reader.itemID);
-            // Tracking can stop while the item loads (tab switched, Beaver
-            // closed). Re-check before touching state: a listener installed
-            // after teardown would never be removed, and the selection would
-            // belong to a reader the user already left.
-            if (!isActiveSetup()) {
-                logger(`useReaderTabSelection:setupReader: Reader ${reader.itemID} no longer active after item load. Skipping setup.`);
-                return;
-            }
-            if (item) {
-                const validation = getValidation(item);
-                if (isRejectedItemValidation(item, validation)) {
-                    logger(`useReaderTabSelection:setupReader: Reader ${reader.itemID} is rejected. Skipping setup.`);
-                    setReaderTextSelection(null);
-                    return;
-                }
-            }
-            if (!canStillReadReader()) return;
-
-            // Set the initial selection
-            setReaderTextSelection(initialSelection);
-
-            // Add new selection listener with initiallyHasSelection parameter based on initial selection
-            logger(`useReaderTabSelection:setupReader: Adding selection listener for reader ${reader.itemID}`);
-            selectionCleanupRef.current = addSelectionChangeListener(
-                reader, 
-                async (newSelection: TextSelection | null) => {
-                    // Ensure the event belongs to the setup that installed this
-                    // listener, not a later one for the same attachment
-                    if (isActiveSetup()) {
-                        logger(`useReaderTabSelection: Selection changed in reader ${reader.itemID}, updating selection to "${newSelection ? newSelection.text : 'null'}"`);
-                        // Ensure the reader item is valid
-                        const item = await Zotero.Items.getAsync(reader.itemID);
-                        // Re-check: tracking can stop while the item loads
-                        if (!isActiveSetup()) {
-                            logger(`useReaderTabSelection: Reader ${reader.itemID} no longer active after item load. Dropping selection.`);
-                            return;
-                        }
-                        if (item) {
-                            const validation = getValidation(item);
-                            if (isRejectedItemValidation(item, validation)) {
-                                logger(`useReaderTabSelection:setupReader: Reader ${reader.itemID} is rejected. Skipping setup.`);
-                                return;
-                            }
-                        }
-                        if (!canStillReadReader()) return;
-
-                        // Set the new selection
-                        setReaderTextSelection(newSelection);
-                    } else {
-                         logger(`useReaderTabSelection: Stale selection event received for reader ${reader.itemID}. Current reader ID is ${currentReaderIdRef.current}. Ignoring.`);
-                    }
-                },
-                // Gates the read itself, so an excluded library's text is never
-                // pulled out of the document — not just dropped afterwards.
-                () => isActiveSetup() && canStillReadReader(),
-            );
+            const item = store.get(currentReaderAttachmentAtom);
+            if (!item || item.id !== reader.itemID) return;
+            const update = (selection: ReaderSelection | null) => {
+                if (!isActiveSetup() || !canStillReadReader()) return;
+                const usable = selection && !isRejectedItemValidation(item, store.get(getItemValidationAtom)(item));
+                setReaderTextSelection(usable ? toQuoteAttachment(item, selection, 'automatic', reader.type) : null);
+            };
+            update(getSelectedTextAsTextSelection(reader));
+            selectionCleanupRef.current = addSelectionChangeListener(reader, selection => {
+                if (!isActiveSetup()) return;
+                // A deliberate new selection supersedes even a routed annotation.
+                // Merely switching tabs leaves its original document in place.
+                if (selection) store.set(readerActionContextAtom, null);
+                update(selection);
+            }, () => isActiveSetup() && canStillReadReader());
         });
 
     }, [detachActiveReader, clearReaderAttachment, notifyReaderLibraryExcluded, setReaderTextSelection, updateReaderAttachment, waitForInternalReader]); // Dependencies
@@ -364,6 +324,7 @@ export function useReaderTabSelection() {
                         const activeReader = Zotero.Reader.getByTabID(selectedTab.id);
                         if (activeReader && (activeReader as unknown) === currentReaderRef.current) return;
 
+                        clearQuoteRoute();
                         const transition = ++tabTransitionGeneration;
 
                         // Drop the previous reader's context BEFORE any await:
@@ -409,6 +370,7 @@ export function useReaderTabSelection() {
                         // Also takes a transition token, so a reader transition
                         // still in flight cannot set up a reader after the user
                         // has moved to a library or note tab.
+                        clearQuoteRoute();
                         ++tabTransitionGeneration;
                         const previousReader = detachActiveReader();
                         clearReaderAttachment();

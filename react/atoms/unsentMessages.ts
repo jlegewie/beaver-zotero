@@ -29,6 +29,8 @@ import {
     currentMessageItemsAtom,
     currentMessagePillsAtom,
     currentMessageViewsAtom,
+    currentMessageQuotesAtom,
+    samePassage,
     readComposerDraft,
     readerActionContextAtom,
 } from './messageComposition';
@@ -49,9 +51,10 @@ export function toUnsentDraft(draft: ComposerDraft): UnsentDraft {
         collections: [...draft.collections],
         automaticCollections: [...draft.automaticCollections],
         views: [...draft.views],
+        quotes: draft.quotes,
         files: [...draft.files],
         readerAction: readerAction
-            ? { item: itemRef(readerAction.item), selection: readerAction.selection, location: readerAction.location }
+            ? { item: itemRef(readerAction.item), quoteId: readerAction.quoteId, location: readerAction.location }
             : null,
     };
 }
@@ -159,6 +162,14 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
         set(currentMessageCollectionsAtom, [...collections, ...draft.collections.filter((collection) => !keys.has(JSON.stringify(collection)))]);
     }
 
+    if (draft.quotes?.length) {
+        const quotes = [...get(currentMessageQuotesAtom)];
+        for (const quote of draft.quotes) {
+            if (!quotes.some(q => samePassage(q, quote))) quotes.push(quote);
+        }
+        set(currentMessageQuotesAtom, quotes);
+    }
+
     const views = get(currentMessageViewsAtom);
     const viewKeys = new Set(views.map((view) => JSON.stringify(view)));
     const addedViews = draft.views.filter((view) => !viewKeys.has(JSON.stringify(view)));
@@ -173,7 +184,7 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
     if (readerAction && readerItem && !get(readerActionContextAtom)) {
         set(readerActionContextAtom, {
             item: readerItem,
-            selection: readerAction.selection as never,
+            quoteId: readerAction.quoteId,
             ...(readerAction.location ? { location: readerAction.location as never } : {}),
         });
     }

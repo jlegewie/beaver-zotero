@@ -1287,8 +1287,13 @@ describe("whose a message is, decided once at the click", () => {
     type Box = "empty" | "whitespace only" | "a draft with a slash action" | "a draft with a staged reader selection";
     const BOXES: Box[] = ["empty", "whitespace only", "a draft with a slash action", "a draft with a staged reader selection"];
 
+    const quote = {
+        type: 'quote' as const, quote_id: crypto.randomUUID(), origin: 'manual' as const,
+        source: { library_id: 1, library_ref: 'u', zotero_key: 'ABCDEFGH' },
+        text: 'a passage', page: 3, content_kind: 'pdf' as const,
+    };
     async function fillBox(box: Box) {
-        const { currentMessagePillsAtom, readerActionContextAtom } = await import("../../../react/atoms/messageComposition");
+        const { currentMessagePillsAtom, currentMessageQuotesAtom, updateLiveQuoteAtom } = await import("../../../react/atoms/messageComposition");
         const { isProfileLoadedAtom, localZoteroLibrariesAtom } = await import("../../../react/atoms/profile");
         const before = { loaded: store.get(isProfileLoadedAtom), libraries: store.get(localZoteroLibrariesAtom) };
         store.set(isProfileLoadedAtom, true);
@@ -1297,13 +1302,14 @@ describe("whose a message is, decided once at the click", () => {
             store.set(localZoteroLibrariesAtom, before.libraries);
             store.set(isProfileLoadedAtom, before.loaded);
             store.set(currentMessagePillsAtom, []);
-            store.set(readerActionContextAtom, null);
+            store.set(currentMessageQuotesAtom, []);
+            store.set(updateLiveQuoteAtom, null);
         });
         store.set(currentMessageContentAtom, box === "empty" ? "" : box === "whitespace only" ? "   " : "my draft");
         store.set(currentMessagePillsAtom, box === "a draft with a slash action" ? [{ command: "summarize" } as any] : []);
         store.set(currentMessageItemsAtom, box === "a draft with a staged reader selection" ? [item] : []);
-        store.set(readerActionContextAtom, box === "a draft with a staged reader selection" ? { item, selection: { text: "a passage", page: 3 } as any } : null);
-        return { currentMessagePillsAtom, readerActionContextAtom };
+        store.set(currentMessageQuotesAtom, box === 'a draft with a staged reader selection' ? [quote] : []);
+        return { currentMessagePillsAtom, currentMessageQuotesAtom, updateLiveQuoteAtom };
     }
 
     const sentRequest = () => connectMock.mock.calls.at(-1)![0];
@@ -1330,7 +1336,7 @@ describe("whose a message is, decided once at the click", () => {
                 expect(store.get(currentMessageContentAtom)).toBe("my draft");
                 expect(store.get(atoms.currentMessagePillsAtom)).toHaveLength(box === "a draft with a slash action" ? 1 : 0);
                 expect(store.get(currentMessageItemsAtom)).toEqual(box === "a draft with a staged reader selection" ? [item] : []);
-                expect(store.get(atoms.readerActionContextAtom)?.selection).toEqual(box === "a draft with a staged reader selection" ? { text: "a passage", page: 3 } : undefined);
+                expect(store.get(atoms.currentMessageQuotesAtom)).toEqual(box === "a draft with a staged reader selection" ? [quote] : []);
             }
         });
 
@@ -1357,16 +1363,43 @@ describe("whose a message is, decided once at the click", () => {
         expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "given back earlier" }), null, { silent: true });
     });
 
-    it.each(BOXES)("a reader action starts a new chat, whose empty box its source and selection go from, whatever the box held (%s)", async (box) => {
-        const { clearComposerAtom: clear } = await import("../../../react/atoms/messageComposition");
-        const atoms = await fillBox(box);
-        // The reader action's new chat empties the box, then stages the action's source.
-        store.set(clear);
-        store.set(currentMessageItemsAtom, [item]);
-        store.set(atoms.readerActionContextAtom, { item, selection: { text: "the action's passage", page: 5 } as any });
-        Zotero.Items = { ...(Zotero.Items ?? {}), loadDataTypes: vi.fn().mockResolvedValue(undefined) } as any;
-        expect(await store.set(sendWSMessageAtom, "Explain the selected passage")).toBe(true);
-        expect(sentRequest().user_prompt.attachments).toEqual([expect.objectContaining({ zotero_key: "BOXITEM1" })]);
-        expect(store.get(currentMessageItemsAtom)).toEqual([]);
+    it('sends distinct live and manual snapshots once without adding a source or legacy selection', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        store.set(currentMessageItemsAtom, []);
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => { (Zotero as any).Libraries = libraries; });
+        Object.assign(Zotero.Beaver!, { libraryScopeInitialized: true, searchableLibraryIds: [1] });
+        const live = { ...quote, quote_id: crypto.randomUUID(), text: 'new text', origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        const sending = store.set(sendWSMessageAtom, 'my draft', { fromComposer: true });
+        store.set(atoms.updateLiveQuoteAtom, null);
+        expect(await sending).toBe(true);
+        const prompt = sentRequest().user_prompt;
+        expect(prompt.attachments).toEqual([quote, live]);
+        expect(prompt.application_state?.reader_state?.text_selection).toBeUndefined();
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([]);
     });
+
+    it('leaves the draft untouched if multiple quotes together exceed the UTF-8 budget', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        const live = { ...quote, quote_id: crypto.randomUUID(), text: 'é'.repeat(32000), origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        expect(await store.set(sendWSMessageAtom, 'my draft', { fromComposer: true })).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe('my draft');
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([quote]);
+        expect(store.get(popupMessagesAtom).at(-1)?.title).toBe('Quoted text exceeds 64,000 bytes');
+        expect(connectMock).not.toHaveBeenCalled();
+    });
+
+    it('restores pinned and live passages together when a send is refused', async () => {
+        const atoms = await fillBox('a draft with a staged reader selection');
+        store.set(currentMessageItemsAtom, []);
+        const live = { ...quote, quote_id: crypto.randomUUID(), page: 4, origin: 'automatic' as const };
+        store.set(atoms.updateLiveQuoteAtom, live);
+        presence.claim('b', 't', getCredentialGeneration());
+        expect(await store.set(sendWSMessageAtom, 'my draft', { fromComposer: true })).toBe(false);
+        expect(store.get(atoms.currentMessageQuotesAtom)).toEqual([quote, live]);
+    });
+
 });

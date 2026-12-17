@@ -49,12 +49,12 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 it.each(['ask', 'explain'])('retains the originating paper and annotations for %s in another renderer', async (action) => {
     mocks.send.mockImplementation(async () => {
         expect(mocks.items).toEqual([attachment, annotation]);
-        expect(mocks.context).toEqual({ item: attachment, selection: null, location });
+        expect(mocks.context).toEqual({ item: attachment, location });
     });
     await mocks.handler({ action, annotationIds: ['ANNOTATION'], readerItemID: 42, readerLocation: location });
     await vi.runAllTimersAsync();
     expect(mocks.items).toEqual([attachment, annotation]);
-    expect(mocks.context).toEqual({ item: attachment, selection: null, location });
+    expect(mocks.context).toEqual({ item: attachment, location });
     expect(mocks.send).toHaveBeenCalledTimes(action === 'explain' ? 1 : 0);
 });
 

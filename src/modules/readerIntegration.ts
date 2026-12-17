@@ -11,7 +11,8 @@
  * Lives in the esbuild bundle — must NOT import from react/store or Jotai.
  */
 
-import { captureReaderActionLocation, getPdfSelectionPage, pdfPageFromIndex } from '../runtime/readerActionLocation';
+import { captureReaderSelection, type ReaderSelection } from '../runtime/readerSelection';
+import { captureReaderActionLocation } from '../runtime/readerActionLocation';
 import { resolveChatWindow } from '../runtime/navigation';
 
 // Module-level references for cleanup
@@ -31,39 +32,9 @@ function isSupportedAnnotationReaderType(type: unknown): boolean {
     return type === 'pdf';
 }
 
-/**
- * Extract the currently selected text from a reader, regardless of view type.
- */
-function getReaderSelectedText(reader: any): string | null {
-    try {
-        // EPUB and snapshot are DOM-based views that expose the selection through
-        // the content iframe's window selection rather than `_selectionRanges`.
-        if (reader?.type === 'epub' || reader?.type === 'snapshot') {
-            const selection = reader?._internalReader?._primaryView?._iframeWindow?.getSelection();
-            const text = selection?.toString();
-            return text && text.trim() ? text : null;
-        }
-        if (reader?.type === 'pdf') {
-            const ranges = reader?._internalReader?._primaryView?._selectionRanges;
-            if (ranges?.length > 0) {
-                const text = ranges.map((range: any) => range.text).join('\n\n');
-                return text || null;
-            }
-        }
-    } catch (_e) {
-        // Graceful fallback — no selection available
-    }
-    return null;
-}
-
-// ---------------------------------------------------------------------------
-// Event dispatch helper
-// ---------------------------------------------------------------------------
-
 async function dispatchReaderAction(
     action: 'explain' | 'ask',
-    text: string,
-    page: number | undefined,
+    selection: ReaderSelection,
     readerItemID: number,
     reader: any,
 ): Promise<void> {
@@ -73,7 +44,7 @@ async function dispatchReaderAction(
     if (!eventBus) return;
 
     eventBus.dispatchEvent(new win.CustomEvent('readerSelectionAction', {
-        detail: { action, text, page, readerItemID, readerLocation },
+        detail: { action, ...selection, readerItemID, readerLocation },
     }));
 }
 
@@ -86,15 +57,8 @@ function onRenderTextSelectionPopup(event: any): void {
 
     if (!isSupportedReaderType(reader?.type)) return;
 
-    const annotationText = params?.annotation?.text;
-    if (!annotationText) return;
-
-    // The popup's PDF annotation carries its 0-based page index in
-    // `position.pageIndex`. EPUB/snapshot selections have no PDF-style page
-    // (the reader position is captured downstream when the message is sent).
-    const page = reader.type === 'pdf'
-        ? pdfPageFromIndex(params.annotation.position?.pageIndex) ?? undefined
-        : undefined;
+    const selection = captureReaderSelection(reader, params?.annotation);
+    if (!selection) return;
     const readerItemID = reader?.itemID;
     if (!readerItemID) return;
 
@@ -117,7 +81,7 @@ function onRenderTextSelectionPopup(event: any): void {
     explainBtn.style.cssText = 'flex: 1;';
     explainBtn.textContent = 'Explain';
     explainBtn.addEventListener('click', () => {
-        void dispatchReaderAction('explain', annotationText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
+        void dispatchReaderAction('explain', selection, readerItemID, reader).catch((error) => Zotero.logError(error));
     });
 
     const askBtn = doc.createElement('button');
@@ -125,7 +89,7 @@ function onRenderTextSelectionPopup(event: any): void {
     askBtn.style.cssText = 'flex: 1;';
     askBtn.textContent = 'Ask...';
     askBtn.addEventListener('click', () => {
-        void dispatchReaderAction('ask', annotationText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
+        void dispatchReaderAction('ask', selection, readerItemID, reader).catch((error) => Zotero.logError(error));
     });
 
     row.appendChild(explainBtn);
@@ -145,33 +109,27 @@ function onCreateViewContextMenu(event: any): void {
 
     const readerItemID = reader?.itemID;
 
-    const selectedText = getReaderSelectedText(reader);
-
-    // Page (1-based) on which the PDF selection starts. EPUB/snapshot
-    // selections have no PDF-style page; their position is captured downstream.
-    const page = getPdfSelectionPage(reader) ?? undefined;
-
-    const hasSelection = !!selectedText && selectedText.length > 0;
+    const selection = captureReaderSelection(reader);
 
     // Flat items — append does not support submenu/groups nesting
     append(
         {
             label: 'Explain with Beaver',
-            disabled: !hasSelection,
+            disabled: !selection,
             persistent: true,
             onCommand: () => {
-                if (selectedText && readerItemID) {
-                    void dispatchReaderAction('explain', selectedText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
+                if (selection && readerItemID) {
+                    void dispatchReaderAction('explain', selection, readerItemID, reader).catch((error) => Zotero.logError(error));
                 }
             },
         },
         {
             label: 'Ask Beaver...',
-            disabled: !hasSelection,
+            disabled: !selection,
             persistent: true,
             onCommand: () => {
-                if (selectedText && readerItemID) {
-                    void dispatchReaderAction('ask', selectedText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
+                if (selection && readerItemID) {
+                    void dispatchReaderAction('ask', selection, readerItemID, reader).catch((error) => Zotero.logError(error));
                 }
             },
         },

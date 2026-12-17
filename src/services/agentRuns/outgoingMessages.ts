@@ -170,6 +170,7 @@ function chatGoing(session: RunSession, threadId: string | null): 'here' | 'else
 /** Rebuild message box content from an edited prompt, so an edited retry is tracked like a fresh send. */
 function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }): UnsentDraft {
     const items: UnsentDraft['items'] = [];
+    const quotes: NonNullable<UnsentDraft['quotes']> = [];
     const collections: UnsentDraft['collections'] = [];
     const views: UnsentDraft['views'] = [];
     const fileKeys: string[] = [];
@@ -178,7 +179,8 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
         if (libraryId != null) items.push({ libraryId, key });
     };
     for (const attachment of prompt.attachments ?? []) {
-        if (attachment.type === 'collection') collections.push(copyIn(attachment));
+        if (attachment.type === 'quote') quotes.push(copyIn(attachment));
+        else if (attachment.type === 'collection') collections.push(copyIn(attachment));
         else if (attachment.type === 'saved_search' || attachment.type === 'special_collection') views.push(copyIn(attachment));
         else if (attachment.type === 'external_file') fileKeys.push(attachment.ext_key);
         else if (attachment.type === 'table') {
@@ -191,6 +193,7 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
         content: prompt.content ?? '',
         pills: [],
         items,
+        quotes,
         automaticItemKeys: [],
         collections,
         automaticCollections: [],
