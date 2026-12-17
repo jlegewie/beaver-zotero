@@ -230,6 +230,22 @@ describe('the sidebar chat list', () => {
         expect(mocks.history.deleteThread).not.toHaveBeenCalled();
     });
 
+    it('labels only the chat open in this window as the current chat', () => {
+        const pinned = { ...thread, id: 'thread-2', isPinned: true };
+        mocks.history = makeHistory({ pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] });
+        const subtitle = (id: string) => container.querySelector(`[data-thread-id="${id}"] .history-row-secondary`)?.textContent;
+
+        mocks.history.currentThreadId = thread.id;
+        render();
+        expect(subtitle(thread.id)).toContain('(current chat)');
+        expect(subtitle(pinned.id)).toBe('now');
+
+        mocks.history.currentThreadId = pinned.id;
+        render();
+        expect(subtitle(thread.id)).toBe('now');
+        expect(subtitle(pinned.id)).toContain('(current chat)');
+    });
+
     it.each([
         ['loaded', true, null, true],
         ['switched to existing runs or retry', false, thread.id, true],

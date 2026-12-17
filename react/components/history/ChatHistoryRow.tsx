@@ -134,7 +134,8 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             meta={density === 'compact' ? age : undefined}
             secondary={density === 'detailed' ? (
                 <>
-                    <span>{age}</span>
+                    <span className="truncate">{age}</span>
+                    {isCurrent && <span className="font-color-secondary font-semibold">(current chat)</span>}
                     {isForeign && <span className="history-row-badge" title={FOREIGN_THREAD_TITLE}>{FOREIGN_THREAD_LABEL}</span>}
                 </>
             ) : undefined}

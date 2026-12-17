@@ -131,6 +131,61 @@ it('retains the parent library and ignores direct memberships for child notes', 
 
 import { executeCreateNoteAction } from '../../../src/services/agentDataProvider/actions/createNote';
 import * as manualNote from '../../../src/services/manualActions/createNoteActions';
+import { TimeoutError } from '../../../src/services/agentDataProvider/timeout';
+
+describe('create_note database errors', () => {
+    it('reports a parent lookup failure without the query or parameters', async () => {
+        const lookup = vi.fn().mockResolvedValueOnce({}).mockRejectedValueOnce({
+            message: 'Error: Error(s) encountered during statement execution: database disk image is malformed [QUERY: SELECT ?] [PARAMS: 1]',
+        });
+        (Zotero as any).Items = { getByLibraryAndKeyAsync: lookup };
+        expect(await validate({ parent_item_id: 'u-PARENT23' })).toEqual({
+            type: 'agent_action_validate_response', request_id: 'r', valid: false, preference: 'always_ask',
+            error_code: 'zotero_database_error', error: 'database disk image is malformed',
+        });
+    });
+
+    it('preserves a read-only failure for a library named after an SQLite error', async () => {
+        Object.assign(Zotero.Libraries.get(7), { editable: false, name: 'disk I/O error' });
+        expect(await validate({ library_id: 7 })).toMatchObject({
+            valid: false, error_code: 'library_not_editable',
+            error: "Library 'disk I/O error' is read-only and cannot be modified",
+        });
+    });
+
+    const failSave = (error: unknown) => {
+        (Zotero as any).Item = function () { return { setNote: vi.fn(), saveTx: vi.fn().mockRejectedValue(error) }; };
+        return executeCreateNoteAction({
+            event: 'agent_action_execute', request_id: 'execute', action_type: 'create_note',
+            action_data: { title: 'Note', content: 'Body', library_id: 1 },
+        }, { signal: new AbortController().signal, timeoutSeconds: 60, startTime: Date.now() });
+    };
+
+    it.each([
+        ['disk I/O error', 'disk I/O error'],
+        ['Error(s) encountered during statement execution: database disk image is malformed [QUERY: INSERT INTO notes VALUES (?)] [PARAMS: "Body"]', 'database disk image is malformed'],
+    ])('reports only the SQLite cause for a failed save with %s', async (message, error) => {
+        expect(await failSave(new Error(message))).toMatchObject({
+            request_id: 'execute', success: false, error, error_code: 'zotero_database_error',
+            timing: { save_tx_ms: expect.any(Number), total_ms: expect.any(Number) },
+        });
+    });
+
+    it.each([
+        'database is locked',
+        'Error(s) encountered during statement execution: UNIQUE constraint failed [QUERY: SELECT "disk I/O error"]',
+        'constraint failed [PARAMS: "database disk image is malformed"]',
+    ])('preserves other save failures for %s', async error => {
+        expect(await failSave(new Error(error))).toMatchObject({ success: false, error, error_code: 'create_failed' });
+    });
+
+    it('keeps explicit action codes and propagates timeouts', async () => {
+        const coded = Object.assign(new Error('disk I/O error'), { code: 'invalid_citation' });
+        expect(await failSave(coded)).toMatchObject({ success: false, error_code: 'invalid_citation' });
+        const timeout = new TimeoutError(60, 61000, 'save');
+        await expect(failSave(timeout)).rejects.toBe(timeout);
+    });
+});
 
 it.each(['automatic', 'manual'])('keeps note memberships fixed from approval through %s execution and undo', async route => {
     const created: any[] = [];
