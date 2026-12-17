@@ -57,7 +57,7 @@ import {
 } from '@beaver/agent-core/transport/agentService';
 import { setBackendSocketFactory, setTransportConfig } from '@beaver/agent-core/transport/config';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
-import type { AgentRunRequest, WSCallbacks } from '@beaver/agent-core/protocol/agentProtocol';
+import type { AgentRunRequest, WSCallbacks, WSRunCompleteEvent, WSRunCitationsEvent } from '@beaver/agent-core/protocol/agentProtocol';
 
 class MockWebSocket {
     static CONNECTING = 0;
@@ -315,6 +315,28 @@ describe('AgentService reconnect handling', () => {
         expect(firstCallbacks.onClose).not.toHaveBeenCalled();
         expect(secondCallbacks.onClose).not.toHaveBeenCalled();
         expect(secondCallbacks.onPart).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers each citation frame with its own server-supplied run owner verbatim', async () => {
+        const service = new AgentService('https://api.example.com');
+        const callbacks = { ...createCallbacks(), onRunCitations: vi.fn() };
+        const socket = await completeConnect(service, callbacks, { type: 'chat', run_id: 'run-1' } as AgentRunRequest);
+        const citations = [{ citation_id: 'c1', origin: { local_user_key: 'install', zotero_user_id: '42' } }];
+        const complete: WSRunCompleteEvent = {
+            event: 'run_complete', run_id: 'run-1', user_id: 'owner-1', citations,
+            usage: null, cost: null, agent_actions: null,
+        };
+        const late: WSRunCitationsEvent = {
+            event: 'run_citations', run_id: 'run-2', user_id: 'owner-2', citations,
+        };
+        const legacy: WSRunCitationsEvent = { event: 'run_citations', run_id: 'run-3', citations: [] };
+        socket.emitMessage(complete);
+        socket.emitMessage(late);
+        socket.emitMessage(legacy);
+        await flushMicrotasks(30);
+
+        expect(callbacks.onRunComplete).toHaveBeenCalledWith(complete);
+        expect(callbacks.onRunCitations.mock.calls).toStrictEqual([[late], [legacy]]);
     });
 
     it('notifies close once for an explicit client close and ignores the later socket event', async () => {

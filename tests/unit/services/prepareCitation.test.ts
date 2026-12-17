@@ -3,6 +3,7 @@ import {
     isPrepareCitationParams, isPreparedCitation,
     type WSPrepareCitationRequest,
 } from '@beaver/agent-core/protocol/prepareCitation';
+import { buildZoteroInstanceWire } from '../../../src/services/zoteroInstanceWire';
 import { handlePrepareCitationRequest } from '../../../src/services/agentDataProvider/handlePrepareCitationRequest';
 
 const makeRequest = (): WSPrepareCitationRequest => ({
@@ -89,6 +90,17 @@ describe('connected library citation preparation', () => {
         expect(data.plain_citation).toBe('(A & B, 2024)');
         expect(data.field_code).not.toMatch(/sensitive|private|locator/);
         expect(data.uri).toBe('http://zotero.org/users/local/aBc12345/items/WORK2222');
+    });
+
+    it('keeps the canonical personal URI after unlink without relaxing installation checks', async () => {
+        f.user.id = 42;
+        f.host.URI.getCurrentUserURI = () => 'http://zotero.org/users/42';
+        f.host.URI.getItemURI = () => f.host.URI.getCurrentUserURI() + '/items/' + f.work.key;
+        const instance = buildZoteroInstanceWire([]);
+        expect(instance).toMatchObject({ user_id: '42', sync_enabled: false });
+        expect((await prepare()).uri).toBe('http://zotero.org/users/' + instance.user_id + '/items/WORK2222');
+        f.user.key = 'aBc99999';
+        expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'access_denied' });
     });
 
     it('checks a group PDF against the expected parent and formats the confirmed page only', async () => {

@@ -9,6 +9,7 @@ import { resolveClientIdentity } from '@beaver/agent-core/transport/clientIdenti
 
 vi.mock('../../../src/services/zoteroInstanceWire', () => ({
     buildZoteroInstanceWire: () => ({ local_user_key: 'test', index_scope_refs: [] }),
+    watchZoteroInstance: () => vi.fn(),
 }));
 
 // Guards the client-feature handshake (Lane C).

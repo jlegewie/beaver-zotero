@@ -54,6 +54,7 @@ import {
     ReattachFailureReason,
     isReattachRequest,
 } from '../protocol/agentProtocol';
+import { watchInstanceIdentity } from './clientIdentity';
 import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, executedAction, promptKey } from './runLink';
 import type { WSTableCardResponse } from '../protocol/tableCardProtocol';
 import { resolveBusyContext } from './busyContextProvider';
@@ -259,6 +260,7 @@ export class AgentService {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private ws: WebSocket | null = null;
+    private stopWatchingIdentity?: () => void;
     private callbacks: WSCallbacks | null = null;
     private connecting: boolean = false;
     /**
@@ -370,6 +372,8 @@ export class AgentService {
      */
     private resetConnectionState(options: { keepRunQueues?: boolean } = {}): void {
         this.ws = null;
+        this.stopWatchingIdentity?.();
+        this.stopWatchingIdentity = undefined;
         this.callbacks = null;
         this.connectionId++;
         // Nothing more arrives for a stopped run on this socket.
@@ -969,6 +973,13 @@ export class AgentService {
                 }
                 reportClose(event.code, event.reason, event.wasClean);
             };
+            this.stopWatchingIdentity = watchInstanceIdentity(zoteroInstance, () => {
+                if (this.ws !== wsInstance) return;
+                // Use the same recoverable socket loss as a missed heartbeat.
+                // Retry/reattach resolves a fresh identity without resending the chat.
+                reportClose(1006, 'Zotero identity changed', false);
+                wsInstance.close(HEARTBEAT_TIMEOUT_CLOSE_CODE, 'Zotero identity changed');
+            });
         });
     }
 

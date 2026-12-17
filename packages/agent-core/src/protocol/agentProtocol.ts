@@ -285,6 +285,8 @@ export interface ContinuationOffer {
 export interface WSRunCompleteEvent extends WSBaseEvent {
     event: 'run_complete';
     run_id: string;
+    /** Authenticated Beaver owner of the run, when supplied by the server. */
+    user_id?: string;
     usage: RunUsage | null;
     cost: number | null;
     citations: import('../types/citations').Citation[] | null;
@@ -335,6 +337,8 @@ export interface WSParkRefusedEvent extends WSBaseEvent {
 export interface WSRunCitationsEvent extends WSBaseEvent {
     event: 'run_citations';
     run_id: string;
+    /** Authenticated Beaver owner of the run, when supplied by the server. */
+    user_id?: string;
     citations: import('../types/citations').Citation[];
     /** Site icons by host, named by web page citations' `icon_host`. */
     site_icons?: Record<string, string> | null;
@@ -3224,14 +3228,17 @@ export type ExtractSchemaVersionsWire = Partial<
 /**
  * Wire shape (snake_case) identifying a Zotero install. `local_user_key` is always
  * present and unique per install — the discriminator when one Beaver account has
- * several installs connected. The rest are best-effort context/labels (`user_id`/
- * `account_name` are absent when Zotero sync is off).
+ * several installs connected. The rest are best-effort context and labels.
  *
  * `index_scope_refs` carries the install's searchable index scope — search-
  * index scope refs for libraries not excluded in Beaver Preferences.
  */
 export interface ZoteroInstanceWire {
     local_user_key: string;
+    /** True only for a confirmed signed-in sync identity, independent of automatic syncing. */
+    sync_enabled?: boolean;
+    /** Stored Zotero user ID for canonical item URIs. May persist after logout.
+     * Only use for citation provenance when `sync_enabled` is explicitly true. */
     user_id?: string;
     account_name?: string;
     device_name?: string;

@@ -33,6 +33,7 @@ vi.mock('../../../src/services/agentDataProvider', () => ({}));
 import type { Setter } from 'jotai';
 import type { WSRunCitationsEvent, WSRunCompleteEvent } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import { getCitationBoundingBoxes, type Citation } from '@beaver/agent-core/types/citations';
 import { citationsAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { abandonActiveRunLocallyAtom, createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
@@ -73,6 +74,28 @@ describe('run citation page labels', () => {
             expect(store.get(pageLabelsByAttachmentIdAtom)).toEqual({ 101: { 1: '1302' } });
         });
     });
+});
+
+it.each(['run_complete', 'run_citations'] as const)('preserves citation and coordinate origins independently on %s', async (event) => {
+    preloadPageLabelsForCitations.mockResolvedValue({});
+    chatStore().set(citationsAtom, []);
+    const callbacks = createWSCallbacks(chatStore().set, shownSession());
+    const citation: Citation = {
+        citation_id: 'c1',
+        resolved_ref: { kind: 'zotero', library_id: 2, library_ref: 'g123', zotero_key: 'ITEM0001' },
+        origin: { local_user_key: 'profile-a', zotero_user_id: '42', extract_schema_version: '4' },
+        locations: [{ part_id: 's1', page_idx: 0, boxes: [[1, 2, 3, 4]], origin: 'b' }],
+    };
+    const payload = { run_id: 'run-1', user_id: 'beaver-owner', citations: [citation] };
+    if (event === 'run_complete') {
+        await callbacks.onRunComplete({ event, ...payload, usage: null, cost: null, agent_actions: null });
+    } else {
+        await callbacks.onRunCitations?.({ event, ...payload });
+    }
+
+    const received = store.get(citationsAtom);
+    expect(received).toStrictEqual([{ ...citation, run_id: 'run-1' }]);
+    expect(getCitationBoundingBoxes(received[0])[0].bboxes[0].coord_origin).toBe('b');
 });
 
 const CITATION = {

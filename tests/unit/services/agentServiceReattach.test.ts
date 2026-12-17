@@ -38,7 +38,7 @@ import {
 import { reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { AgentDataProviderMap, AgentDataRequestContext } from '@beaver/agent-core/transport/agentDataDispatch';
-import type { AgentRunRequest, WSCallbacks } from '@beaver/agent-core/protocol/agentProtocol';
+import type { AgentRunRequest, WSCallbacks, ZoteroInstanceWire } from '@beaver/agent-core/protocol/agentProtocol';
 
 class MockWebSocket {
     static CONNECTING = 0;
@@ -160,8 +160,9 @@ async function startRun(
     service: AgentService,
     callbacks: WSCallbacks,
     ready: Record<string, unknown> = READY_WITH_REATTACH,
+    instance?: ZoteroInstanceWire,
 ): Promise<MockWebSocket> {
-    const connecting = service.connect(CHAT_REQUEST, callbacks);
+    const connecting = service.connect(CHAT_REQUEST, callbacks, undefined, undefined, undefined, instance);
     const socket = await acceptNextSocket(ready);
     await connecting;
     socket.emitMessage({
@@ -230,6 +231,36 @@ describe('AgentService run reattach', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it('reattaches with fresh Zotero identity and never resends the chat after an account change', async () => {
+        const service = new AgentService('https://api.example.com', {});
+        const callbacks = createCallbacks();
+        let changed!: () => void;
+        const release = vi.fn();
+        let instance: ZoteroInstanceWire = { local_user_key: 'install', sync_enabled: true, user_id: '42' };
+        setClientIdentityProvider(() => ({
+            frontendVersion: '1', clientType: 'zotero-plugin', clientFeatures: ['run_reattach'],
+            zoteroInstance: instance,
+        }), (_, invalidate) => {
+            changed = invalidate;
+            return release;
+        });
+        const first = await startRun(service, callbacks, READY_WITH_REATTACH, instance);
+        expect(first.sentOfType('auth')[0].zotero_instance).toStrictEqual(instance);
+
+        instance = { local_user_key: 'install', sync_enabled: false, user_id: '42' };
+        changed();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(callbacks.onReattaching).toHaveBeenCalledTimes(1);
+        expect(first.close).toHaveBeenCalledTimes(1);
+        const { socket: second, loop } = await reattach(service);
+        expect(await loop).toBe('connected');
+        expect(second.sentOfType('auth')[0].zotero_instance).toStrictEqual(instance);
+        expect(second.sentOfType('reattach')).toHaveLength(1);
+        expect(second.sentOfType('chat')).toHaveLength(0);
+        service.close();
+        expect(release).toHaveBeenCalledTimes(2);
     });
 
     it('picks a streaming run up on a new socket and handles every event once', async () => {

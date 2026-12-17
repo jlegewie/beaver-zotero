@@ -20,7 +20,7 @@
 import { getApiBaseUrl } from './config';
 import { PREPARE_CITATION_FEATURE } from '../protocol/prepareCitation';
 import { logger } from '../platform/logger';
-import { resolveClientIdentity } from './clientIdentity';
+import { resolveClientIdentity, watchInstanceIdentity } from './clientIdentity';
 import {
     AgentDataProviderMap,
     resolveDefaultAgentDataProvider,
@@ -67,6 +67,7 @@ export class ProviderConnection {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private ws: WebSocket | null = null;
+    private stopWatchingIdentity?: () => void;
     private connecting: boolean = false;
     /** Monotonic counter incremented on close to invalidate stale queued messages */
     private connectionId: number = 0;
@@ -284,6 +285,11 @@ export class ProviderConnection {
                         this.scheduleReconnect();
                     }
                 };
+                this.stopWatchingIdentity = watchInstanceIdentity(identity.zoteroInstance, () => {
+                    if (this.ws !== wsInstance) return;
+                    this.close(1000, 'Zotero identity changed');
+                    this.scheduleReconnect();
+                });
             });
         } catch (error) {
             this.connecting = false;
@@ -318,6 +324,8 @@ export class ProviderConnection {
 
     private resetConnectionState(): void {
         this.ws = null;
+        this.stopWatchingIdentity?.();
+        this.stopWatchingIdentity = undefined;
         this.connectionId++;
         this.messageQueue = Promise.resolve();
         this.actionExecutionQueue = Promise.resolve();
