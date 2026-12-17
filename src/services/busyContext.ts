@@ -204,7 +204,8 @@ export function getBusyContext(): BusyContext {
         // `as any`: syncInProgress is a defineProperty getter and may be
         // missing from zotero-types
         const Z = Zotero as any;
-        busySync = Z.Sync?.Runner?.syncInProgress ? 1 : 0;
+        // A sync waiting for Beaver's hold does nothing yet (see `sync_paused`).
+        busySync = Z.Sync?.Runner?.syncInProgress && Zotero.Beaver?.syncPause?.isSyncWaitingOnHold() !== true ? 1 : 0;
         busyDbTx = Z.DB?.inTransaction?.() ? 1 : 0;
         busyDbTxMs = Zotero.Beaver?.transactionWatch?.openAgeMs(now) ?? 0;
         busyLocked = Z.locked ? 1 : 0;

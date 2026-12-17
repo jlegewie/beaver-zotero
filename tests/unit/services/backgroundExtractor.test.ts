@@ -327,6 +327,32 @@ describe('BackgroundExtractor', () => {
         if (blocker !== 'startup_delay') expect(await proc.processOnce()).toMatchObject({ processed: false, reason: blocker });
     });
 
+    it('claims every lane during a sync that only waits for Beaver\'s sync hold, and stops once it runs', async () => {
+        let waiting = true;
+        (Zotero as any).Beaver.syncPause = { isSyncWaitingOnHold: () => waiting };
+        await db.enqueueBackgroundJob({
+            jobType: 'document_extract', libraryId: 1, zoteroKey: 'AAAAAAAA', contentKind: 'pdf',
+            payloadKind: 'structured', payload: payload(), now: 0,
+        });
+        await db.enqueueBackgroundJob({
+            jobType: 'document_extract', libraryId: 1, zoteroKey: 'BBBBBBBB', contentKind: 'pdf',
+            payloadKind: 'structured', payload: payload(), now: 0,
+        });
+        const { BackgroundExtractor } = await loadProcessor();
+        const proc = new BackgroundExtractor();
+        (proc as any).syncInProgress = true;
+
+        expect(proc.getDispatchBlocker()).toBeNull();
+        expect(await proc.processOnce()).toMatchObject({ processed: true });
+        expect(mockState.extractCalls).toHaveLength(1);
+
+        // Released: the sync now runs.
+        waiting = false;
+        expect(proc.getDispatchBlocker()).toBe('sync_in_progress');
+        expect(await proc.processOnce()).toEqual({ processed: false, reason: 'sync_in_progress' });
+        expect(mockState.extractCalls).toHaveLength(1);
+    });
+
     it('continues instance dispatch with no main window', async () => {
         (Zotero as any).getMainWindow = vi.fn(() => null);
         const { BackgroundExtractor } = await loadProcessor();

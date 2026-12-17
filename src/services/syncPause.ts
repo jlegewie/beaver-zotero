@@ -22,6 +22,7 @@ export type SyncPauseOwner = string;
 
 interface SyncRunner {
     delayIndefinite?: () => ResumeSync;
+    syncInProgress?: boolean;
 }
 
 /**
@@ -50,6 +51,14 @@ interface SyncRunner {
  * so it runs right after the release rather than after its own delay. Both
  * only ever make a sync come sooner. Zotero 7 also keeps each released hold's
  * settled promise in its list; it holds nothing.
+ *
+ * Beaver itself does not count a sync waiting on its hold as running
+ * ({@link isZoteroSyncRunning}): it does nothing until the release, so
+ * background processing goes on and items changed meanwhile are local edits.
+ * Zotero announces a sync (`start`) before it waits on the hold, so a sync
+ * that starts while Zotero has the hold waits on it. A sync already in
+ * progress when Zotero takes the hold may be past that wait and counts as
+ * running until the next one starts.
  */
 export function createSyncPauseService() {
     let resumeSync: ResumeSync | null = null;
@@ -59,6 +68,10 @@ export function createSyncPauseService() {
     let retryTimer: ReturnType<typeof setInterval> | null = null;
     /** One log line per hold for Zotero refusing it. */
     let refusalLogged = false;
+    /** The sync in progress started before Zotero took the hold, so it may be running. */
+    let syncStartedBeforeHold = false;
+    /** Watches sync starts while Zotero has the hold. */
+    let syncObserverId: string | null = null;
     const releaseDebounceTimers = new Map<SyncPauseOwner, ReturnType<typeof setTimeout>>();
     /** Owner -> time its lease expires. Renewed by every pause from that owner. */
     const activeOwners = new Map<SyncPauseOwner, number>();
@@ -88,6 +101,8 @@ export function createSyncPauseService() {
             const resume = runner.delayIndefinite();
             if (typeof resume !== 'function') throw new Error('Zotero.Sync.Runner.delayIndefinite returned no release function');
             resumeSync = resume;
+            syncStartedBeforeHold = runner.syncInProgress === true;
+            watchSyncStarts();
             clearRetryTimer();
         } catch (err) {
             if (!refusalLogged) {
@@ -96,6 +111,31 @@ export function createSyncPauseService() {
             }
             retryTimer ??= setInterval(takeZoteroHold, HOLD_RETRY_MS);
         }
+    }
+
+    /** A sync that starts while Zotero has the hold waits on it. */
+    function watchSyncStarts(): void {
+        if (syncObserverId !== null) return;
+        try {
+            syncObserverId = Zotero.Notifier.registerObserver({
+                notify: (event: string) => {
+                    if (event === 'start' && resumeSync !== null) syncStartedBeforeHold = false;
+                },
+            } as any, ['sync'], 'beaver-sync-pause');
+        } catch (err) {
+            // Without it, a sync in progress at the hold keeps counting as running.
+            logger('syncPause: watching sync starts failed', { error: String(err) }, 2);
+        }
+    }
+
+    function stopWatchingSyncStarts(): void {
+        if (syncObserverId === null) return;
+        try {
+            Zotero.Notifier.unregisterObserver(syncObserverId);
+        } catch {
+            // best effort
+        }
+        syncObserverId = null;
     }
 
     /** Clear the pending debounced release, if one is armed. */
@@ -212,6 +252,8 @@ export function createSyncPauseService() {
         holdStartedAt = null;
         const resume = resumeSync;
         resumeSync = null;
+        syncStartedBeforeHold = false;
+        stopWatchingSyncStarts();
         try {
             resume?.();
         } catch (err) {
@@ -225,12 +267,21 @@ export function createSyncPauseService() {
         return holdStartedAt !== null;
     }
 
+    /**
+     * Whether a sync Zotero reports as in progress only waits for Beaver's
+     * hold: Zotero has the hold, and the sync started after it took it.
+     */
+    function isSyncWaitingOnHold(): boolean {
+        return resumeSync !== null && !syncStartedBeforeHold;
+    }
+
     /** What the hold consists of right now, for diagnostics. */
     function getState() {
         return {
             paused: holdStartedAt !== null,
             owners: [...activeOwners.keys()],
             zoteroHoldTaken: resumeSync !== null,
+            syncWaitingOnHold: isSyncWaitingOnHold() && getRunner()?.syncInProgress === true,
         };
     }
 
@@ -241,7 +292,20 @@ export function createSyncPauseService() {
         }
     }
 
-    return { releaseOwnerRuns, pauseSyncForMutatingRun, scheduleResumeAfterRun, cancelScheduledResume, resumeSyncNow, isSyncPaused, getState };
+    return {
+        releaseOwnerRuns, pauseSyncForMutatingRun, scheduleResumeAfterRun, cancelScheduledResume,
+        resumeSyncNow, isSyncPaused, isSyncWaitingOnHold, getState,
+    };
+}
+
+/**
+ * Whether a Zotero sync is running. A sync that only waits for Beaver's sync
+ * hold does not count: it does nothing until a run's writes are done.
+ * Bundle-neutral.
+ */
+export function isZoteroSyncRunning(): boolean {
+    if ((Zotero as any).Sync?.Runner?.syncInProgress !== true) return false;
+    return Zotero.Beaver?.syncPause?.isSyncWaitingOnHold() !== true;
 }
 
 export function pauseSyncForMutatingRun(...args: Parameters<ReturnType<typeof createSyncPauseService>["pauseSyncForMutatingRun"]>): ReturnType<ReturnType<typeof createSyncPauseService>["pauseSyncForMutatingRun"]> {
