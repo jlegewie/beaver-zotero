@@ -127,7 +127,7 @@ import {
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { shownSessionIdAtom } from '../../../react/atoms/runActivity';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
-const runtime = { id: LOCAL_WINDOW_ID, status: "ready", hostWindow: {} } as any;
+const runtime = { id: LOCAL_WINDOW_ID, status: "ready", hostWindow: { focus: vi.fn(), alert: vi.fn() } } as any;
 initializeWindowRuntime(runtime);
 let presence: ThreadPresence;
 /** Lets the window take back what the instance gave back to the chat it shows (`messageNotSent`). */
@@ -1412,6 +1412,56 @@ describe('local chat drafts', () => {
         store.set(popupMessagesAtom, []);
         await open('t');
         expect(await leave('Another reply')).toEqual([]);
+    });
+
+    it.each(['attachment', 'insertion'])('keeps the composer in place during a pending %s', async kind => {
+        const { pendingAttachmentTokensAtom, pendingPillInsertsAtom, composerResetTokenAtom } =
+            await import('../../../react/atoms/messageComposition');
+        const token = store.get(composerResetTokenAtom);
+        const nav = store.get(threadNavigationSeqAtom);
+        const win = { alert: vi.fn(), focus: vi.fn() } as unknown as Window;
+        const drafts = Zotero.Beaver.drafts;
+        const first = drafts.save('user-1', 'main', null, { content: 'First' } as any);
+        store.set(currentMessageContentAtom, 'Still typing');
+        if (kind === 'attachment') store.set(pendingAttachmentTokensAtom, [token]);
+        else store.set(pendingPillInsertsAtom, [{ descriptor: { actionId: 'outline' } } as any]);
+        try {
+            expect(await open('other')).toBe(false);
+            expect(runtime.hostWindow.alert).toHaveBeenCalledOnce();
+            expect(await store.set(newThreadAtom, { window: win })).toBeUndefined();
+            expect(await store.set(newThreadAtom, { window: win, resumeDraft: first })).toBeUndefined();
+            expect(win.alert).toHaveBeenCalledTimes(2);
+            expect(store.get(threadNavigationSeqAtom)).toBe(nav);
+            expect(store.get(currentThreadIdAtom)).toBe('t');
+            expect(store.get(currentMessageContentAtom)).toBe('Still typing');
+            expect(drafts.list('user-1')).toEqual([first]);
+            store.set(pendingPillInsertsAtom, []);
+            store.set(pendingAttachmentTokensAtom, [token - 1]);
+            expect(await open('other')).toBe(true);
+            expect(await open('t')).toBe(true);
+            expect(store.get(currentMessageContentAtom)).toBe('Still typing');
+        } finally {
+            store.set(pendingAttachmentTokensAtom, []);
+            store.set(pendingPillInsertsAtom, []);
+        }
+    });
+
+    it('lets the current chat finish loading when an attachment interrupts New chat', async () => {
+        const { pendingAttachmentTokensAtom, composerResetTokenAtom } = await import('../../../react/atoms/messageComposition');
+        loadThreadRunsMock.mockImplementationOnce(async () => {
+            const navigation = store.set(newThreadAtom, { skipAutoPopulate: true });
+            store.set(pendingAttachmentTokensAtom, [store.get(composerResetTokenAtom)]);
+            expect(await navigation).toBeUndefined();
+            return { runs: [], citations: [], agentActions: [], tailRunId: null, activity: { state: 'idle', run_id: null } };
+        });
+        try {
+            expect(await open('other')).toBe(true);
+            expect(store.get(currentThreadIdAtom)).toBe('other');
+            expect(runtime.hostWindow.alert).toHaveBeenCalledOnce();
+            expect(store.get(threadNavigationSettledAtom)).toBe(store.get(threadNavigationSeqAtom));
+        } finally {
+            store.set(pendingAttachmentTokensAtom, []);
+        }
     });
 
     it('parks a reply only on a successful switch, then restores it once with its pills', async () => {

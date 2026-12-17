@@ -9,6 +9,7 @@ import {
 } from "@beaver/agent-core/run-state/atoms";
 import {
     addItemToCurrentMessageItemsAtom,
+    canLeaveComposer,
     composerDraftAtom,
 } from "../atoms/messageComposition";
 import { loadThreadAtom } from "../atoms/threads";
@@ -58,11 +59,7 @@ async function openChat(request: OpenChatRequest, reveal: boolean) {
     const navigation = store.get(threadNavigationSeqAtom);
     const destination = store.get(currentThreadIdAtom);
     const sameChat = destination === request.threadId;
-    const draft = store.get(composerDraftAtom);
-    // An unfinished upload or insertion can't be saved with the rest of the draft.
-    if (!sameChat && (draft.pendingPills.length || draft.pendingAttachments.includes(draft.resetToken))) {
-        win.focus();
-        win.alert('Wait for the attachment or insertion to finish, then open the chat again.');
+    if (!sameChat && !canLeaveComposer(store.get, win)) {
         return { ok: false, canceled: true };
     }
     let draftEdited = false;

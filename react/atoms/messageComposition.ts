@@ -348,10 +348,21 @@ export function readComposerDraft(get: Getter) {
 
 export const composerDraftAtom = atom(readComposerDraft);
 
+function hasPendingWork(draft: ReturnType<typeof readComposerDraft>) {
+    return draft.pendingPills.length > 0 || draft.pendingAttachments.includes(draft.resetToken);
+}
+
+/** Unfinished attachments and insertions cannot yet be saved in a draft. */
+export function canLeaveComposer(get: Getter, win: Window | null | undefined = tryGetWindowRuntime()?.hostWindow): boolean {
+    if (!hasPendingWork(get(composerDraftAtom))) return true;
+    win?.focus();
+    win?.alert('Wait for the attachment or insertion to finish, then try again.');
+    return false;
+}
+
 export const hasComposerDraftAtom = atom(get => {
     const draft = readComposerDraft(get);
-    return !!(draft.content.trim() || draft.pills.length || draft.pendingPills.length ||
-        draft.pendingAttachments.includes(draft.resetToken) ||
+    return !!(draft.content.trim() || draft.pills.length || hasPendingWork(draft) ||
         draft.items.some(item => !draft.automaticItemKeys.has(messageItemKey(item))) ||
         (draft.collections.length && draft.collections !== draft.automaticCollections) || draft.views.length ||
         draft.files.length);

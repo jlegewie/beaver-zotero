@@ -365,6 +365,18 @@ For the live draft-isolation check, open two main Zotero windows in an isolated 
 BEAVER_MULTI_WINDOW_TEST=1 ZOTERO_HTTP_PORT=<port> npm run test:live -- windowRuntime sidebarWidthHandler
 ```
 
+For the draft navigation integration tests, sign in to a disposable development profile
+with two existing, idle test chats and empty composers. Start with no saved drafts.
+Set the two chat IDs in the order you want them opened. The tests switch chats and
+edit local drafts without sending messages.
+
+```bash
+BEAVER_DRAFT_TEST_THREADS=<chat-a-id>,<chat-b-id> BEAVER_MULTI_WINDOW_TEST=1 ZOTERO_HTTP_PORT=<port> npm run test:integration -- chatDrafts
+```
+
+With one window, omit `BEAVER_MULTI_WINDOW_TEST` to skip only the two-window case.
+If a run fails with drafts still present, inspect them in the disposable profile before retrying.
+
 The `/beaver/test/window-runtime` endpoint accepts `{command: "list"}` to enumerate runtime
 ids. Other requests take `windowId` and inspect that renderer, or use
 `{command: "draft", windowId, draft}` to stage text without sending it. Missing or closing

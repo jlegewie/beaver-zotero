@@ -91,15 +91,24 @@ export class ChatDrafts {
         return record;
     }
 
-    discard(record: ChatDraft): DeletedDraft | undefined {
-        const index = this.records.indexOf(record);
-        if (record.threadId !== null || index < 0) return;
-        // The next row may itself be opened before Undo.
-        const older = new Set(this.records.slice(index + 1)
-            .filter(r => r.userId === record.userId && !r.threadId).map(r => r.id));
-        this.records.splice(index, 1);
+    /** Delete only the first messages selected in this window, in one write. */
+    discard(records: ChatDraft[]): DeletedDraft[] {
+        const userId = records[0]?.userId;
+        const selected = new Set(records.filter(r => r.userId === userId && r.threadId === null));
+        const deleted: DeletedDraft[] = [];
+        const older = new Set<string>();
+        // Undo works newest first within a batch. Keep all surviving older
+        // neighbors because another window may open the very next one.
+        for (let i = this.records.length - 1; i >= 0; i--) {
+            const record = this.records[i];
+            if (record.threadId !== null || record.userId !== userId) continue;
+            if (selected.has(record)) deleted.push({ record, older: new Set(older) });
+            else older.add(record.id);
+        }
+        if (!deleted.length) return [];
+        this.records = this.records.filter(record => !selected.has(record));
         this.changed();
-        return { record, older };
+        return deleted;
     }
 
     /** Reverse deletion order so adjacent rows find their original neighbors. */

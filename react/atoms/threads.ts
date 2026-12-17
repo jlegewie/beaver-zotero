@@ -5,7 +5,7 @@ import type { ChatDraft } from "../../src/services/threads/chatDrafts";
 import { chatDraftsAtom } from "./threadList";
 import { parkComposer, replyDraft, restoreChatDraftAtom } from "./chatDrafts";
 import { hydrateDraft, takeUnsentMessageAtom } from "./unsentMessages";
-import { composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
+import { canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
@@ -259,7 +259,8 @@ export const newThreadAtom = atom(
         get,
         set,
         options?: {
-            window?: Window;
+            /** The initiating window, or null for a headless request. */
+            window?: Window | null;
             skipAutoPopulate?: boolean;
             /** Resume a saved first message in a new chat. */
             resumeDraft?: ChatDraft;
@@ -275,36 +276,27 @@ export const newThreadAtom = atom(
             attachments?: TargetTypeContext;
         },
     ): Promise<number | undefined> => {
+        const canLeave = () => options?.preserveDraft || canLeaveComposer(get, options?.window);
+        if (!canLeave()) return;
         const resume = options?.resumeDraft;
-        let restored;
-        if (resume) {
-            if (resume.threadId !== null || !get(chatDraftsAtom).includes(resume)) return;
-            const previous = get(threadNavigationSeqAtom);
-            const request = get(threadLoadRequestSeqAtom) + 1;
-            set(threadLoadRequestSeqAtom, request);
-            restored = await hydrateDraft(resume.message);
-            if (previous !== get(threadNavigationSeqAtom) || request !== get(threadLoadRequestSeqAtom)) return;
-            if (!get(chatDraftsAtom).includes(resume)) {
-                set(isLoadingThreadAtom, false);
-                return;
-            }
-        }
-        // A run in the chat being left continues in its session.
-        const navigation = get(threadNavigationSeqAtom) + 1;
-        set(threadNavigationSeqAtom, navigation);
-        const isCurrent = () => get(threadNavigationSeqAtom) === navigation;
+        if (resume && (resume.threadId !== null || !get(chatDraftsAtom).includes(resume))) return;
 
+        // Leave an already displayed chat free to finish loading until this
+        // request has finished preparing and can actually replace it.
+        const previous = get(threadNavigationSeqAtom);
+        const request = get(threadLoadRequestSeqAtom) + 1;
+        set(threadLoadRequestSeqAtom, request);
+        const isPending = () => previous === get(threadNavigationSeqAtom) && request === get(threadLoadRequestSeqAtom);
         try {
-            // Clean up any temporary annotations from previous thread
+            const restored = resume && await hydrateDraft(resume.message);
+            if (!isPending()) return;
             await BeaverTemporaryAnnotations.cleanupAll().catch(error => {
                 logger(`newThreadAtom: Error cleaning up temporary annotations: ${error}`);
             });
+            if (!isPending() || !canLeave() || (resume && !get(chatDraftsAtom).includes(resume))) return;
 
-            if (!isCurrent()) return;
-            if (resume && !get(chatDraftsAtom).includes(resume)) {
-                set(threadNavigationSettledAtom, navigation);
-                return;
-            }
+            const navigation = previous + 1;
+            set(threadNavigationSeqAtom, navigation);
             const isLibraryTab = get(isLibraryTabAtom);
             if (!options?.preserveDraft) parkComposer(get, set);
             // False once the instance has shut down.
@@ -352,7 +344,7 @@ export const newThreadAtom = atom(
                     await set(updateReaderAttachmentAtom);
                 }
             }
-            if (!isCurrent()) return;
+            if (get(threadNavigationSeqAtom) !== navigation) return;
             set(threadNavigationSettledAtom, navigation);
             // Restore an unsent message typed in a new chat.
             if (!resume && !options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
@@ -365,7 +357,7 @@ export const newThreadAtom = atom(
             return navigation;
         } finally {
             // A superseding navigation owns its loading state.
-            if (isCurrent()) set(isLoadingThreadAtom, false);
+            if (get(threadLoadRequestSeqAtom) === request) set(isLoadingThreadAtom, false);
         }
     },
 );
@@ -413,7 +405,8 @@ export const loadThreadAtom = atom(
         get,
         set,
         { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit: externalGuard, onIdentityError }: {
-            window?: Window;
+            /** The initiating window, or null for a headless request. */
+            window?: Window | null;
             user_id: string;
             threadId: string;
             threadName?: string;
@@ -443,6 +436,7 @@ export const loadThreadAtom = atom(
         if (!windowLive() || (externalGuard && !externalGuard())) return false;
         // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
+        if (leaving && !preserveDraft && !canLeaveComposer(get, window)) return false;
         const retrying = !leaving && !!get(shownThreadLoadFailureAtom);
 
         // Keep a draft bound to its source session until the destination
@@ -560,7 +554,7 @@ export const loadThreadAtom = atom(
             && !skipInstanceMismatchConfirm
             && !confirmedMismatchedThreadIds.has(threadId)
         ) {
-            const confirmed = confirmOpenMismatchedThread(window);
+            const confirmed = confirmOpenMismatchedThread(window ?? undefined);
             if (!isCurrent()) return false;
             if (!confirmed) {
                 liveSet(pendingScrollToRunAtom, null);

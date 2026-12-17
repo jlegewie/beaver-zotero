@@ -52,6 +52,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
         currentMessageContentAtom,
         composerDraftAtom: atom(get => ({ content: get(currentMessageContentAtom) })),
         hasComposerDraftAtom: atom(get => !!get(currentMessageContentAtom)),
+        canLeaveComposer: () => true,
         currentMessagePillsAtom,
         composerResetTokenAtom,
         clearComposerAtom: atom(null, (get, set) => {

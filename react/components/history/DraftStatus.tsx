@@ -16,29 +16,32 @@ export default function DraftStatus() {
     const error = useAtomValue(draftStorageErrorAtom);
     const [deleted, setDeleted] = useAtom(deletedDraftsAtom);
     const [focused, setFocused] = useState(false);
+    const [hovered, setHovered] = useState(false);
     const count = deleted.length;
     const undo = (event: React.MouseEvent<HTMLButtonElement>) => {
         const doc = event.currentTarget.ownerDocument;
         Zotero.Beaver.drafts.undo(deleted);
         setFocused(false);
+        setHovered(false);
         setDeleted([]);
         if (event.detail === 0) doc.defaultView?.requestAnimationFrame(() => {
-            const row = doc.querySelector<HTMLElement>(`[data-draft-id="${deleted[0].record.id}"] .history-row-main`);
+            const row = doc.querySelector<HTMLElement>(`[data-draft-id="${deleted[deleted.length - 1].record.id}"] .history-row-main`);
             if (row) row.focus();
             else eventManager.dispatch('focusInput', {});
         });
     };
     useEffect(() => {
-        if (!count || focused) return;
+        if (!count || focused || hovered) return;
         const timer = setTimeout(() => setDeleted([]), 10000);
         return () => clearTimeout(timer);
-    }, [deleted, count, focused, setDeleted]);
+    }, [deleted, count, focused, hovered, setDeleted]);
 
     return (
         <>
             {error && <div role="alert" className="px-3 py-2 text-sm">{warnings[error]}</div>}
             {count > 0 && deleted[0].record.userId === userId && (
-                <div role="status" className="draft-deleted">
+                <div role="status" className="draft-deleted"
+                    onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
                     {count === 1 ? 'Draft deleted' : `${count} drafts deleted`}
                     <button type="button" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onClick={undo}>
                         {count === 1 ? 'Undo' : 'Undo all'}

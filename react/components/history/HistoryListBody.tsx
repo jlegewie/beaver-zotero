@@ -197,7 +197,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     return (
         <>
             {showChatDrafts && (
-                <DraftGroup drafts={firstMessages} density={style.density} onOpened={onChatOpened}
+                <DraftGroup drafts={firstMessages} searching={!!typedQuery} density={style.density} onOpened={onChatOpened}
                     groupClass={style.group} labelClass={style.label} />
             )}
             {tablesListed && group(kindHeading('tables'), 'Matching tables', tableRows(tableMatches, history.searchQuery))}

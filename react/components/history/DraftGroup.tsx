@@ -10,7 +10,10 @@ import { eventManager } from '../../events/eventManager';
 import { CancelIcon } from '../icons/icons';
 import DraftIcon from '../icons/DraftIcon';
 
+const PREVIEW_LIMIT = 3;
+
 interface Props {
+    searching: boolean;
     drafts: ChatDraft[];
     density: HistoryRowDensity;
     groupClass?: string;
@@ -18,9 +21,11 @@ interface Props {
     onOpened?: () => void;
 }
 
-function DraftRow({ record, density, onOpened }: Pick<Props, 'density' | 'onOpened'> & { record: ChatDraft }) {
+function DraftRow({ record, density, onOpened, onDelete }: Pick<Props, 'density' | 'onOpened'> & {
+    record: ChatDraft;
+    onDelete: React.MouseEventHandler;
+}) {
     const store = useStore();
-    const setDeleted = useSetAtom(deletedDraftsAtom);
     const text = record.message.content.trim().replace(/\s+/g, ' ').slice(0, 120);
     const [source, setSource] = useState('');
     useEffect(() => {
@@ -48,37 +53,65 @@ function DraftRow({ record, density, onOpened }: Pick<Props, 'density' | 'onOpen
                 className="flex-1"
                 name={name}
                 ariaLabel={`Resume new chat draft, ${name}`}
-                onOpen={() => void open()}
+                onOpen={open}
             />
             <IconButton
                 icon={CancelIcon}
                 variant="ghost-secondary"
                 ariaLabel={`Delete draft: ${name}`}
                 title="Delete draft"
-                onClick={event => {
-                    const doc = event.currentTarget.ownerDocument;
-                    const deleted = Zotero.Beaver.drafts.discard(record);
-                    if (!deleted) return;
-                    setDeleted(previous => [...previous, deleted]);
-                    if (event.detail === 0) doc.defaultView?.requestAnimationFrame(() => {
-                        doc.querySelector<HTMLButtonElement>('.draft-deleted button')?.focus();
-                    });
-                }}
+                onClick={onDelete}
             />
         </div>
     );
 }
 
 /** Unsent first messages shown above the chat list. */
-export default function DraftGroup({ drafts, density, onOpened, groupClass, labelClass }: Props) {
+export default function DraftGroup({ drafts, searching, density, onOpened, groupClass, labelClass }: Props) {
+    const setDeleted = useSetAtom(deletedDraftsAtom);
+    const [expanded, setExpanded] = useState(false);
     if (!drafts.length) return null;
+    const visible = searching || expanded ? drafts : drafts.slice(0, PREVIEW_LIMIT);
+
+    const discard = (event: React.MouseEvent, records: ChatDraft[]) => {
+        const doc = event.currentTarget.ownerDocument;
+        if (records.length > 1 && Zotero.Prompt.confirm({
+            window: doc.defaultView!,
+            title: 'Clear all new chat drafts?',
+            text: `This will delete all ${records.length} new chat drafts in this Zotero profile. Your saved replies will be kept.`,
+            button0: 'Clear all',
+            button1: Zotero.Prompt.BUTTON_TITLE_CANCEL,
+            defaultButton: 1,
+        }) !== 0) return;
+        const deleted = Zotero.Beaver.drafts.discard(records);
+        if (!deleted.length) return;
+        setDeleted(previous => [...previous, ...deleted]);
+        if (event.detail === 0) doc.defaultView?.requestAnimationFrame(() => {
+            doc.querySelector<HTMLButtonElement>('.draft-deleted button')?.focus();
+        });
+    };
+
     return (
-        <section className={groupClass} aria-label="New chat drafts">
+        <section className={`new-chat-drafts ${groupClass ?? ''}`} aria-label="New chat drafts">
             <div className={`${labelClass} display-flex items-center gap-2`}>
                 New chat drafts
                 <DraftIcon className="thread-draft-icon" />
+                {!searching && drafts.length > 1 && (
+                    <button type="button" className="draft-clear-all" aria-label="Clear all new chat drafts"
+                        onClick={event => discard(event, drafts)}>
+                        Clear all
+                    </button>
+                )}
             </div>
-            {drafts.map(record => <DraftRow key={record.id} record={record} density={density} onOpened={onOpened} />)}
+            {visible.map(record => (
+                <DraftRow key={record.id} record={record} density={density} onOpened={onOpened}
+                    onDelete={event => discard(event, [record])} />
+            ))}
+            {!searching && drafts.length > PREVIEW_LIMIT && (
+                <button type="button" className="draft-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                    {expanded ? 'Show less' : `Show all (${drafts.length})`}
+                </button>
+            )}
         </section>
     );
 }

@@ -159,6 +159,39 @@ describe('the sidebar chat list', () => {
         expect(mocks.history.selectThread).not.toHaveBeenCalled();
     });
 
+    it('limits first messages, expands and collapses them, and clears even collapsed drafts after confirmation', () => {
+        const drafts = ['D', 'C', 'B', 'A'].map(id => ({ id, threadId: null, message: { content: 'Question ' + id } }));
+        mocks.records = [...drafts, { id: 'reply', threadId: thread.id, message: { content: 'Reply' } }];
+        mocks.history = makeHistory({ pinned: [thread], groups: [] });
+        const confirm = vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(0);
+        const removed = drafts.map(record => ({ record }));
+        const discard = vi.fn(() => removed);
+        vi.stubGlobal('Zotero', { ...Zotero, Prompt: { confirm }, Beaver: { drafts: { discard } } });
+        try {
+            render();
+            const labels = () => [...container.querySelectorAll('.new-chat-draft')].map(row => row.textContent);
+            expect(labels()).toEqual(['Question D', 'Question C', 'Question B']);
+            const toggle = container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!;
+            expect(toggle.textContent).toBe('Show all (4)');
+            act(() => toggle.click());
+            expect(labels()).toHaveLength(4);
+            act(() => toggle.click());
+            const clear = container.querySelector<HTMLButtonElement>('[aria-label="Clear all new chat drafts"]')!;
+            act(() => clear.click());
+            expect(discard).not.toHaveBeenCalled();
+            act(() => clear.click());
+            expect(discard).toHaveBeenCalledExactlyOnceWith(drafts);
+            expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual(removed);
+            mocks.history.searchQuery = 'Question';
+            render();
+            expect(labels()).toHaveLength(4);
+            expect(container.textContent).not.toContain('Clear all');
+            expect(container.textContent).not.toContain('Show all (4)');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps the empty state when the only draft belongs to an absent chat', () => {
         mocks.records = [{ id: 'r', threadId: 'missing', message: { content: 'Unlisted reply' } }];
         mocks.history = makeHistory({ pinned: [], groups: [] });
@@ -172,12 +205,12 @@ describe('the sidebar chat list', () => {
         const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, message: { content: 'A question' } };
         mocks.records = [first];
         mocks.history = makeHistory({ pinned: [], groups: [] });
-        const discard = vi.fn(() => ({ record: first }));
+        const discard = vi.fn(() => [{ record: first }]);
         (Zotero as any).Beaver = { drafts: { discard } };
         render();
         expect(container.textContent).not.toContain('No chats yet');
         act(() => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
-        expect(discard).toHaveBeenCalledWith(first);
+        expect(discard).toHaveBeenCalledWith([first]);
         expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual([{ record: first }]);
         expect(mocks.openDraft).not.toHaveBeenCalled();
         expect(mocks.history.deleteThread).not.toHaveBeenCalled();

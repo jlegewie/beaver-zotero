@@ -97,15 +97,35 @@ it('undoes adjacent deletions in place even when navigation saved another draft'
     const drafts = new ChatDrafts();
     const save = (text: string) => drafts.save('one', 'sidebar', null, message(text));
     const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(save);
-    const batch = [drafts.discard(c)!, drafts.discard(b)!];
-    expect(drafts.discard(c)).toBeUndefined();
+    const batch = [...drafts.discard([c]), ...drafts.discard([b])];
+    expect(drafts.discard([c])).toEqual([]);
     const e = save('e');
     drafts.undo(batch);
     expect(drafts.list('one')).toEqual([e, d, c, b, a]);
-    const removed = drafts.discard(d)!;
+    const removed = drafts.discard([d]);
     drafts.remove(c);
-    drafts.undo([removed]);
+    drafts.undo(removed);
     expect(drafts.list('one')).toEqual([e, d, b, a]);
+    await drafts.flush();
+});
+
+it('clears a snapshot of first messages in one write and undoes it behind newer work', async () => {
+    const drafts = new ChatDrafts();
+    const save = (text: string) => drafts.save('one', 'sidebar', null, message(text));
+    const selected = ['A', 'B', 'C', 'D'].map(save).reverse();
+    const reply = drafts.save('one', 'window', 'chat', message('Reply'));
+    const other = drafts.save('two', 'window', null, message('Other account'));
+    drafts.remove(selected[2]);
+    const added = save('New while confirming');
+    await drafts.flush();
+    vi.mocked(IOUtils.writeUTF8).mockClear();
+    const deleted = drafts.discard([...selected, reply, other]);
+    await drafts.flush();
+    expect(IOUtils.writeUTF8).toHaveBeenCalledOnce();
+    expect(drafts.list('one')).toEqual([added, reply]);
+    expect(drafts.list('two')).toEqual([other]);
+    drafts.undo(deleted);
+    expect(drafts.list('one')).toEqual([added, reply, selected[0], selected[1], selected[3]]);
     await drafts.flush();
 });
 

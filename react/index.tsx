@@ -2,7 +2,7 @@ import { regenerateFromRunAtom } from './atoms/agentRunAtoms';
 import { threadAdmissionAtom, threadConflictAtom } from '../src/services/agentRuns/threadAdmission';
 import { openPreferencesWindow } from './ui/openPreferencesWindow';
 import { attachThreadAdmission } from "./runtime/threadAdmission";
-import { threadEntitiesAtom } from './atoms/threadList';
+import { chatDraftsAtom, threadEntitiesAtom } from './atoms/threadList';
 import { currentThreadIdAtom, currentThreadNameAtom, activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { sendWSMessageAtom, closeWSConnectionAtom } from './atoms/agentRunAtoms';
 import { loadThreadAtom, newThreadAtom } from './atoms/threads';
@@ -33,7 +33,7 @@ import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
 import { sessionAtom } from './atoms/auth';
 import { isBackgroundWorkerRunningAtom } from './atoms/backgroundExtraction';
-import { currentMessageContentAtom, currentReaderAttachmentAtom, currentMessageItemsAtom, addItemToCurrentMessageItemsAtom, removeItemFromMessageAtom } from './atoms/messageComposition';
+import { currentMessageContentAtom, currentReaderAttachmentAtom, currentMessageItemsAtom, addItemToCurrentMessageItemsAtom, removeItemFromMessageAtom, hasComposerDraftAtom, readerActionContextAtom } from './atoms/messageComposition';
 import { allRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { isTableToolName } from '@beaver/agent-core/run-state/tableResults';
 import { selectedModelAtom } from './atoms/models';
@@ -462,6 +462,20 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
             return store.set(regenerateFromRunAtom, { runId: request.runId }).then((outcome) => ({ ok: outcome !== 'refused', outcome }));
         case 'thread-cache':
             return { entities: [...store.get(threadEntitiesAtom).values()] };
+        case 'draft-state':
+            return Zotero.Beaver.drafts.flush().then(() => ({
+                editing: store.get(hasComposerDraftAtom) || !!store.get(readerActionContextAtom),
+                saved: store.get(chatDraftsAtom).map(({ id, threadId }) => ({ id, threadId })),
+                error: Zotero.Beaver.drafts.storageError,
+            }));
+        case 'draft-resume': {
+            const resumeDraft = store.get(chatDraftsAtom).find(record => record.id === request.draft);
+            if (!resumeDraft) return false;
+            return store.set(newThreadAtom, { window: null, resumeDraft }).then(seq => seq !== undefined);
+        }
+        case 'thread-switch':
+            if (!request.threadId) return store.set(newThreadAtom, { window: null, skipAutoPopulate: true }).then(seq => seq !== undefined);
+            return store.set(loadThreadAtom, { window: null, threadId: request.threadId, user_id: store.get(userIdAtom) ?? '', skipInstanceMismatchConfirm: true });
         case 'thread-state':
             return { id: runtime.id, threadId: store.get(currentThreadIdAtom), name: store.get(currentThreadNameAtom), run: store.get(activeRunAtom), draft: store.get(currentMessageContentAtom), presence: Zotero.Beaver.presence.getSnapshot() };
         case 'thread-send':

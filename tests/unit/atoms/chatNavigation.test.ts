@@ -54,6 +54,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
     const { atom } = await import('jotai');
     return {
         hasComposerDraftAtom: atom(false),
+        canLeaveComposer: () => true,
         readerActionContextAtom: atom(null),
         currentMessageItemsAtom: atom<unknown[]>([]),
         clearComposerAtom: atom(null, () => {}),

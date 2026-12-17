@@ -5073,7 +5073,9 @@
     font-size: 0.9rem;
 }
 
-[id^="beaver-pane-"] .draft-deleted button {
+[id^="beaver-pane-"] .draft-deleted button,
+[id^="beaver-pane-"] .draft-clear-all,
+[id^="beaver-pane-"] .draft-toggle {
     appearance: none;
     margin: 0;
     padding: 2px;
@@ -5084,7 +5086,32 @@
     cursor: pointer;
 }
 
-[id^="beaver-pane-"] .draft-deleted button:focus-visible {
+[id^="beaver-pane-"] .draft-clear-all {
+    margin-inline-start: auto;
+    text-transform: none;
+    letter-spacing: normal;
+    white-space: nowrap;
+    font-weight: 400;
+    color: var(--fill-secondary);
+    opacity: 0;
+    pointer-events: none;
+}
+
+[id^="beaver-pane-"] .new-chat-drafts:is(:hover, :focus-within) .draft-clear-all {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+[id^="beaver-pane-"] .draft-toggle {
+    padding: 4px 12px;
+    font-size: 0.9rem;
+}
+
+[id^="beaver-pane-"] :is(.draft-clear-all, .draft-toggle):hover {
+    text-decoration: underline;
+}
+
+[id^="beaver-pane-"] :is(.draft-deleted button, .draft-clear-all, .draft-toggle):focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 1px;
     border-radius: 3px;
