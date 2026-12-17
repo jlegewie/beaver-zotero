@@ -29,7 +29,11 @@ import { setBusyContextProvider } from '@beaver/agent-core/transport/busyContext
  * `Record<string, number>` without a cast.
  */
 export type BusyContext = {
-    /** 1 if a Zotero sync is currently running (Zotero's own sync, not Beaver's) */
+    /**
+     * 1 if a Zotero sync is currently running (Zotero's own sync, not Beaver's).
+     * A sync that only waits for Beaver's sync hold is not running: see
+     * `sync_waiting_on_hold`.
+     */
     busy_sync: number;
     /** 1 if a Zotero DB transaction is open right now (queries queue behind it) */
     busy_db_tx: number;
@@ -88,6 +92,8 @@ export type BusyContext = {
     mutation_pending: number;
     /** 1 if Beaver currently holds its pause on Zotero sync */
     sync_paused: number;
+    /** 1 if a Zotero sync has started and waits for Beaver's sync hold */
+    sync_waiting_on_hold: number;
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000;
@@ -200,6 +206,7 @@ export function getBusyContext(): BusyContext {
     let mutationActiveMs = 0;
     let mutationPending = 0;
     let syncPaused = 0;
+    let syncWaitingOnHold = 0;
     try {
         // `as any`: syncInProgress is a defineProperty getter and may be
         // missing from zotero-types
@@ -260,6 +267,7 @@ export function getBusyContext(): BusyContext {
             mutationPending = queue.pending;
         }
         syncPaused = Zotero.Beaver?.syncPause?.isSyncPaused() ? 1 : 0;
+        syncWaitingOnHold = Zotero.Beaver?.syncPause?.getState?.().syncWaitingOnHold ? 1 : 0;
     } catch {
         // Plugin services may be unavailable during startup/shutdown
     }
@@ -291,6 +299,7 @@ export function getBusyContext(): BusyContext {
         mutation_active_ms: mutationActiveMs,
         mutation_pending: mutationPending,
         sync_paused: syncPaused,
+        sync_waiting_on_hold: syncWaitingOnHold,
     };
 }
 
