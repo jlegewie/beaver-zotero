@@ -6,10 +6,10 @@ import { currentMessageCollectionsAtom } from '../../atoms/messageComposition';
 import { CollectionReference, collectionReferenceKey } from '@beaver/agent-core/types/zotero';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { selectCollection } from '../../utils/selectItem';
-import { useRemoveContextMenu } from '../../hooks/useRemoveContextMenu';
+import { useRemoveContextMenu } from '@beaver/agent-ui/chat/useRemoveContextMenu';
 import { ChipWithPopup, type ChipPopupContent } from '@beaver/agent-ui/chat/ChipPopup';
-import { ChipButton } from '../agentRuns/requestChips/ChipButton';
-import { ChipRemovableIcon } from '../agentRuns/requestChips/ChipRemovableIcon';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
+import { ChipRemovableIcon } from '@beaver/agent-ui/chat/ChipRemovableIcon';
 
 const MAX_TEXT_LENGTH = 20;
 

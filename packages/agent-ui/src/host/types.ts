@@ -789,6 +789,8 @@ export interface ComponentsHost {
      * package's generic document icon.
      */
     itemTypeIcon(props: { itemType: string; className?: string }): ReactNode;
+    /** Native remove glyph for editable chips. Defaults to the shared close icon. */
+    chipRemoveIcon?(): ReactNode;
     /**
      * Render the icon for the reveal-in-library action, i.e. the glyph for
      * {@link NavigationHost.revealInLibrary}. Split from the shared icon set

@@ -49,7 +49,7 @@ vi.mock('../../../react/hooks/useThreadHistoryScroll', () => ({
 }));
 vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => null }));
 vi.mock('../../../react/components/ui/menus/ThreadFilterMenu', () => ({ default: () => null }));
-vi.mock('../../../react/components/agentRuns/requestChips/ChipButton', () => ({ ChipButton: () => null }));
+vi.mock('@beaver/agent-ui/chat/ChipButton', () => ({ ChipButton: () => null }));
 vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, CSSItemTypeIcon: () => null }));
 vi.mock('../../../react/components/ThreadRowMark', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {

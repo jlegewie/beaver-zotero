@@ -18,7 +18,7 @@ import { store } from '../../../store';
 import { searchSourceItems } from '../../../utils/search';
 import { savedSearchAttachment, savedSearchId } from '../../../utils/zoteroReferences';
 import { getActiveZoteroLibraryId } from '../../../utils/zoteroTargetContext';
-import { Icon, PlusSignIcon } from '../../icons/icons';
+import { AddSourcesButton } from '@beaver/agent-ui/composer/ComposerControls';
 import { useCollectionsMenu } from './hooks/useCollectionsMenu';
 import { useLibrariesMenu } from './hooks/useLibrariesMenu';
 import { useNotesMenu } from './hooks/useNotesMenu';
@@ -703,24 +703,13 @@ const AddSourcesMenu = forwardRef<AddSourcesMenuHandle, AddSourcesMenuProps>(fun
                     </button>
                 </Tooltip>
             ) : (
-            <Tooltip content="Add Sources" showArrow singleLine>
-                <button
-                    // The control row lives inside the composer's <form>, so a
-                    // button with no type would default to submit and send the
-                    // message on the way to opening the menu.
-                    type="button"
-                    className={triggerLabel ? "variant-ghost display-flex flex-row items-center gap-1" : "variant-ghost composer-add-sources"}
+                <AddSourcesButton
                     ref={buttonRef}
-                    onClick={handleButtonClick}
-                    aria-label={triggerLabel ?? "Add Sources"}
-                    aria-haspopup="menu"
-                    aria-expanded={isMenuOpen}
+                    label={triggerLabel}
+                    expanded={isMenuOpen}
                     disabled={disabled}
-                >
-                    <Icon icon={PlusSignIcon} size={triggerLabel ? 14 : 18} className={triggerLabel ? undefined : "scale-13"} />
-                    {triggerLabel}
-                </button>
-            </Tooltip>
+                    onClick={handleButtonClick}
+                />
             )}
             <SearchMenu
                 menuItems={menuItems}

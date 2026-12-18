@@ -1624,71 +1624,6 @@
     padding-right: 0.2rem;
 }
 
-[id^="beaver-pane-"] .source-remove {
-    /* margin-left: 0.25rem; */
-    /* margin-right: 0.15rem; */
-    padding: 0;
-    background: none;
-    border: none;
-    color: var(--fill-tertiary);
-    cursor: pointer;
-    opacity: 0.6;
-    font-size: 1.1em;
-    display: inline-flex;
-    align-items: center;
-    transition: all 0.2s ease-in-out;
-}
-
-[id^="beaver-pane-"] .source-remove:hover {
-    opacity: 1;
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-    border-radius: 4px;
-}
-
-/* Fixed leading-icon slot for context chips — keeps chip height/width stable when
-   the hover remove "x" overlays the normal icon instead of replacing it. */
-[id^="beaver-pane-"] .chip-icon-slot {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    position: relative;
-}
-
-[id^="beaver-pane-"] .chip-icon-slot-normal,
-[id^="beaver-pane-"] .chip-icon-slot-remove {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: none;
-}
-
-[id^="beaver-pane-"] .chip-icon-slot-remove {
-    position: absolute;
-    inset: 0;
-    margin: 0;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-}
-
-/* CSS :hover on the chip — survives layout reflow under a stationary cursor
-   (React mouseenter/mouseleave does not re-fire when siblings are removed). */
-[id^="beaver-pane-"] .source-button:hover .chip-icon-slot-normal,
-[id^="beaver-pane-"] .chip-icon-slot-remove-open .chip-icon-slot-normal {
-    opacity: 0;
-    visibility: hidden;
-}
-
-[id^="beaver-pane-"] .source-button:hover .chip-icon-slot-remove,
-[id^="beaver-pane-"] .chip-icon-slot-remove-open .chip-icon-slot-remove {
-    opacity: 0.6;
-    visibility: visible;
-    pointer-events: auto;
-}
 
 /* Component: Beaver Chat */
 [id^="beaver-pane-"] .chat-container {
@@ -2580,17 +2515,10 @@
 }
 
 /* Each line of a message takes the direction of its first letter, so a
-   Persian or Hebrew line reads right to left beside English ones. A pill is
-   isolated and reads left to right: it sits at the line's start without
-   deciding its direction. */
+   Persian or Hebrew line reads right to left beside English ones. */
 [id^="beaver-pane-"] .user-request-content {
     position: relative;
     unicode-bidi: plaintext;
-}
-
-[id^="beaver-pane-"] .user-request-content .beaver-slash-command {
-    unicode-bidi: isolate;
-    direction: ltr;
 }
 
 /* Content fade effect when text is truncated */
@@ -2671,137 +2599,9 @@
     min-height: 1.5rem;
 }
 
-/* -----------------------------------------------------------
- * Lexical-based rich input (replaces textarea in InputArea)
- * --------------------------------------------------------- */
-
-[id^="beaver-pane-"] .beaver-lexical-root {
-    position: relative;
-    width: 100%;
-}
-
-/* Scroll host around the contenteditable. Carries the height cap + scrolling. */
-[id^="beaver-pane-"] .beaver-lexical-scroll {
-    position: relative;
-    max-height: 12.5em;
-    overflow-y: auto;
-}
-
-/* The contenteditable also carries `.chat-input` (agent-ui-components.css) for
-   its typography, and replaces the height band that rule sets — it grows with
-   its content and lets `.beaver-lexical-scroll` above own the cap. This sheet
-   loads after the package sheets, so these declarations win the tie. */
-[id^="beaver-pane-"] .beaver-lexical-content {
-    min-height: calc(1.25em + 2px);
-    height: auto;
-    max-height: none;
-    white-space: pre-wrap;
-    word-break: break-word;
-    outline: none;
-    user-select: text;
-    -webkit-user-select: text;
-}
-
-/* Reset the Lexical paragraph's default browser margin (1em top/bottom).
-   Without this the first line is pushed ~13px below the editor's top edge,
-   so the absolutely-positioned placeholder (and the slash/source menus that
-   anchor to the editor's bounding rect) sit too high relative to the text. */
-[id^="beaver-pane-"] .beaver-lexical-content p {
-    margin: 0;
-}
-
-/* Placeholder overlay - absolutely positioned and click-through. It sits on
-   the left in every UI direction: the empty paragraph Lexical renders
-   (`dir="auto"`, no letters) starts its caret there. The hint reads in the
-   direction of its own text. */
-[id^="beaver-pane-"] .beaver-lexical-placeholder {
-    position: absolute;
-    top: 1px;
-    left: 0;
-    unicode-bidi: plaintext;
-    pointer-events: none;
+/* Match the native placeholder tone in Zotero. */
+.beaver-root .beaver-lexical-root .beaver-lexical-placeholder {
     color: var(--fill-tertiary);
-    font-size: 13px;
-    line-height: 1.25;
-    user-select: none;
-    -webkit-user-select: none;
-}
-
-[id^="beaver-pane-"] .beaver-lexical-placeholder::before {
-    content: attr(data-placeholder);
-}
-
-[id^="beaver-pane-"] .beaver-lexical-scroll:not([data-placeholder-visible="true"]) .beaver-lexical-placeholder {
-    display: none;
-}
-
-/* Argument-hint ghost text - rendered after a freshly inserted /command pill.
-   It is positioned out of flow so long hints do not resize the composer. */
-[id^="beaver-pane-"] .beaver-lexical-content p[data-argument-hint] {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .beaver-lexical-content p[data-argument-hint]::after {
-    content: attr(data-argument-hint);
-    position: absolute;
-    left: var(--beaver-argument-hint-left, 0);
-    right: 0;
-    top: var(--beaver-argument-hint-top, 0);
-    color: var(--fill-tertiary);
-    overflow: hidden;
-    pointer-events: none;
-    text-overflow: ellipsis;
-    user-select: none;
-    -webkit-user-select: none;
-    white-space: nowrap;
-}
-
-/* Mention pill - uses the same .source-button / .variant-outline styling
-   shared with MessageItemButton so pills feel native. */
-[id^="beaver-pane-"] .beaver-mention-pill {
-    display: inline-flex;
-    align-items: center;
-    vertical-align: middle;
-    margin: 0 1px;
-}
-
-/* Slash-command - editable colored text (behaves like normal text, so it must
-   stay `display: inline`; inline-block breaks caret placement between characters
-   in Gecko). Horizontal padding, background and radius still render inline. */
-[id^="beaver-pane-"] .beaver-slash-command {
-    display: inline;
-    padding: 2px 4px;
-    /* margin: 0 1px; */
-    border-radius: 6px;
-    background-color: var(--tag-blue-quarternary);
-    color: var(--tag-blue-primary);
-    line-height: 1.25;
-    transition: background-color 200ms ease-in-out;
-}
-
-/* In-input pill: clicking it opens the action in the preferences window. */
-[id^="beaver-pane-"] .beaver-slash-command-live {
-    cursor: pointer;
-}
-
-/* Chat-history pill: clicking it opens the action in the preferences window. */
-[id^="beaver-pane-"] .beaver-slash-command-clickable {
-    cursor: pointer;
-}
-
-/* Hover feedback for clickable pills (one step up the tag-blue scale). */
-[id^="beaver-pane-"] .beaver-slash-command-live:hover,
-[id^="beaver-pane-"] .beaver-slash-command-clickable:hover {
-    background-color: var(--tag-blue-tertiary);
-}
-
-/* Pill whose action no longer exists (deleted since the message was sent):
-   greyed out, no click affordance, no hover feedback. */
-[id^="beaver-pane-"] .beaver-slash-command-missing,
-[id^="beaver-pane-"] .beaver-slash-command-missing:hover {
-    background-color: var(--fill-quinary);
-    color: var(--fill-secondary);
-    cursor: default;
 }
 
 
@@ -3104,7 +2904,8 @@
  * turns every such tie in the utility layer's favour into a loss. The classes
  * below are the ones that would have changed, so they stay here where their
  * position relative to the component rules is preserved. Each is annotated with
- * what it ties against; move one only after that tie is gone.
+ * what it ties against. The shared button variants in agent-ui-controls.css
+ * still follow these utilities so their display and type size take precedence.
  * ------------------------------------------------------------------------- */
 
 /* The `display` family, kept whole.
@@ -3636,123 +3437,6 @@
     flex-shrink: 0;
 }
 
-/* Button: Solid variant */
-[id^="beaver-pane-"] .variant-solid {
-    cursor: pointer;
-    border: 1px solid var(--accent-blue);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--accent-blue);
-    color: var(--accent-white);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-solid:hover {
-    filter: brightness(1.15);
-}
-
-[id^="beaver-pane-"] .variant-solid:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-    filter: none;
-}
-
-[id^="beaver-pane-"] .variant-solid.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-solid .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-solid.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-solid.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-solid svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Solid Secondary variant (gray, for actions without keyboard shortcuts) */
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary {
-    border: 1px solid var(--fill-tertiary) !important;
-    background-color: var(--fill-secondary) !important;
-    color: var(--accent-white);
-}
-
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary:hover {
-    filter: brightness(1.15) !important;
-}
-
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-    filter: none;
-}
-
-/* Button: Surface variant - refined from existing CSS */
-[id^="beaver-pane-"] .variant-surface {
-    cursor: pointer;
-    border: 1px solid var(--fill-quarternary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-quarternary);
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-surface:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-surface:disabled {
-    cursor: not-allowed;
-    background-color: var(--fill-quinary);
-    color: var(--fill-tertiary);
-    border-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-surface.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-surface .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-surface.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-surface.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-surface svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
 /* Surface button with action-target-badge: use tag colors by data-type */
 [id^="beaver-pane-"] button.variant-surface.action-target-badge[data-type="items"] {
     background-color: var(--tag-blue-quinary);
@@ -3800,254 +3484,6 @@
     color: var(--tag-purple-primary);
 }
 
-
-/* Button: Error variant */
-[id^="beaver-pane-"] .variant-error {
-    cursor: pointer;
-    border: 1px solid var(--tag-red-tertiary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--tag-red);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-error:hover {
-    background-color: var(--tag-red-quarternary);
-}
-
-/* Button: Outline variant */
-[id^="beaver-pane-"] .variant-outline {
-    cursor: pointer;
-    border: 1px solid var(--fill-quarternary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-outline:hover {
-    /* color: var(--fill-primary); */
-    /* border-color: var(--fill-tertiary); */
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-outline:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-    border-color: var(--fill-quarternary);
-    background-color: transparent;
-}
-
-/* A source chip that cannot be used: trashed, excluded, unreadable. */
-[id^="beaver-pane-"] .variant-outline.border-red {
-    border-color: var(--tag-red-secondary);
-}
-
-[id^="beaver-pane-"] .variant-outline.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-outline .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-outline.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-outline.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-outline svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Subtle variant */
-[id^="beaver-pane-"] .variant-subtle {
-    cursor: pointer;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-senary);
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-subtle:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-subtle:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-subtle.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-subtle .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-subtle.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-subtle.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-subtle svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Ghost variant */
-[id^="beaver-pane-"] .variant-ghost {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 5px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 4px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-ghost:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-ghost:disabled:hover {
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-ghost.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-ghost .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-ghost.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-ghost.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-ghost svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:hover {
-    color: var(--fill-primary);
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:disabled:hover {
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.icon-only {
-    padding: 2px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-[id^="beaver-pane-"] .variant-ghost-tertiary {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-tertiary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost-tertiary:hover {
-    color: var(--fill-secondary);
-}
 
 /* Button: Thread menu */
 [id^="beaver-pane-"] .variant-thread-menu {
@@ -4105,28 +3541,6 @@
     background-color: transparent;
 }
 
-[id^="beaver-pane-"] .source-button {
-    padding-right: 0.5rem;
-    line-height: 1.2;
-    font-size: 0.85rem;
-}
-
-.beaver-root .source-button.quote-chip {
-    gap: 3px;
-}
-
-.beaver-root .source-button.live-quote {
-    border-style: dashed;
-    border-color: var(--fill-tertiary);
-}
-
-.beaver-root .quote-glyph {
-    display: inline-block;
-    font: bold 19px/1 Georgia, serif;
-    transform: translateY(3px);
-    color: var(--fill-secondary);
-}
-
 [id^="beaver-pane-"] .source-citation {
     font-size: 0.8em;
     margin-left: 0.15em;
@@ -4169,7 +3583,7 @@
 }
 
 /* Scroll down button */
-[id^="beaver-pane-"] .scroll-down-button {
+[id^="beaver-pane-"] button.scroll-down-button {
     transform: translateY(-29px);
     background: var(--beaver-surface-overlay);
     border: 1px solid var(--color-border50);
@@ -4250,56 +3664,6 @@
     [id^="beaver-pane-"] .scroll-down-dots.is-bouncing circle {
         animation: none;
     }
-}
-
-/* Surface light variant */
-[id^="beaver-pane-"] .variant-surface-light {
-    cursor: pointer;
-    border: 1px solid var(--fill-quinary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-quinary);
-    color: var(--fill-secondary);
-    padding: 5px 8px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-surface-light:hover {
-    background-color: var(--fill-quarternary);
-}
-
-[id^="beaver-pane-"] .variant-surface-light:disabled {
-    cursor: not-allowed;
-    background-color: var(--fill-senary);
-    color: var(--fill-tertiary);
-    border-color: var(--fill-senary);
-}
-
-[id^="beaver-pane-"] .variant-surface-light.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-surface-light .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-surface-light.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-surface-light.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-surface-light svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
 }
 
 /* Suggestion buttons (follow-up suggestions from return_suggestions tool) */
@@ -4478,71 +3842,6 @@
     min-width: 0;
     font-weight: 500;
     color: var(--fill-primary);
-}
-
-/* ── Home launcher: action buttons ──
- * Centered rows of up to three buttons (two when three do not fit, see
- * HomeLauncher). Text and icons keep the size of the composer's own controls
- * at every width; only padding and gaps grow on a wide launcher
- * (`data-roomy`). A label that does not fit is truncated. */
-[id^="beaver-pane-"] .home-launcher {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.4rem;
-}
-
-[id^="beaver-pane-"] .home-launcher .home-launcher-row {
-    display: flex;
-    justify-content: center;
-    gap: 0.4rem;
-    max-width: 100%;
-}
-
-/* The tooltip anchor around each button may shrink, so a long label truncates
-   instead of pushing the row wider than the launcher. */
-[id^="beaver-pane-"] .home-launcher .home-launcher-row > span {
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .home-launcher .home-launcher-button {
-    gap: 0.4rem;
-    padding: 0.3rem 0.55rem;
-    border-radius: 6px;
-    max-width: 100%;
-}
-
-[id^="beaver-pane-"] .home-launcher[data-roomy],
-[id^="beaver-pane-"] .home-launcher[data-roomy] .home-launcher-row {
-    gap: 0.5rem;
-}
-
-[id^="beaver-pane-"] .home-launcher[data-roomy] .home-launcher-button {
-    gap: 0.45rem;
-    padding: 0.4rem 0.75rem;
-}
-
-/* "Customize" under the rows: hidden until the pointer or keyboard focus is in
-   the launcher. Opacity only, so it keeps its space (nothing shifts as it
-   appears) and stays reachable with Tab. Always shown with no buttons. */
-[id^="beaver-pane-"] .home-launcher .home-launcher-customize {
-    font-size: 0.85rem;
-    gap: 0.3rem;
-    opacity: 0;
-    transition: opacity 0.15s ease-in-out, color 0.2s ease-in-out;
-}
-
-[id^="beaver-pane-"] .home-launcher:is(:hover, :focus-within, [data-empty]) .home-launcher-customize {
-    opacity: 1;
-}
-
-[id^="beaver-pane-"] .home-launcher .home-launcher-button[data-unavailable] {
-    color: var(--fill-tertiary);
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .home-launcher .home-launcher-button[aria-disabled="true"] {
-    cursor: default;
 }
 
 [id^="beaver-pane-"] .card {
@@ -7146,7 +6445,6 @@
 [id^="beaver-pane-"] .table-card-option-action {
     flex: none;
     opacity: 0;
-    transition: opacity 0.12s ease;
 }
 
 [id^="beaver-pane-"] .table-card-option-row:hover .table-card-option-action,

@@ -1,14 +1,14 @@
 import React, { forwardRef } from 'react';
 import { CSSItemTypeIcon, CSSIcon, Icon } from "../icons/icons";
-import { useRemoveContextMenu } from '../../hooks/useRemoveContextMenu';
+import { useRemoveContextMenu } from '@beaver/agent-ui/chat/useRemoveContextMenu';
 import { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { FileViewIcon, ExternalLinkIcon, FolderDetailIcon } from '../icons/icons';
 import type { ExternalFileContentKind } from '@beaver/agent-core/types/attachments/apiTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChipWithPopup, type ChipPopupContent } from '@beaver/agent-ui/chat/ChipPopup';
-import { ChipButton } from '../agentRuns/requestChips/ChipButton';
-import { ChipRemovableIcon } from '../agentRuns/requestChips/ChipRemovableIcon';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
+import { ChipRemovableIcon } from '@beaver/agent-ui/chat/ChipRemovableIcon';
 import { getHost } from '@beaver/agent-ui/host';
 
 const MAX_FILENAME_LENGTH = 25;

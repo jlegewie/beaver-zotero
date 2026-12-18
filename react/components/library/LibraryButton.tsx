@@ -5,10 +5,10 @@ import { removeLibraryIdAtom } from '../../atoms/messageComposition';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { selectLibrary } from '../../utils/selectItem';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
-import { useRemoveContextMenu } from '../../hooks/useRemoveContextMenu';
+import { useRemoveContextMenu } from '@beaver/agent-ui/chat/useRemoveContextMenu';
 import { ChipWithPopup, type ChipPopupContent } from '@beaver/agent-ui/chat/ChipPopup';
-import { ChipButton } from '../agentRuns/requestChips/ChipButton';
-import { ChipRemovableIcon } from '../agentRuns/requestChips/ChipRemovableIcon';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
+import { ChipRemovableIcon } from '@beaver/agent-ui/chat/ChipRemovableIcon';
 
 const MAX_LIBRARYBUTTON_TEXT_LENGTH = 20;
 

@@ -11,12 +11,12 @@
 
 import React from 'react';
 import type { PromptAction } from '@beaver/agent-core/agents/types';
-import { splitContentBySlashTokens } from '@beaver/agent-ui/composer/slashCommands';
-import { ChipWithPopup } from '@beaver/agent-ui/chat/ChipPopup';
-import { buildActionPopup } from '@beaver/agent-ui/chat/actionPopup';
-import { highlightText } from '@beaver/agent-ui/chat/highlightText';
-import { findMatchRanges, type FindQuery } from '@beaver/agent-ui/chat/findContext';
-import { getHost } from '@beaver/agent-ui/host';
+import { splitContentBySlashTokens } from '../composer/slashCommands';
+import { ChipWithPopup } from './ChipPopup';
+import { buildActionPopup } from './actionPopup';
+import { highlightText } from './highlightText';
+import { findMatchRanges, type FindQuery } from './findContext';
+import { getHost } from '../host';
 
 /**
  * Render message content with recognized `/command` tokens styled as pills.
@@ -35,13 +35,16 @@ import { getHost } from '@beaver/agent-ui/host';
  *                  Only the prose segments are highlighted: a pill's label is a
  *                  command token, not text the user wrote, and a `<mark>` inside
  *                  the chip would fight its own styling.
+ * @param canEditAction Hosts with a local availability check can mark missing
+ *                      actions read-only. Omit to resolve on navigation.
  */
 export function renderContentWithSlashPills(
     content: string,
     actions: PromptAction[],
     findQuery: FindQuery = '',
+    canEditAction?: (actionId: string) => boolean,
 ): React.ReactNode[] {
-    const canEditActions = Boolean(getHost().navigation?.openActionSettings);
+    const navigation = getHost().navigation;
     return splitContentBySlashTokens(content, actions).map((segment, i) => {
         const action = segment.action;
         if (!action) {
@@ -57,16 +60,19 @@ export function renderContentWithSlashPills(
             prompt: action.prompt,
             category: action.category,
         });
-        if (!canEditActions) popup.action = null;
+        const missing = canEditAction?.(action.action_id) === false;
+        const editable = !missing && !!navigation?.openActionSettings;
+        if (!editable) popup.action = null;
         return (
             <ChipWithPopup key={i} popup={popup}>
                 <span
-                    className={`beaver-slash-command${canEditActions ? ' beaver-slash-command-clickable' : ''}`}
-                    onClick={canEditActions ? (e) => {
+                    className={`beaver-slash-command${missing ? ' beaver-slash-command-missing' : editable ? ' beaver-slash-command-clickable' : ''}`}
+                    dir="ltr"
+                    onClick={editable ? (e) => {
                         // Gecko dispatches click for non-primary buttons too.
                         if (e.button !== 0) return;
                         e.stopPropagation();
-                        getHost().navigation?.openActionSettings?.(action.action_id);
+                        navigation?.openActionSettings?.(action.action_id);
                     } : undefined}
                 >
                     {segment.text}
