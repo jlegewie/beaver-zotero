@@ -787,6 +787,12 @@
     animation: tooltipFadeInTop 0.2s ease-in-out forwards;
 }
 
+.beaver-root .zotero-citation[aria-current="true"],
+.beaver-root .zotero-citation:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}
+
 /* A site's icon in a web citation preview. Favicons are drawn for light
    backgrounds, so in dark mode a small white tile keeps a dark logo (BBC,
    GitHub, The New York Times) visible. The fixed white is deliberate: it is the

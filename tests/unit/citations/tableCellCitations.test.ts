@@ -19,6 +19,7 @@ import {
 } from '@beaver/agent-core/citations/citationGrammar';
 import type { Citation as CitationMetadata } from '@beaver/agent-core/types/citations';
 import Citation from '@beaver/agent-ui/chat/Citation';
+import { setHost, type ClientHost } from '@beaver/agent-ui/host';
 import CitedSourcesList from '@beaver/agent-ui/chat/CitedSourcesList';
 import { useCitationViewModel } from '@beaver/agent-ui/chat/useCitationViewModel';
 
@@ -105,11 +106,18 @@ describe('a table citation', () => {
         expect(html).not.toContain('data-citation');
     });
 
-    it('lists as its table in the cited sources', () => {
-        const html = render(React.createElement(CitedSourcesList, { citations: [{ ...cell, numericCitation: '1' }] }));
-        expect(html).toContain('Study designs');
-        expect(html).toContain('Research table');
-        expect(html).toContain('Open table');
-        expect(html).not.toContain('Open PDF');
+    it('lists as its table and only offers opening it when supported', () => {
+        const list = React.createElement(CitedSourcesList, { citations: [{ ...cell, numericCitation: '1' }] });
+        expect(render(list)).not.toContain('Open table');
+        setHost({ navigation: { openTable: () => {} } } as unknown as ClientHost);
+        try {
+            const html = render(list);
+            expect(html).toContain('Study designs');
+            expect(html).toContain('Research table');
+            expect(html).toContain('Open table');
+            expect(html).not.toContain('Open PDF');
+        } finally {
+            setHost({});
+        }
     });
 });
