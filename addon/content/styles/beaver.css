@@ -4192,8 +4192,9 @@
 
 
 
-/* Toggle active state for chat history icon */
-[id^="beaver-pane-"] .thread-list-toggle-active {
+/* Toggle active state for chat history icon. The `button` qualifier outranks
+   `.variant-ghost`, which agent-ui-controls.css loads after this sheet. */
+[id^="beaver-pane-"] button.thread-list-toggle-active {
     background: var(--fill-quinary);
     border-radius: 4px;
 }
