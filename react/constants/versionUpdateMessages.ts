@@ -744,6 +744,27 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         inPanel: true,
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.32.0" target='_blank'>Full changelog</a>`,
     },
+    {
+        version: "0.33.0",
+        title: "Version 0.33: Simpler pricing, better extraction and PDF quotes",
+        featureList: [
+            {
+                title: "Simpler credit pricing",
+                description: "Most questions cost 1 credit, even in long chats. Full-text analysis across many documents, batch jobs and research tables can cost extra. <a href=\"https://www.beaverapp.ai/docs/credits\" target='_blank'>How credits work</a>",
+            },
+            {
+                title: "More accurate information extraction",
+                badge: "Plus tools",
+                description: "Beaver now extracts information more accurately including from entire books. In our benchmarks, the share of answers containing major errors was cut in half.",
+            },
+            {
+                title: "Quote passages from your PDFs",
+                description: "Select text and click Ask Beaver, or drag it into the message box. Click a quote to jump back to it.",
+            },
+        ],
+        inPanel: true,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.33.0" target='_blank'>Full changelog</a>`,
+    },
 ];
 
 versionUpdateMessageList.sort((a, b) => compareVersions(a.version, b.version));

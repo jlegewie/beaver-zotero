@@ -284,9 +284,22 @@ search-index flags).
 
 Each window's Jotai store is a projection so React can re-render. Profile and auth atoms are
 read-only copies filled by `attachAccountProjection` (`react/runtime/accountProjection.ts`).
-Do not write those atoms from components. Window-local state stays local: composer drafts,
-unsaved settings editors, chat model selection. Account replacement clears some of that
-state; same-user token refresh preserves drafts and history.
+Do not write those atoms from components. Each window owns its active composer,
+unsaved settings editors and chat model selection. Switching chats or closing a window
+saves the composition in `addon.db.chatDrafts`, scoped to this profile and Beaver account.
+A chat has one saved reply. While multiple windows show it, saving pauses and leaving
+with a reply by switching chats requires a discard decision. A closed sidebar
+still counts until it switches chats or its window closes. Closing a window or signing out while saving
+is paused does not save that reply. New chats have independent first messages.
+Only attached quotes are stored. A live reader selection stays with its tab.
+Reopening a draft takes it into one window. History shows first messages above
+the list and marks replies on their own chat rows. If a chat disappears without
+a confirmed deletion, the reply stays in the local profile without expiring.
+History cannot open or discard it while the chat is absent. A confirmed deletion
+on another device moves the reply to new chat drafts. Deleting the chat here
+discards its saved replies. Signing out or switching accounts saves the active
+composition under the outgoing account unless saving is paused.
+Same-user token refresh preserves drafts and history.
 
 Renderers register `setCredentialAdapter` and `setSupabaseClientProvider` so the webpack
 copy of agent-core talks to the instance client. Shared hosts that omit those adapters
@@ -701,7 +714,7 @@ closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; comm
 persisted thread ids, never stores or atoms.
 Ordinary window opening only focuses it. Explicit chat opening (`open-chat`, and `show-chat`
 from a notification click) works for a chat with a response going (the destination views its session), preserves a same-chat draft, and
-confirms replacement of user-authored drafts. It never stops a response in the destination;
+saves the destination's draft when switching chats. It never stops a response in the destination;
 guarded loads commit only while the destination and draft are unchanged. Automatic selection attachments retain their origin and do not count
 as user drafts.
 

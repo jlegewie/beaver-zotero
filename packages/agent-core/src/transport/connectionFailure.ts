@@ -383,6 +383,11 @@ export function presentConnectionFailure(
                     troubleshootingLink,
             };
         }
+        const refreshInterrupted = evidence.auth?.auth_error_type === 'retryable_fetch' ||
+            (evidence.timedOut && (evidence.auth?.auth_activity === 'refresh_fetch' || evidence.auth?.auth_activity === 'refresh_body'));
+        const retryAdvice = refreshInterrupted
+            ? ' Please try again. You can stay signed in.'
+            : ' Please try again; if it continues, sign out and sign back in.';
         if (diagnostic?.apiReachable) {
             // Beaver itself answers, so the sign-in service is the outlier —
             // a stale session, or a network filter blocking only that domain.
@@ -390,7 +395,10 @@ export function presentConnectionFailure(
                 message,
                 details:
                     lead +
-                    " Beaver's server is reachable, so the problem is likely with the sign-in session itself or a network filter blocking the sign-in service. Please try again; if it continues, sign out and sign back in." +
+                    (refreshInterrupted
+                        ? " Beaver's server is reachable, but a network filter may be blocking the sign-in service."
+                        : " Beaver's server is reachable, so the problem is likely with the sign-in session itself or a network filter blocking the sign-in service.") +
+                    retryAdvice +
                     troubleshootingLink,
             };
         }
@@ -409,10 +417,7 @@ export function presentConnectionFailure(
         }
         return {
             message,
-            details:
-                lead +
-                ' Please try again; if it continues, sign out and sign back in.' +
-                troubleshootingLink,
+            details: lead + retryAdvice + troubleshootingLink,
         };
     }
 

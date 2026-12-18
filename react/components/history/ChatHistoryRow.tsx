@@ -1,4 +1,7 @@
 import React from 'react';
+import { useAtomValue } from 'jotai';
+import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
+import { draftThreadIdsAtom } from '../../atoms/threadList';
 import HistoryRow, { type HistoryRowAction, type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import type { RenameField } from '../../hooks/useRenameField';
@@ -9,6 +12,7 @@ import { formatCompactTime } from '../../utils/formatCompactTime';
 import { formatTimeAgo } from '../../utils/formatTimeAgo';
 import { highlightMatch } from '../../utils/highlightMatch';
 import ThreadRowMark from '../ThreadRowMark';
+import DraftIcon from '../icons/DraftIcon';
 import { DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
 import {
     copyChatLinkMenuItem,
@@ -73,6 +77,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
     onDelete,
 }) => {
     const surfaceWindow = useSurfaceWindow();
+    const hasDraft = useAtomValue(draftThreadIdsAtom).has(thread.id);
     const name = thread.name || UNNAMED_CHAT;
     const { status, unseen, words, attention } = useThreadRowMarks(thread);
 
@@ -84,6 +89,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
         name,
         age,
         thread.isPinned && density !== 'nav' ? 'pinned' : null,
+        hasDraft ? 'Draft reply' : null,
         ...words,
         isForeign ? FOREIGN_THREAD_TITLE : null,
     ].filter(Boolean).join(', ');
@@ -115,7 +121,16 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             nameContent={query ? highlightMatch(name, query) : undefined}
             ariaLabel={ariaLabel}
             className={attention ? 'thread-name-attention' : undefined}
-            markers={status || unseen ? <ThreadRowMark status={status} unseen={unseen} /> : undefined}
+            markers={hasDraft || status || unseen ? (
+                <>
+                    {hasDraft && (
+                        <Tooltip content="Draft reply" singleLine anchorDisplay="inline-flex">
+                            <DraftIcon className="thread-draft-icon" />
+                        </Tooltip>
+                    )}
+                    <ThreadRowMark status={status} unseen={unseen} />
+                </>
+            ) : undefined}
             meta={density === 'compact' ? age : undefined}
             secondary={density === 'detailed' ? (
                 <>

@@ -819,6 +819,72 @@
     cursor: default;
 }
 
+.beaver-draft-tip__inline {
+    vertical-align: -0.05em;
+    width: 1em;
+    height: 1em;
+}
+
+.beaver-draft-tip {
+    padding: 4px;
+    background: var(--fill-senary);
+    border: 1px solid var(--beaver-border-subtle);
+    border-radius: 8px;
+}
+
+.beaver-draft-tip__row {
+    padding: 3px 8px;
+    font-size: 0.95rem;
+    line-height: 1.2;
+    border-radius: 5px;
+}
+
+.beaver-draft-tip__label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 0 auto;
+    max-width: 8rem;
+    color: var(--fill-primary);
+    color: color-mix(in srgb, var(--fill-primary) 58%, var(--accent-blue));
+}
+
+.beaver-draft-tip__label::before {
+    content: '';
+    flex: 1;
+    min-width: 12px;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .beaver-draft-tip__reply {
+        animation: beaver-draft-highlight 1.8s ease-in-out 350ms backwards;
+    }
+
+    .beaver-draft-tip .history-row-markers {
+        animation: beaver-draft-appear 550ms ease-out 750ms backwards;
+    }
+
+    .beaver-draft-tip__label {
+        animation: beaver-draft-label 350ms ease-out 1.1s backwards;
+    }
+}
+
+@keyframes beaver-draft-label {
+    from { opacity: 0; transform: translateX(-5px); }
+}
+
+@keyframes beaver-draft-highlight {
+    40% { background: var(--accent-blue10); color: var(--fill-primary); }
+}
+
+@keyframes beaver-draft-appear {
+    from { opacity: 0; transform: translateY(3px) scale(0.7); }
+    65% { opacity: 1; transform: translateY(0) scale(1.15); }
+}
+
 /* Release-note showcases (react/components/ui/popup/showcases): the corner
  * cards drawn right on the note, from their own classes, in a slot sized for
  * the tallest of them so the note does not jump as the scene changes; a
@@ -4168,6 +4234,10 @@
 
 [id^="beaver-pane-"] .thread-group-header {
     padding: 8px 12px 4px;
+}
+
+[id^="beaver-pane-"] .thread-group-header,
+#beaver-pane-window .beaver-window-nav-group-label {
     font-size: 0.85rem;
     font-weight: 600;
     text-transform: uppercase;
@@ -4286,6 +4356,64 @@
 
 
 
+
+[id^="beaver-pane-"] .thread-draft-icon {
+    color: var(--fill-secondary);
+    transform: translateY(-0.5px);
+}
+
+[id^="beaver-pane-"] .draft-deleted {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    color: var(--fill-secondary);
+    font-size: 0.9rem;
+}
+
+[id^="beaver-pane-"] .draft-deleted button,
+[id^="beaver-pane-"] .draft-clear-all,
+[id^="beaver-pane-"] .draft-toggle {
+    appearance: none;
+    margin: 0;
+    padding: 2px;
+    border: none;
+    background: transparent;
+    color: var(--accent-blue);
+    font: inherit;
+    cursor: pointer;
+}
+
+[id^="beaver-pane-"] .draft-clear-all {
+    margin-inline-start: auto;
+    text-transform: none;
+    letter-spacing: normal;
+    white-space: nowrap;
+    font-weight: 400;
+    color: var(--fill-secondary);
+    opacity: 0;
+    pointer-events: none;
+}
+
+[id^="beaver-pane-"] .new-chat-drafts:is(:hover, :focus-within) .draft-clear-all {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+[id^="beaver-pane-"] .draft-toggle {
+    padding: 4px 12px;
+    font-size: 0.9rem;
+}
+
+[id^="beaver-pane-"] :is(.draft-clear-all, .draft-toggle):hover {
+    text-decoration: underline;
+}
+
+[id^="beaver-pane-"] :is(.draft-deleted button, .draft-clear-all, .draft-toggle):focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+    border-radius: 3px;
+}
 
 /* A thread row's one mark after its title (`ThreadRowMark`): every kind
    takes the same box, so the title never moves when the mark changes. */
@@ -4548,15 +4676,6 @@
     min-width: 0;
     margin: 0 10px 6px;
 }
-
-/* Result headings read like the list's other labels, but stronger: they name
-   what follows. */
-#beaver-pane-window .beaver-window-nav-group-label.history-kind-heading {
-    color: var(--fill-secondary);
-}
-
-
-
 
 /* "No matching chats" under the Chats heading, when tables were found. */
 #beaver-pane-window .beaver-window-nav-empty.beaver-window-nav-empty-quiet {
@@ -4867,9 +4986,6 @@
 
 #beaver-pane-window .beaver-window-nav-group-label {
     padding: 0 8px 4px;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--fill-tertiary);
 }
 
 #beaver-pane-window .beaver-window-nav-empty {

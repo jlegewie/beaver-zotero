@@ -17,12 +17,17 @@ export function throwIfZoteroDatabaseError(error: unknown): void {
     if (databaseCause(error)) throw error;
 }
 
+/** The zotero_database_error for a Zotero.DB failure, reporting only its SQLite cause. */
+export function zoteroDatabaseActionError(error: unknown): ActionExecutionError | undefined {
+    const cause = databaseCause(error);
+    return cause ? actionError('zotero_database_error', cause) : undefined;
+}
+
 /** Only create_failed wraps an unexpected error with its original message. */
 export function rethrowWithDatabaseError(error: unknown): never {
     if (error instanceof TimeoutError) throw error;
     if (error instanceof ActionExecutionError && error.code !== 'create_failed') throw error;
-    const cause = databaseCause(error);
-    throw cause ? actionError('zotero_database_error', cause) : error;
+    throw zoteroDatabaseActionError(error) ?? error;
 }
 
 type Validator = (request: ActionValidateRequest) => Promise<WSAgentActionValidateResponse>;

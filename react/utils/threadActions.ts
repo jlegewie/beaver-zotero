@@ -1,5 +1,6 @@
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { store } from '../store';
+import { draftThreadIdsAtom } from '../atoms/threadList';
 import { runActivityByThreadAtom } from '../atoms/runActivity';
 import { getWindowRuntime } from '../runtime/windowRuntime';
 
@@ -17,10 +18,13 @@ function deleteFailureText(error: unknown): string {
  */
 export async function confirmAndDeleteThread(threadId: string, win: Window): Promise<boolean> {
     const responding = store.get(runActivityByThreadAtom).has(threadId);
+    const hasDraft = store.get(draftThreadIdsAtom).has(threadId);
     const buttonIndex = Zotero.Prompt.confirm({
         window: win,
         title: 'Delete chat?',
-        text: responding
+        text: hasDraft
+            ? `Deleting this chat will ${responding ? 'stop the response and ' : ''}discard its draft reply on this device. This can’t be undone.`
+            : responding
             ? 'Deleting this chat will stop the response. This can\'t be undone.'
             : 'Are you sure you want to delete this chat? This action cannot be undone.',
         button0: responding ? 'Stop and delete' : Zotero.Prompt.BUTTON_TITLE_YES,

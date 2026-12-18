@@ -15,8 +15,10 @@ export type HistoryRowDensity = 'compact' | 'nav' | 'detailed';
 /** One action shown as an icon button on the row (`quickActions`). */
 export interface HistoryRowAction {
     label: string;
+    /** Include the row name for assistive technology without lengthening the tooltip. */
+    ariaLabel?: string;
     icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
-    onClick: () => void;
+    onClick: React.MouseEventHandler<HTMLButtonElement>;
     disabled?: boolean;
     /** In flight: a spinner in place of the icon, and unavailable. */
     loading?: boolean;
@@ -294,10 +296,10 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
                                 key={action.label}
                                 type="button"
                                 className={`history-row-action${action.danger ? ' history-row-action-danger' : ''}`}
-                                aria-label={action.label}
+                                aria-label={action.ariaLabel ?? action.label}
                                 title={action.label}
                                 disabled={action.disabled || action.loading}
-                                onClick={e => { e.stopPropagation(); action.onClick(); }}
+                                onClick={e => { e.stopPropagation(); action.onClick(e); }}
                             >
                                 {action.loading ? <Spinner size={12} /> : <Icon icon={action.icon} />}
                             </button>

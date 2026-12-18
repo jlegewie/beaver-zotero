@@ -6,7 +6,7 @@ import { ActionTargetType } from '@beaver/agent-core/types/actions';
 import { SignalItem } from '@beaver/agent-core/types/librarySuggestions';
 import { getActiveItems, getRecentItems, toSignalItem } from '../../src/utils/librarySignals';
 import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
-import { currentReaderAttachmentAtom, currentMessageItemsAtom } from './messageComposition';
+import { canLeaveComposer, currentReaderAttachmentAtom, currentMessageItemsAtom } from './messageComposition';
 import { searchableLibraryIdsAtom } from './profile';
 import { actionsAtom, markActionUsedAtom } from './actions';
 import { markFirstRunCompleteAtom, firstRunPreviewAtom } from './firstRun';
@@ -280,7 +280,7 @@ function enableWebSearchForLaunch(get: any, set: any): void {
  * Throws on failure so the page can keep the launcher open for retry.
  */
 export const startSelectedOptionAtom = atom(null, async (get, set) => {
-    if (!get(canStartWhereToStartAtom)) return;
+    if (!get(canStartWhereToStartAtom) || !canLeaveComposer(get)) return;
     const option = get(whereToStartSelectedOptionAtom);
     if (!option) return;
 
@@ -308,7 +308,7 @@ export const startSelectedOptionAtom = atom(null, async (get, set) => {
         // Mark completion before creating chat state so failures keep the launcher open.
         await set(markFirstRunCompleteAtom, COMPLETION_KIND[option.actionId] ?? 'where_to_start');
 
-        await set(newThreadAtom, { skipAutoPopulate: true });
+        if (await set(newThreadAtom, { skipAutoPopulate: true }) === undefined) return;
         if (option.attachmentItem) {
             set(currentMessageItemsAtom, [option.attachmentItem]);
         }

@@ -27,6 +27,7 @@ import SessionRestorePage from './pages/SessionRestorePage';
 import FreeOnboardingPage from './pages/FreeOnboardingPage';
 import DragDropWrapper from './input/DragDropWrapper';
 import DialogContainer from './dialog/DialogContainer';
+import DraftStatus from './history/DraftStatus';
 import ThreadListView from './ThreadListView';
 import ChatHistoryLoadFailure from './ChatHistoryLoadFailure';
 import { shownThreadLoadFailureAtom } from '../atoms/threads';
@@ -508,6 +509,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                         </div>
                     )}
                 </div>
+
+                <DraftStatus />
 
                 {/* Credit info bar - always visible at bottom. In a chat, a failing
                     payment takes the slot: it is usually why credits run low. The

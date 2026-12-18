@@ -16,7 +16,38 @@ it('preserves snapshot kind without inventing a PDF page', () => {
 });
 
 describe('captureReaderSelection', () => {
-    const pdfReader = (ranges: unknown) => ({ type: 'pdf', _internalReader: { _primaryView: { _selectionRanges: ranges } } });
+    const pdfReader = (ranges: unknown, labels: string[] = []) => ({
+        type: 'pdf', _internalReader: { _primaryView: {
+            _selectionRanges: ranges,
+            _getPageLabel: (index: number, corrected: boolean) => (corrected && labels[index]) || String(index + 1),
+        } },
+    });
+
+    it('uses the popup label for the first selected PDF page while keeping its physical number', () => {
+        const position = { pageIndex: 0, rects: [[1, 2, 3, 4]] };
+        const passage = { text: 'excerpt', position };
+        const reader = pdfReader([passage], ['1739']);
+        const expected = { ...passage, page: 1, page_label: '1739' };
+        expect(captureReaderSelection(reader)).toEqual(expected);
+        expect(captureReaderSelection(reader, { ...passage, pageLabel: '1739' })).toEqual(expected);
+    });
+
+    it('does not mistake Zotero’s PDF page number fallback for a printed label', () => {
+        const passage = { text: 'excerpt', position: { pageIndex: 0, rects: [[1, 2, 3, 4]] } };
+        const reader = pdfReader([passage]);
+        const expected = { ...passage, page: 1 };
+        expect(captureReaderSelection(reader)).toEqual(expected);
+        expect(captureReaderSelection(reader, { ...passage, pageLabel: '1' })).toEqual(expected);
+        expect(captureReaderSelection(pdfReader([passage], ['NaN']))).toEqual(expected);
+        expect(selectionFromAnnotation({ ...passage, pageLabel: ' - ' })).toEqual(expected);
+    });
+
+    it('preserves the PDF selection when label lookup fails', () => {
+        const passage = { text: 'excerpt', position: { pageIndex: 2, rects: [[1, 2, 3, 4]] } };
+        const reader = pdfReader([passage]);
+        reader._internalReader._primaryView._getPageLabel = () => { throw new Error('closing'); };
+        expect(captureReaderSelection(reader)).toEqual({ ...passage, page: 3 });
+    });
 
     it('retains all pages and snapshots the native two-page flash position in reading order', () => {
         const rects = [[1, 2, 3, 4]];
@@ -52,6 +83,23 @@ describe('captureReaderSelection', () => {
         const position = { type: 'CssSelector', value: '#chapter', refinedBy: { type: 'TextPositionSelector', start: 5, end: 7 } };
         expect(selectionFromAnnotation({ text: 'ab', position, comment: 'ignore' })).toEqual({ text: 'ab', position });
         expect(selectionFromAnnotation({ text: '   ' })).toBeNull();
+    });
+
+    it('uses only physical EPUB labels at the selected range and keeps snapshots unpaginated', () => {
+        const position = { type: 'FragmentSelector', conformsTo: 'epub-cfi', value: 'epubcfi(/6/4)' };
+        const range = {};
+        const selection = { toString: () => 'passage', getRangeAt: () => range };
+        const pageMapping = { isPhysical: true, getPageLabel: (r: unknown) => r === range ? 'ix' : 'x' };
+        const view = { _iframeWindow: { getSelection: () => selection }, toSelector: () => position, pageMapping };
+        const reader = { type: 'epub', _internalReader: { _primaryView: view } };
+        const passage = { text: 'passage', position };
+        expect(captureReaderSelection(reader)).toEqual({ ...passage, page_label: 'ix' });
+        expect(captureReaderSelection({ ...reader, type: 'snapshot' })).toEqual(passage);
+        pageMapping.isPhysical = false;
+        expect(captureReaderSelection(reader)).toEqual(passage);
+        pageMapping.isPhysical = true;
+        pageMapping.getPageLabel = () => { throw new Error('unavailable'); };
+        expect(captureReaderSelection(reader)).toEqual(passage);
     });
 });
 

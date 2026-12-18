@@ -8,6 +8,7 @@ import { currentThreadIdAtom, runsCountAtom } from '@beaver/agent-core/run-state
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
+import { hasComposerDraftAtom } from '../atoms/messageComposition';
 import { isAuthenticatedAtom } from '../atoms/auth';
 import { isThreadListViewAtom } from '../atoms/ui';
 import { useTableList } from '../hooks/useTableList';
@@ -26,6 +27,7 @@ interface HeaderProps {
 
 const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
     const surfaceWindow = useSurfaceWindow();
+    const hasDraft = useAtomValue(hasComposerDraftAtom);
     const runsCount = useAtomValue(runsCountAtom);
     // A chat that could not be loaded shows its failure: a new chat is the other way out.
     const loadFailed = !!useAtomValue(shownThreadLoadFailureAtom);
@@ -100,7 +102,7 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                             onClick={handleNewThread}
                             className="scale-14"
                             ariaLabel="New chat"
-                            disabled={runsCount === 0 && !loadFailed}
+                            disabled={runsCount === 0 && !loadFailed && !hasDraft}
                         />
                     </Tooltip>
                     </>

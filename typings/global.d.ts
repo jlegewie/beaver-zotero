@@ -126,6 +126,7 @@ declare namespace Zotero {
         const remoteMissingFiles: Map<string, number> | undefined;
 
         const db: {
+            readonly chatDrafts: import('../src/services/threads/chatDrafts').ChatDraftStore;
             /**
              * Initialize the database by creating tables if they don't exist.
              * Should be called once after constructing the class.

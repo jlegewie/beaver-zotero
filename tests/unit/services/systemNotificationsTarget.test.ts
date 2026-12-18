@@ -88,6 +88,24 @@ function setup(policy?: 'no_window_focused' | 'chat_not_visible') {
         changeAccount: () => { generation++; publish(getSnapshot()); } };
 }
 
+it('counts a closed, empty sidebar until it changes chats or its window closes', () => {
+    const { runs, attach } = setup();
+    const main = attach('t');
+    const other = attach('t', 'standalone');
+    expect(runs.hasOtherView('t', main.surface.id)).toBe(true);
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(true);
+    main.state.sidebar = true;
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(true);
+    main.state.sidebar = false;
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(true);
+    runs.open(main.surface.id, 'other');
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(false);
+    runs.open(main.surface.id, 't');
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(true);
+    runs.detachWindow(main.surface.id);
+    expect(runs.hasOtherView('t', other.surface.id)).toBe(false);
+});
+
 beforeEach(() => {
     prefs.set('enableSystemNotifications', true);
     prefs.set('enableResponseCompleteNotifications', true);

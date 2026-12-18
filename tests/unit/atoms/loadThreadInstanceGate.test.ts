@@ -52,6 +52,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
         currentMessageContentAtom,
         composerDraftAtom: atom(get => ({ content: get(currentMessageContentAtom) })),
         hasComposerDraftAtom: atom(get => !!get(currentMessageContentAtom)),
+        canLeaveComposer: () => true,
         currentMessagePillsAtom,
         composerResetTokenAtom,
         clearComposerAtom: atom(null, (get, set) => {
@@ -568,7 +569,7 @@ describe('finished-chat staged loading', () => {
         const target = request();
         const alert = vi.fn();
         expect(await store.set(loadThreadAtom, { ...target, window: { alert } as any, canCommit: kind === 'guarded' ? target.canCommit : undefined })).toBe(false);
-        expect(alert).toHaveBeenCalledTimes(kind === 'ordinary' ? 1 : 0);
+        expect(alert).toHaveBeenCalledExactlyOnceWith("Couldn't open that chat. Your draft is safe. Please try again.");
         expect(store.get(currentThreadIdAtom)).toBe('destination');
         expect(store.get(currentMessageContentAtom)).toBe('keep me');
     });
