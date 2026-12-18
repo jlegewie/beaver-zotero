@@ -76,6 +76,7 @@ import WindowNav from '../../../react/components/window/WindowNav';
 
 import { createStore } from 'jotai';
 import { runActivityAtom, unseenChatsAtom } from '../../../react/atoms/runActivity';
+import { storedChatDraftsAtom } from '../../../react/atoms/threadList';
 
 /** The chats with a response going. */
 const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, threadIds.map((threadId, i) => ({
@@ -131,6 +132,17 @@ const placeMenuButton = () => {
 
 beforeEach(() => { mocks.store = createStore(); mocks.history = makeHistory(); mocks.tables = null; mocks.kind = 'chats'; mocks.setKind = vi.fn(); });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
+
+it('marks the new chat drafts heading once for multiple drafts', () => {
+    mocks.store.set(storedChatDraftsAtom, ['First', 'Second'].map(content => ({
+        id: content, threadId: null, preview: content,
+    })));
+    render();
+    const group = container.querySelector('section[aria-label="New chat drafts"]')!;
+    expect(group.querySelectorAll('.history-row-nav[data-draft-id] .history-row-action-danger')).toHaveLength(2);
+    expect(group.querySelectorAll('.thread-draft-icon')).toHaveLength(1);
+    expect(group.querySelector('.beaver-window-nav-group-label .thread-draft-icon')).not.toBeNull();
+});
 
 describe('thread row menu', () => {
     it('opens the row menu at the pointer on right-click, suppressing the native menu', () => {

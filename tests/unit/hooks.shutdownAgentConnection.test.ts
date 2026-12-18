@@ -333,6 +333,21 @@ describe('a chat window unloading', () => {
 });
 
 describe('closing the agent connection on plugin shutdown', () => {
+    it('waits for the last draft write before closing SQLite', async () => {
+        setupGlobals({ appShuttingDown: false });
+        const hooks = await loadHooks();
+        let finish!: () => void;
+        const flush = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+        const closeDatabase = vi.fn().mockResolvedValue(undefined);
+        (globalThis as any).addon.db = { closeDatabase, chatDrafts: { flush } };
+        const stopped = hooks.onShutdown();
+        await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+        expect(closeDatabase).not.toHaveBeenCalled();
+        finish();
+        await stopped;
+        expect(closeDatabase).toHaveBeenCalledOnce();
+    });
+
     it('shares one disposal when shutdown is requested concurrently', async () => {
         setupGlobals({ appShuttingDown: false });
         const hooks = await loadHooks();

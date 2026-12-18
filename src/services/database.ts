@@ -1,3 +1,4 @@
+import { ChatDraftStore } from './threads/chatDrafts';
 import type { SearchPreparationRow } from './searchIndexState';
 import { buildUntagJobInput, indexCleanupIdentity } from './backgroundProcessing/utils';
 import { ProcessingProgressStore, type ProcessingProgressScope } from './backgroundProcessing/progress';
@@ -548,6 +549,7 @@ export interface SyncLogsRecord {
  * Manages the beaver SQLite database using Zotero's DBConnection.
  */
 export class BeaverDB {
+    readonly chatDrafts = new ChatDraftStore((...args) => this.queryAsync(...args));
     private conn: any; // Instance of Zotero.DBConnection
 
     /**
@@ -1170,6 +1172,7 @@ export class BeaverDB {
             );
         `);
         await this.processingProgress.init();
+        await this.chatDrafts.init();
     }
 
     /**

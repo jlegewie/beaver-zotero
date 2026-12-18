@@ -129,7 +129,7 @@ let pluginDatabaseClose: Promise<void> | undefined;
 function closePluginDatabase(): Promise<void> {
     const db = addon.db;
     if (!db) return Promise.resolve();
-    return pluginDatabaseClose ??= db.closeDatabase()
+    return pluginDatabaseClose ??= Promise.resolve(db.chatDrafts?.flush()).then(() => db.closeDatabase())
         .then(() => { if (addon.db === db) addon.db = undefined; })
         .finally(() => { pluginDatabaseClose = undefined; });
 }

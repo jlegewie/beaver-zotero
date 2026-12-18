@@ -1,8 +1,11 @@
 import { setAdmission, readAdmission, threadConflictAtom, isUnsavedFailure, mergeLocalFailures } from "../../src/services/agentRuns/threadAdmission";
 import { historyLoadedAtom, historyLoadFailureAtom, viewedHistoryRevisionAtom } from '../../src/services/agentRuns/threadAdmission';
 import { atom, type Setter } from "jotai";
+import type { ChatDraft } from "../../src/services/threads/chatDrafts";
+import { chatDraftsAtom } from "./threadList";
+import { parkComposer, prepareDraft, replyDraft, restoreChatDraftAtom } from "./chatDrafts";
 import { takeUnsentMessageAtom } from "./unsentMessages";
-import { composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
+import { canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
@@ -230,6 +233,8 @@ function confirmOpenMismatchedThread(window?: Window): boolean {
 }
 
 const threadLoadRequestSeqAtom = atom(0);
+// A refused New chat can supersede a request without replacing the displayed history.
+const loadingRequestAtom = atom(0);
 
 /** The session's `historyLoadFailureAtom`, when it is for the chat this window shows. */
 export const shownThreadLoadFailureAtom = atom((get) => {
@@ -256,8 +261,11 @@ export const newThreadAtom = atom(
         get,
         set,
         options?: {
-            window?: Window;
+            /** The initiating window, or null for a headless request. */
+            window?: Window | null;
             skipAutoPopulate?: boolean;
+            /** Resume a saved first message in a new chat. */
+            resumeDraft?: ChatDraft;
             /** Keep the composer's text and pills; attachments are still reset. */
             preserveDraft?: boolean;
             /** Don't take a message kept for a new chat; the caller takes it. */
@@ -270,21 +278,36 @@ export const newThreadAtom = atom(
             attachments?: TargetTypeContext;
         },
     ): Promise<number | undefined> => {
-        // A run in the chat being left continues in its session.
-        const navigation = get(threadNavigationSeqAtom) + 1;
-        set(threadNavigationSeqAtom, navigation);
-        const isCurrent = () => get(threadNavigationSeqAtom) === navigation;
+        const canLeave = () => options?.preserveDraft || canLeaveComposer(get, options?.window);
+        if (!canLeave()) return;
+        const resume = options?.resumeDraft;
+        const resumable = () => !resume || (resume.threadId === null && get(chatDraftsAtom).some(r => r.id === resume.id && !r.threadId));
+        if (!resumable()) return;
 
+        // Leave an already displayed chat free to finish loading until this
+        // request has finished preparing and can actually replace it.
+        const previous = get(threadNavigationSeqAtom);
+        const request = get(threadLoadRequestSeqAtom) + 1;
+        set(threadLoadRequestSeqAtom, request);
+        const isPending = () => previous === get(threadNavigationSeqAtom) && request === get(threadLoadRequestSeqAtom);
         try {
-            // Clean up any temporary annotations from previous thread
+            const restored = resume && await prepareDraft(resume);
+            if (resume && !restored) return;
+            if (!isPending()) return;
             await BeaverTemporaryAnnotations.cleanupAll().catch(error => {
                 logger(`newThreadAtom: Error cleaning up temporary annotations: ${error}`);
             });
+            if (!isPending() || !canLeave() || !resumable()) return;
 
-            if (!isCurrent()) return;
+            const canResume = () => isPending() && resumable();
+            if (!options?.preserveDraft && !await parkComposer(get, set, options?.window, canResume)) return;
+            if (!canResume()) return;
+            const navigation = previous + 1;
+            set(threadNavigationSeqAtom, navigation);
             const isLibraryTab = get(isLibraryTabAtom);
             // False once the instance has shut down.
             if (!showChatSession(null)) return;
+            if (resume && !Zotero.Beaver.db.chatDrafts.take(resume)) return;
             const chat = runSessionStore();
             chat.set(currentThreadIdAtom, null);
             chat.set(currentThreadNameAtom, null);
@@ -316,7 +339,9 @@ export const newThreadAtom = atom(
             set(resetMessageUIStateAtom);
             set(clearExternalReferenceCacheAtom);
             // Update message items from Zotero selection or reader
-            if (!options?.skipAutoPopulate) {
+            if (resume && restored) {
+                set(restoreChatDraftAtom, restored);
+            } else if (!options?.skipAutoPopulate) {
                 const addSelectedItemsOnNewThread = getPref('addSelectedItemsOnNewThread');
                 if (isLibraryTab && addSelectedItemsOnNewThread) {
                     const maxAddAttachmentToMessage = getPref('maxAddAttachmentToMessage');
@@ -327,10 +352,10 @@ export const newThreadAtom = atom(
                     await set(updateReaderAttachmentAtom);
                 }
             }
-            if (!isCurrent()) return;
+            if (get(threadNavigationSeqAtom) !== navigation) return;
             set(threadNavigationSettledAtom, navigation);
             // Restore an unsent message typed in a new chat.
-            if (!options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
+            if (!resume && !options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
             // Reset this renderer’s scroll state. The measured
             // position is reset with the intent: the thread being opened has
             // not been measured yet, and the previous thread's reading would
@@ -340,7 +365,8 @@ export const newThreadAtom = atom(
             return navigation;
         } finally {
             // A superseding navigation owns its loading state.
-            if (isCurrent()) set(isLoadingThreadAtom, false);
+            if (get(threadLoadRequestSeqAtom) === request && (get(threadNavigationSeqAtom) !== previous ||
+                previous === get(threadNavigationSettledAtom))) set(isLoadingThreadAtom, false);
         }
     },
 );
@@ -388,7 +414,8 @@ export const loadThreadAtom = atom(
         get,
         set,
         { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit: externalGuard, onIdentityError }: {
-            window?: Window;
+            /** The initiating window, or null for a headless request. */
+            window?: Window | null;
             user_id: string;
             threadId: string;
             threadName?: string;
@@ -418,10 +445,17 @@ export const loadThreadAtom = atom(
         if (!windowLive() || (externalGuard && !externalGuard())) return false;
         // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
+        if (leaving && !preserveDraft && !canLeaveComposer(get, window)) return false;
+        const retrying = !leaving && !!get(shownThreadLoadFailureAtom);
 
         // Keep a draft bound to its source session until the destination
         // loads. Another window may already have an editable view of it.
         const hasDraft = () => get(hasComposerDraftAtom) || !!get(readerActionContextAtom);
+        const reportSwitchFailure = () => {
+            if (leaving && hasDraft() && window && !window.closed) {
+                window.alert("Couldn't open that chat. Your draft is safe. Please try again.");
+            }
+        };
         const draft = leaving && !externalGuard && hasDraft() ? get(composerDraftAtom) : null;
         const canCommit = externalGuard ?? (draft && (() => get(composerDraftAtom) === draft));
 
@@ -433,6 +467,7 @@ export const loadThreadAtom = atom(
         set(threadLoadRequestSeqAtom, request);
         // The new request owns loading presentation, including when it supersedes
         // an ordinary preflight. External requests keep the window usable.
+        set(loadingRequestAtom, request);
         set(isLoadingThreadAtom, !externalGuard);
         const load = async (): Promise<boolean> => {
         const navigation = previousNavigation + 1;
@@ -509,7 +544,8 @@ export const loadThreadAtom = atom(
                 // An unknown identity must abort rather than degrade to
                 // "matching": without it we cannot decide whether applied
                 // actions are safe to validate against this library.
-                onIdentityError?.();
+                if (onIdentityError) onIdentityError();
+                else reportSwitchFailure();
                 logger(`loadThreadAtom: Failed to fetch thread ${threadId}: ${error}`, 1);
                 liveSet(pendingScrollToRunAtom, null);
                 return false;
@@ -528,7 +564,7 @@ export const loadThreadAtom = atom(
             && !skipInstanceMismatchConfirm
             && !confirmedMismatchedThreadIds.has(threadId)
         ) {
-            const confirmed = confirmOpenMismatchedThread(window);
+            const confirmed = confirmOpenMismatchedThread(window ?? undefined);
             if (!isCurrent()) return false;
             if (!confirmed) {
                 liveSet(pendingScrollToRunAtom, null);
@@ -883,9 +919,7 @@ export const loadThreadAtom = atom(
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
                 // A staged switch keeps the source chat on screen, so the
                 // destination's retry panel cannot report this failure.
-                if (draft && window && !window.closed && !deleted) {
-                    window.alert("Couldn't open that chat. Your draft is safe. Please try again.");
-                }
+                if (canCommit && !deleted) reportSwitchFailure();
                 // Show a load failure rather than an empty chat a message could
                 // be sent into, unless the session has loaded or shows the
                 // chat's history already (possibly via another window).
@@ -900,10 +934,19 @@ export const loadThreadAtom = atom(
             }
         }
         if (!isCurrent()) return false;
+        // An ordinary load with an empty source shows its destination early.
+        // Anything typed from then on already belongs to the destination.
+        const replaceBox = () => !preserveDraft && ((leaving && !!canCommit) || !hasDraft());
+        const saved = loaded && replaceBox() && (leaving || retrying)
+            ? replyDraft(get, threadId) : undefined;
+        const restored = saved && await prepareDraft(saved);
+        if (!isCurrent()) return false;
         if (canCommit) {
             // A chat deleted during the load is not opened; the window still
             // shows its previous chat.
             if (!loaded || !canCommit() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
+            if (leaving && !preserveDraft && !await parkComposer(get, liveSet, window, () => isCurrent() && !Zotero.Beaver?.presence?.isDeleted(threadId))) return false;
+            if (!isCurrent() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
             committed = true;
             liveSet(threadNavigationSeqAtom, navigation);
             pending?.show();
@@ -925,7 +968,7 @@ export const loadThreadAtom = atom(
             if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
             return loaded;
         }
-        if (!preserveDraft) {
+        if (replaceBox()) {
             // Clear sources for now
             set(currentMessageItemsAtom, []);
             set(readerActionContextAtom, null);
@@ -934,6 +977,9 @@ export const loadThreadAtom = atom(
             set(currentMessageExternalFilesAtom, []);
             set(removePopupMessagesByTypeAtom, ['items_summary']);
             set(clearComposerAtom);
+            if (saved && restored && replyDraft(get, threadId)?.id === saved.id && Zotero.Beaver.db.chatDrafts.take(saved)) {
+                set(restoreChatDraftAtom, restored);
+            }
         }
         if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
         // Restore an unsent message typed in this chat.
@@ -946,7 +992,7 @@ export const loadThreadAtom = atom(
         } finally {
             // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
-            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && windowLive()) {
+            if (!externalGuard && get(loadingRequestAtom) === request && windowLive()) {
                 liveSet(isLoadingThreadAtom, false);
             }
         }

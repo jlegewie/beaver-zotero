@@ -10,8 +10,7 @@ import { getWindowRuntime } from '../runtime/windowRuntime';
  * Shows the feature-credit tasks on the home screen of this window's chat,
  * from outside it (Plan & Usage), and brings the window to the front. The
  * reward line and the rewards on the action buttons come back if they were
- * dismissed. An open conversation is left for a new chat that keeps the draft's text and
- * /commands; does nothing when the user cancels leaving it.
+ * dismissed. An open conversation keeps its draft when the card opens in a new chat.
  */
 export function useShowFeatureCreditsCard(): () => Promise<void> {
     const runsCount = useAtomValue(runsCountAtom);
@@ -19,7 +18,7 @@ export function useShowFeatureCreditsCard(): () => Promise<void> {
     const setDismissed = useSetAtom(featureCreditsCardDismissedAtom);
     return useCallback(async () => {
         eventManager.dispatch('toggleChat', { forceOpen: true });
-        if (runsCount > 0 && (await newThread({ preserveDraft: true })) === undefined) return;
+        if (runsCount > 0 && (await newThread()) === undefined) return;
         setDismissed(false);
         getWindowRuntime().hostWindow.focus();
     }, [runsCount, newThread, setDismissed]);

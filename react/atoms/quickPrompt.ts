@@ -7,6 +7,8 @@
  * module holds the actions on it.
  */
 import { atom } from 'jotai';
+import { activeRunAtom, currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
+import { sendingInShownChatAtom } from './messagesOnTheirWay';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { chatAccessGateAtom } from './chatAccess';
 import { addItemsToCurrentMessageItemsAtom, currentReaderAttachmentAtom } from './messageComposition';
@@ -58,7 +60,7 @@ let openInFlight: Promise<void> | null = null;
  * same gates the sidebar puts before its composer. Otherwise the open thread
  * is left the way "New chat" leaves it — cleared, with the current
  * selection or open file attached, plus the annotations selected in the
- * reader — but the draft is kept: Escape closes the popup without losing what
+ * reader — keeping a first message in place: Escape closes the popup without losing what
  * was typed, and reopening it goes through here again.
  */
 export const openQuickPromptAtom = atom(null, async (get, set) => {
@@ -72,11 +74,10 @@ export const openQuickPromptAtom = atom(null, async (get, set) => {
         // The sidebar may have been left on the chat list; the send should land
         // in the thread view when Beaver is next opened.
         set(isThreadListViewAtom, false);
-        // No confirmation: a run in the chat being left goes on in its session
-        // (it joins the stack behind the composer), and a hotkey must not
-        // raise a modal.
+        // The shortcut cannot discard a reply in a chat shared with another window.
         const tab = get(selectedZoteroTabIdAtom);
-        const navigation = await set(newThreadAtom, { preserveDraft: true });
+        const firstMessage = !get(currentThreadIdAtom) && !get(activeRunAtom) && !get(sendingInShownChatAtom);
+        const navigation = await set(newThreadAtom, { preserveDraft: firstMessage, window: null });
         const current = () => navigation === get(threadNavigationSeqAtom) && tab === get(selectedZoteroTabIdAtom);
         if (!current()) return;
         try {

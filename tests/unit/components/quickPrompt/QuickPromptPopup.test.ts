@@ -158,7 +158,7 @@ describe('QuickPromptPopup', () => {
         await fireShortcut();
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
         expect(container.querySelector('[data-testid="drop-zone"] .stub-composer')).not.toBeNull();
-        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: true });
     });
 
     it('offers a close button that names the Escape shortcut', async () => {
@@ -334,7 +334,7 @@ describe('QuickPromptPopup', () => {
         expect(store.get(quickPromptStateAtom)).toBeNull();
     });
 
-    it('opens the composer on a fresh chat while the open chat responds and its card is up', async () => {
+    it('opens a fresh composer without carrying over a reply to the running chat', async () => {
         store.set(activeRunAtom, run('in_progress'));
         mount();
         const card = document.createElement('div');
@@ -346,7 +346,7 @@ describe('QuickPromptPopup', () => {
         await fireShortcut();
 
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
-        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: false });
         expect(container.querySelector('.stub-composer')).not.toBeNull();
         expect(document.activeElement).not.toBe(card);
     });
