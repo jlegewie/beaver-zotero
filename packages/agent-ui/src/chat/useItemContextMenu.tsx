@@ -36,15 +36,18 @@ export function collectionMenuItems(ref: ZoteroItemReference): MenuItem[] {
  * and collections. One hook serves a whole list: only one row's menu is open
  * at a time.
  */
-export function useItemContextMenu(): ItemContextMenu {
+export function useItemContextMenu(enabled = true): ItemContextMenu {
     const [menu, setMenu] = useState<{ items: MenuItem[]; position: MenuPosition } | null>(null);
     // Entries resolve asynchronously; a dismissed or superseded request never opens.
     const pendingRef = useRef<PendingMenuRequest | null>(null);
-    useEffect(() => () => pendingRef.current?.cancel(), []);
+    useEffect(() => {
+        if (!enabled) setMenu(null);
+        return () => pendingRef.current?.cancel();
+    }, [enabled]);
 
     const openItemMenu = (ref: ZoteroItemReference, event: React.MouseEvent) => {
         const resolve = getHost().navigation?.itemMenuItems;
-        if (!resolve) return;
+        if (!enabled || !resolve) return;
         event.preventDefault();
         event.stopPropagation();
         pendingRef.current?.cancel();
@@ -61,6 +64,7 @@ export function useItemContextMenu(): ItemContextMenu {
     };
 
     const openCollectionMenu = (ref: ZoteroItemReference, event: React.MouseEvent) => {
+        if (!enabled) return;
         const items = collectionMenuItems(ref);
         if (items.length === 0) return;
         event.preventDefault();
@@ -70,7 +74,7 @@ export function useItemContextMenu(): ItemContextMenu {
         setMenu({ items, position: { x: event.clientX, y: event.clientY } });
     };
 
-    const itemMenu = menu && (
+    const itemMenu = enabled && menu ? (
         <ContextMenu
             menuItems={menu.items}
             isOpen={true}
@@ -80,7 +84,7 @@ export function useItemContextMenu(): ItemContextMenu {
             itemLabelClassName="text-sm font-color-secondary truncate"
             itemIconClassName="font-color-secondary flex-shrink-0 scale-95"
         />
-    );
+    ) : null;
 
     return { openItemMenu, openCollectionMenu, itemMenu };
 }

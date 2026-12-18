@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, ReactNode } from 'react';
+import { isImeKeyEvent } from './ime';
 import { getWindowFromElement } from '../utils/windowContext';
 
 /**
@@ -238,6 +239,10 @@ const Tooltip: React.FC<TooltipProps> = ({
             onMouseLeave={handleMouseLeave}
             onFocus={openOnFocus ? handleFocus : undefined}
             onBlur={openOnFocus ? handleMouseLeave : undefined}
+            onKeyDown={openOnFocus && isOpen ? event => {
+                if (!isImeKeyEvent(event.nativeEvent) && event.key === 'Escape') setIsOpen(false);
+            } : undefined}
+            onClickCapture={openOnFocus && !stayOpenOnAnchorClick ? handleMouseLeave : undefined}
             onClick={handleAnchorClick}
             style={{ display: anchorDisplay }}
         >
