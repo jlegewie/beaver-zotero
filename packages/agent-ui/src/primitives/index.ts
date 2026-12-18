@@ -67,3 +67,5 @@ export type {
     TagEndElementProps,
     TagCloseTriggerProps,
 } from './Tag';
+
+export { PageHeader, SectionLabel, SectionDescription, SettingsGroup, SettingsRow } from './SettingsElements';

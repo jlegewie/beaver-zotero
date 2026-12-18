@@ -3,7 +3,8 @@ import { RECONNECT_HELD_CAPTION, RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/a
 import { useRunReconnectShown } from '../../hooks/useVisibleReconnect';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
+import { ComposerControls, SendButton, StopButton } from '@beaver/agent-ui/composer/ComposerControls';
+import { GlobalSearchIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
 import { newThreadAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
@@ -880,28 +881,30 @@ const InputArea: React.FC<InputAreaProps> = ({
 
                 {/* Control row: add sources and the model on the left, web
                     search and send after the flexible gap. */}
-                <div className="composer-controls">
-                    {!hideAttachmentMenu && (
-                        <AddSourcesMenu
-                            ref={addSourcesMenuRef}
-                            isMenuOpen={isAddSourcesMenuOpen}
-                            menuPosition={addSourcesMenuPosition}
-                            searchQuery={addSourcesSearchQuery}
-                            querySource={addSourcesQuerySource}
-                            onQueryChange={setAddSourcesSearchQuery}
-                            onOpen={openAddSourcesMenu}
-                            onDismiss={dismissAddSourcesMenu}
-                            onCommit={commitAddSourcesMenu}
-                            onResetQuery={resetAddSourcesQuery}
-                            menuPortalContainer={menuPortalContainer}
-                            disabled={isAwaitingApproval}
-                            verticalPosition={verticalPosition}
-                        />
-                    )}
-                    {!hideModelSelector && (
-                        <ModelSelectionButton inputRef={inputRef} focusInput={focusEditor} disabled={isAwaitingApproval} />
-                    )}
-                    <div className="flex-1" />
+                <ComposerControls leading={
+                    <>
+                        {!hideAttachmentMenu && (
+                            <AddSourcesMenu
+                                ref={addSourcesMenuRef}
+                                isMenuOpen={isAddSourcesMenuOpen}
+                                menuPosition={addSourcesMenuPosition}
+                                searchQuery={addSourcesSearchQuery}
+                                querySource={addSourcesQuerySource}
+                                onQueryChange={setAddSourcesSearchQuery}
+                                onOpen={openAddSourcesMenu}
+                                onDismiss={dismissAddSourcesMenu}
+                                onCommit={commitAddSourcesMenu}
+                                onResetQuery={resetAddSourcesQuery}
+                                menuPortalContainer={menuPortalContainer}
+                                disabled={isAwaitingApproval}
+                                verticalPosition={verticalPosition}
+                            />
+                        )}
+                        {!hideModelSelector && (
+                            <ModelSelectionButton inputRef={inputRef} focusInput={focusEditor} disabled={isAwaitingApproval} />
+                        )}
+                    </>
+                }>
                     <span id={webSearchDescriptionId} className="sr-only">
                         {webSearchDescription}
                     </span>
@@ -978,40 +981,21 @@ const InputArea: React.FC<InputAreaProps> = ({
                             </Button>
                         </>
                     ) : isPending ? (
-                        <Tooltip
-                            content={isStoppingJobs ? 'Stopping…' : waitsOnJob ? 'Stop' : 'Stop response'}
-                            showArrow
-                            singleLine
-                        >
-                            <IconButton
-                                icon={StopIcon}
-                                variant="surface"
-                                className="composer-send composer-send-stop"
-                                ariaLabel={isStoppingJobs ? 'Stopping' : 'Stop response'}
-                                disabled={isStoppingJobs}
-                                onClick={handleStop}
-                            />
-                        </Tooltip>
+                        <StopButton
+                            hint={isStoppingJobs ? 'Stopping…' : waitsOnJob ? 'Stop' : 'Stop response'}
+                            label={isStoppingJobs ? 'Stopping' : 'Stop response'}
+                            disabled={isStoppingJobs}
+                            onClick={handleStop}
+                        />
                     ) : (
-                        <Tooltip
-                            content={sendBlock?.hint ?? (atCapacity ? CAPACITY_TITLE : '')}
-                            disabled={!sendBlock && !atCapacity}
-                            showArrow
-                            singleLine
-                        >
-                            <IconButton
-                                icon={ArrowUpLineIcon}
-                                variant="solid"
-                                className="composer-send"
-                                ariaLabel="Send message"
-                                ariaDescribedBy={sendBlock ? sendBlockHintId : undefined}
-                                onClick={handleSubmit}
-                                disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null || atCapacity}
-                            />
-                        </Tooltip>
+                        <SendButton
+                            hint={sendBlock?.hint ?? (atCapacity ? CAPACITY_TITLE : undefined)}
+                            describedBy={sendBlock ? sendBlockHintId : undefined}
+                            onClick={handleSubmit}
+                            disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null || atCapacity}
+                        />
                     )}
-                </div>
-
+                </ComposerControls>
             </form>
         </div>
     );

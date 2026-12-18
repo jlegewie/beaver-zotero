@@ -1048,17 +1048,14 @@ async function onMainWindowUnload(
  * the sign-in surface, the link vocabulary, the composer and the bars that dock
  * to it, the editor field and the tooltip family.
  *
- * Order is the cascade. The shared sheets are registered *before* `beaver.css` so
- * this client's own rules win at equal specificity — the package supplies the
- * shared baseline, this client adapts it. Tokens precede the utilities that
- * consume them, and the components sheet follows both: it is written in that
- * vocabulary and has to beat it where the two land on one element, which
- * `.text-link` beside `.font-color-secondary` does.
+ * The component sheet follows utilities so e.g. .text-link wins over
+ * .font-color-secondary. Zotero's local utilities in beaver.css then adapt
+ * those components. Load agent-ui-controls.css last so button variants still
+ * win ties with .display-flex, .text-base and the PDF button's gap, and the
+ * Lexical editor can override .chat-input.
  *
- * Kept as separate sheets rather than concatenated, so provenance stays readable
- * and the shared files are byte-identical to what the Word add-in imports. Keep
- * this list in step with the `<?xml-stylesheet?>` links in `beaverWindow.xhtml`
- * and `beaverPreferences.xhtml`.
+ * Keep this order in beaverWindow.xhtml, beaverTableWindow.xhtml and
+ * beaverPreferences.xhtml.
  */
 const GLOBAL_STYLESHEETS = [
     "agent-ui-tokens.css",
@@ -1066,6 +1063,7 @@ const GLOBAL_STYLESHEETS = [
     "agent-ui-components.css",
     "agent-ui-table.css",
     "beaver.css",
+    "agent-ui-controls.css",
 ];
 
 function loadStylesheet() {

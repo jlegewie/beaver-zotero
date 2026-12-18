@@ -8,7 +8,7 @@ let root: Root;
 let container: HTMLDivElement;
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('@beaver/agent-ui/host', () => ({ getHost: () => ({ navigation: { openQuote: mocks.open } }) }));
-vi.mock('../../../react/hooks/useRemoveContextMenu', () => ({ useRemoveContextMenu: ({ onRemove }: any) => ({ removeHandlers: { onClick: onRemove }, contextMenuHandlers: {} }) }));
+vi.mock('@beaver/agent-ui/chat/useRemoveContextMenu', () => ({ useRemoveContextMenu: ({ onRemove }: any) => ({ removeHandlers: { onClick: onRemove }, contextMenuHandlers: {} }) }));
 import { QuoteChip } from '../../../react/components/agentRuns/requestChips/RequestChipPrimitives';
 beforeEach(() => {
     container = document.createElement('div');

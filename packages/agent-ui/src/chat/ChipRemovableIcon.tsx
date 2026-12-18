@@ -1,5 +1,6 @@
 import React from 'react';
-import { CSSIcon } from '../../icons/icons';
+import { getHost } from '../host';
+import { CancelIcon, Icon } from '../icons';
 
 export interface ChipRemovableIconProps {
     /** Leading icon shown by default; hidden on chip hover. */
@@ -27,10 +28,11 @@ export function ChipRemovableIcon({
             )}
             <span
                 role="button"
+                aria-label="Remove"
                 className="source-remove chip-icon-slot-remove"
                 {...removeHandlers}
             >
-                <CSSIcon name="x-8" className="icon-16 scale-80" />
+                {getHost().components?.chipRemoveIcon?.() ?? <Icon icon={CancelIcon} className="scale-80" />}
             </span>
         </span>
     );

@@ -24,7 +24,7 @@ vi.mock('../../../react/atoms/zoteroContext', () => ({ selectedZoteroItemsAtom: 
 vi.mock('../../../react/utils/search', () => ({ searchSourceItems: vi.fn() }));
 vi.mock('../../../react/utils/zoteroTabContext', () => ({ getCurrentContextItemForFilter: () => null }));
 vi.mock('../../../react/utils/zoteroTargetContext', () => ({ getActiveZoteroLibraryId: () => null }));
-vi.mock('../../../react/components/agentRuns/requestChips/ChipButton', () => ({
+vi.mock('@beaver/agent-ui/chat/ChipButton', () => ({
     ChipButton: ({ children, ...props }: any) => React.createElement('button', { ...props, 'data-chip': true }, children),
 }));
 vi.mock('../../../react/components/icons/icons', () => ({ ArrowDownIcon: () => null, FilterIcon: () => null, Icon: () => null }));

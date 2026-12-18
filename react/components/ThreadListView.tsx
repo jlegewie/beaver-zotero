@@ -11,7 +11,7 @@ import { buildThreadItemFilter } from '../utils/threadItemFilter';
 import { useThreadHistory } from '../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../hooks/useThreadHistoryScroll';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
-import { ChipButton } from './agentRuns/requestChips/ChipButton';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
 import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';

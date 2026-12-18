@@ -13,7 +13,7 @@ import { selectedZoteroItemsAtom } from '../../../atoms/zoteroContext';
 import { searchSourceItems } from '../../../utils/search';
 import { getCurrentContextItemForFilter } from '../../../utils/zoteroTabContext';
 import { getActiveZoteroLibraryId } from '../../../utils/zoteroTargetContext';
-import { ChipButton } from '../../agentRuns/requestChips/ChipButton';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
 import { ArrowDownIcon, FilterIcon, Icon } from '../../icons/icons';
 import { createThreadFilterMenuItem, ThreadFilterMenuItemContext } from './utils/menuItemFactories';
 

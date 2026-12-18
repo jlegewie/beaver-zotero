@@ -9,7 +9,7 @@ import ActionButtons from './ActionButtons';
 import { AgentActionInStream } from './AgentActionInStream';
 import { AgentActionsReview } from './AgentActionsReview';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { CSSItemTypeIcon } from '../../../components/icons/zotero';
+import { CSSIcon, CSSItemTypeIcon } from '../../../components/icons/zotero';
 import { ZOTERO_ICONS, ZoteroIcon } from '../../../components/icons/ZoteroIcon';
 import { RequestSourcesMenu } from '../../../components/ui/menus/RequestSourcesMenu';
 import FeatureCreditRunCard from '../../../components/featureCredits/FeatureCreditRunCard';
@@ -39,6 +39,9 @@ export const zoteroComponents: ComponentsHost = {
         // Zotero's item-type glyphs are CSS icons keyed by the item type itself,
         // which is exactly the name the shared layer passes in.
         return <CSSItemTypeIcon className={className} itemType={itemType} />;
+    },
+    chipRemoveIcon() {
+        return <CSSIcon name="x-8" className="icon-16 scale-80" />;
     },
     revealInLibraryIcon({ className }: { className?: string }) {
         return <ZoteroIcon icon={ZOTERO_ICONS.SHOW_ITEM} size={10} className={className} />;

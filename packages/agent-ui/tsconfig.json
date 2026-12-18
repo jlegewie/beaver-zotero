@@ -194,6 +194,7 @@
     // The primitive barrel and the components it re-exports, plus the shared
     // helpers they depend on.
     "./src/primitives/index.ts",
+    "./src/primitives/SettingsElements.tsx",
     "./src/primitives/Button.tsx",
     "./src/primitives/ContextMenu.tsx",
     "./src/primitives/DocsLink.tsx",
@@ -215,6 +216,14 @@
     "./src/auth/otp-ui.ts",
 
     "./src/chat/index.ts",
+    "./src/chat/AttachmentChip.tsx",
+    "./src/chat/ChipButton.tsx",
+    "./src/chat/ChipRemovableIcon.tsx",
+    "./src/chat/HomeActionButtons.tsx",
+    "./src/chat/HomeShortcutEditor.tsx",
+    "./src/chat/homeShortcuts.ts",
+    "./src/chat/slashCommandRendering.tsx",
+    "./src/chat/useRemoveContextMenu.tsx",
     "./src/chat/Citation.tsx",
     "./src/chat/SiteIcon.tsx",
     "./src/chat/MarkdownLink.tsx",
@@ -245,6 +254,7 @@
     // in a chrome document and a task pane, and the React-free slash-token layer
     // it renders from.
     "./src/composer/index.ts",
+    "./src/composer/ComposerControls.tsx",
     "./src/composer/LexicalEditorInput.tsx",
     "./src/composer/MentionNode.tsx",
     "./src/composer/MentionPill.tsx",

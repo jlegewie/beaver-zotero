@@ -125,22 +125,3 @@ export function missingSelectionReason(targets: readonly ActionTargetType[], mul
         : options[0] ?? 'something';
     return `${verb} ${what} to use this action.`;
 }
-
-/**
- * Split buttons into rows of at most `perRow`, as evenly as possible, longer
- * rows first: five in rows of three is 3 + 2, four is 2 + 2.
- */
-export function balancedRows<T>(items: readonly T[], perRow: number): T[][] {
-    if (items.length === 0) return [];
-    const rowCount = Math.ceil(items.length / Math.max(1, perRow));
-    const base = Math.floor(items.length / rowCount);
-    const longer = items.length % rowCount;
-    const rows: T[][] = [];
-    let start = 0;
-    for (let row = 0; row < rowCount; row++) {
-        const size = base + (row < longer ? 1 : 0);
-        rows.push(items.slice(start, start + size));
-        start += size;
-    }
-    return rows;
-}

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import ContextMenu, { MenuItem, MenuPosition } from '@beaver/agent-ui/primitives/ContextMenu';
-import { getHost } from '@beaver/agent-ui/host';
+import ContextMenu, { MenuItem, MenuPosition } from '../primitives/ContextMenu';
+import { getHost } from '../host';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { beginMenuRequest, type PendingMenuRequest } from '@beaver/agent-ui/chat/pendingMenuRequest';
-import { CancelIcon, DeleteIcon } from '../components/icons/icons';
+import { beginMenuRequest, type PendingMenuRequest } from './pendingMenuRequest';
+import { CancelIcon, DeleteIcon } from '../icons';
 
 interface UseRemoveContextMenuOptions {
     /** Remove just this context item. */
@@ -132,7 +132,7 @@ export function useRemoveContextMenu({
 
     const handleRemoveClick = (e: React.MouseEvent<HTMLSpanElement>) => {
         e.stopPropagation();
-        onRemove();
+        if (e.button === 0) onRemove();
     };
 
     const removeItems: MenuItem[] = canEdit

@@ -1,5 +1,5 @@
 import React from 'react';
-import { CSSIcon, CSSItemTypeIcon, Icon, LibraryIcon, NoteIcon, HighlighterIcon, PinIcon, FileViewIcon, ExternalLinkIcon, TableIcon } from '../../icons/icons';
+import { CSSIcon, CSSItemTypeIcon, Icon, LibraryIcon, NoteIcon, HighlighterIcon, ExternalLinkIcon, TableIcon } from '../../icons/icons';
 import { ZoteroIcon, ZOTERO_ICONS } from '../../icons/ZoteroIcon';
 import { getHost } from '@beaver/agent-ui/host';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -7,12 +7,9 @@ import type { ContentKind } from '@beaver/agent-core/types/zotero';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { ANNOTATION_ICON_BY_TYPE, ANNOTATION_TEXT_BY_TYPE } from '../../../utils/annotationDisplay';
 import type { QuoteAttachment, ValidAnnotationType, ExternalFileContentKind, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
-import { ChipWithPopup, type ChipPopupContent, type ChipPopupSubtitle } from '@beaver/agent-ui/chat/ChipPopup';
+import type { ChipPopupContent, ChipPopupSubtitle } from '@beaver/agent-ui/chat/ChipPopup';
 import { collectionMenuItems } from '@beaver/agent-ui/chat/useItemContextMenu';
-import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
-import { useRemoveContextMenu } from '../../../hooks/useRemoveContextMenu';
-import { ChipButton } from './ChipButton';
-import { ChipRemovableIcon } from './ChipRemovableIcon';
+import { ChipShell, PaperChip, QuoteChip as QuoteChipView, type ChipRemoveConfig } from '@beaver/agent-ui/chat/AttachmentChip';
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 
 const MAX_CHIP_TEXT_LENGTH = 30;
@@ -75,16 +72,6 @@ const tableChipIcon = (
 
 const MAX_PASSAGE_PREVIEW_LENGTH = 160;
 
-/**
- * Makes a chip removable. Passed only while the parent message is being
- * edited; omitted, the chip is the read-only history affordance.
- */
-export interface ChipRemoveConfig {
-    onRemove: () => void;
-    /** Omitted when there is nothing else to remove. */
-    onRemoveAll?: () => void;
-}
-
 function attachmentIconName(contentKind?: ContentKind | ExternalFileContentKind | null): string {
     switch (contentKind) {
         case 'pdf':
@@ -101,86 +88,10 @@ function attachmentIconName(contentKind?: ContentKind | ExternalFileContentKind 
     }
 }
 
-/**
- * Shared chip body. `remove` adds the hover "x" and the Remove context menu;
- * `itemRef` adds the host's item menu (show in library, open, show file) and
- * `menuItems` fixed entries for objects that are not items.
- */
-function ChipShell({
-    icon,
-    label,
-    trailing,
-    popup,
-    onClick,
-    remove,
-    itemRef,
-    menuItems,
-    className = '',
-    ariaLabel,
-    invalid = false,
-}: {
-    icon: React.ReactNode;
-    label: string;
-    trailing?: React.ReactNode;
-    popup?: ChipPopupContent | null;
-    onClick?: () => void;
-    remove?: ChipRemoveConfig;
-    itemRef?: ZoteroItemReference;
-    menuItems?: MenuItem[];
-    /** Marks a source that cannot be used: red outline and label. */
-    invalid?: boolean;
-    className?: string;
-    ariaLabel?: string;
-}) {
-    const { isRemoveMenuOpen, contextMenuHandlers, removeHandlers, removeMenu } = useRemoveContextMenu({
-        onRemove: () => remove?.onRemove(),
-        onRemoveAll: remove?.onRemoveAll,
-        canEdit: Boolean(remove),
-        itemRef,
-        extraMenuItems: menuItems,
-    });
-
-    const button = (
-        <ChipButton onClick={onClick} className={invalid ? 'border-red' : className} aria-label={ariaLabel} {...contextMenuHandlers}>
-            {remove ? (
-                <ChipRemovableIcon
-                    normalIcon={icon}
-                    removeHandlers={removeHandlers}
-                    removeMenuOpen={isRemoveMenuOpen}
-                />
-            ) : (
-                icon
-            )}
-            <span className={`truncate${invalid ? ' font-color-red' : ''}`} dir="auto">{label}</span>
-            {trailing}
-        </ChipButton>
-    );
-
-    return (
-        <>
-            {popup ? (
-                <ChipWithPopup popup={popup} suppressed={isRemoveMenuOpen}>
-                    {button}
-                </ChipWithPopup>
-            ) : (
-                button
-            )}
-            {removeMenu}
-        </>
-    );
-}
-
 /** The trailing glyph that marks a chip as a search filter rather than an attachment. */
 const filterGlyph = (
     <CSSIcon name="filter" className="icon-16 scale-60 mt-015 -ml-1" style={{ fill: 'var(--fill-tertiary)' }} />
 );
-
-function compactQuoteSource(source: string): string {
-    const limit = 40;
-    if (source.length <= limit) return source;
-    const year = source.match(/ \d{4}$/)?.[0] ?? '';
-    return source.slice(0, limit - year.length).trimEnd() + '…' + year;
-}
 
 /** Live passages become durable quotes when clicked or submitted. */
 export function QuoteChip({ quote, onAttach, remove }: {
@@ -188,39 +99,25 @@ export function QuoteChip({ quote, onAttach, remove }: {
     onAttach?: () => void;
     remove?: ChipRemoveConfig;
 }) {
-    const text = quote.text.trim().replace(/\s+/g, ' ');
-    const page = quote.page_label || quote.page;
     const parent = quote.parent_item;
     // Prefer the file's own label over the placeholder for an unnamed parent.
     const source = parent?.display_name?.trim().replace(/^Unknown Author(?: \d{4})?$/, '')
         || parent?.title?.trim() || quote.attachment?.title?.trim() || quote.attachment?.filename?.trim()
         || (quote.content_kind === 'snapshot' ? 'Snapshot' : quote.content_kind.toUpperCase());
-    const excerpt = truncateText(text, 22);
-    const pageLabel = page ? `(p.${page})` : '';
-    const heading = onAttach ? 'Text Selection' : `From ${compactQuoteSource(source)}`;
-    const pageSuffix = pageLabel ? ` ${pageLabel}` : '';
-    const reveal = () => {
-        const navigation = getHost().navigation;
-        if (navigation?.openQuote) void navigation.openQuote(quote);
-        else void navigation?.openSource(quote.source);
-    };
-    const icon = <span className="quote-glyph" aria-hidden="true">“</span>;
-    const openLabel = quote.position ? 'Show quote in document' : 'Open source document';
+    const navigation = getHost().navigation;
     return (
-        <ChipShell
-            className={onAttach ? 'quote-chip live-quote' : 'quote-chip'}
-            ariaLabel={`${onAttach ? 'Keep selection' : openLabel}, ${excerpt}, ${source}${pageSuffix}`}
-            icon={icon}
-            label={excerpt}
-            trailing={pageLabel && <span className="whitespace-nowrap">{pageLabel}</span>}
-            popup={{
-                icon,
-                title: heading + pageSuffix,
-                subtitle: { text: truncateText(text, MAX_PASSAGE_PREVIEW_LENGTH) },
-                action: onAttach ? { icon: PinIcon, label: 'Click to keep this quote' } : { icon: FileViewIcon, label: openLabel },
+        <QuoteChipView
+            text={quote.text}
+            source={source}
+            page={quote.page_label || quote.page}
+            onAttach={onAttach}
+            open={navigation && {
+                label: quote.position ? 'Show quote in document' : 'Open source document',
+                onClick: () => {
+                    if (navigation.openQuote) void navigation.openQuote(quote);
+                    else void navigation.openSource(quote.source);
+                },
             }}
-            onClick={onAttach ?? reveal}
-            menuItems={[{ label: openLabel, icon: FileViewIcon, onClick: reveal }]}
             remove={remove}
         />
     );
@@ -244,22 +141,17 @@ export function ItemChip({
     remove?: ChipRemoveConfig;
 }) {
     const iconName = isAttachment ? attachmentIconName(contentKind) : itemType || 'document';
-    const displayName = label || (isAttachment ? 'Attachment' : 'Item');
+    const navigation = getHost().navigation;
     return (
-        <ChipShell
-            icon={
-                <span className="scale-80">
-                    <CSSItemTypeIcon itemType={iconName} />
-                </span>
-            }
-            label={truncateText(displayName, MAX_CHIP_TEXT_LENGTH)}
-            popup={{
-                icon: <CSSItemTypeIcon itemType={iconName} className="scale-90" />,
-                title: displayName,
-                subtitle,
-                action: { icon: LibraryIcon, label: 'Reveal in library' },
+        <PaperChip
+            label={label || (isAttachment ? 'Attachment' : 'Item')}
+            iconName={iconName}
+            subtitle={subtitle}
+            action={navigation && {
+                icon: LibraryIcon,
+                label: 'Reveal in library',
+                onClick: () => navigation.revealInLibrary(itemRef),
             }}
-            onClick={() => getHost().navigation?.revealInLibrary(itemRef)}
             remove={remove}
             itemRef={itemRef}
         />
