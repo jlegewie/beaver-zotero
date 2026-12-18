@@ -7,11 +7,14 @@ const apis = vi.hoisted(() => ({
     markApiUnavailable: vi.fn(),
     looksLikeApiDrift: vi.fn((error: unknown) => error instanceof TypeError),
     // Pass-through: the real timeout helper, but with an immediate rejection hook.
-    withTimeout: vi.fn(async (work: Promise<unknown>) => work),
+    withTimeout: vi.fn(async (work: Promise<unknown>, _ms: number, _label: string) => work),
 }));
 vi.mock('../../../src/services/itemImport/zoteroApis', () => apis);
-const timers = vi.hoisted(() => ({ systemDelay: vi.fn(async (_ms: number) => undefined) }));
-vi.mock('../../../src/utils/systemTimers', () => timers);
+const timers = vi.hoisted(() => ({ systemDelay: vi.fn(async (_ms: number): Promise<void> => undefined) }));
+vi.mock('../../../src/utils/systemTimers', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../../../src/utils/systemTimers')>(),
+    ...timers,
+}));
 
 import { translateIdentifier, translatorAttachments } from '../../../src/services/itemImport/resolveIdentifier';
 
@@ -117,6 +120,81 @@ describe('translateIdentifier', () => {
             items: async () => { throw new Error('No items returned from any translator'); },
         });
         expect(await translateIdentifier({ type: 'arxiv', value: '1234.5678' }, 5000)).toMatchObject({ ok: false, code: 'not_found' });
+    });
+
+    describe('PubMed', () => {
+        const lookup = (value: string, ms = 5000) => translateIdentifier({ type: 'pmid', value }, ms);
+
+        beforeEach(async () => {
+            vi.useFakeTimers({ now: 0 });
+            const { withTimeout } = await vi.importActual<typeof import('../../../src/services/itemImport/zoteroApis')>(
+                '../../../src/services/itemImport/zoteroApis',
+            );
+            apis.withTimeout.mockImplementation(withTimeout);
+            timers.systemDelay.mockImplementation((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+        });
+
+        afterEach(async () => {
+            await vi.runAllTimersAsync();
+            vi.useRealTimers();
+            timers.systemDelay.mockResolvedValue(undefined);
+        });
+
+        it('paces starts across callers, skips expired waiters and lets other identifiers through', async () => {
+            const starts: number[] = [];
+            installSearch({ items: async () => {
+                starts.push(Date.now());
+                return [{ title: 'Record' }];
+            } });
+            const first = lookup('1');
+            const expired = lookup('2', 100);
+            const next = lookup('3');
+            const doi = translateIdentifier({ type: 'doi', value: '10.1/x' }, 100);
+            await vi.advanceTimersByTimeAsync(100);
+            expect(await expired).toMatchObject({ ok: false, code: 'timeout' });
+            expect((await doi).ok).toBe(true);
+            await vi.runAllTimersAsync();
+            expect(await first).toMatchObject({ ok: true });
+            expect(await next).toMatchObject({ ok: true });
+            expect(starts).toEqual([0, 0, 500]);
+        });
+
+        it('retries a masked rate limit once through the same queue as new lookups', async () => {
+            const starts: number[] = [];
+            installSearch({ items: async () => {
+                starts.push(Date.now());
+                if (starts.length === 1) throw new Error('No items returned from any translator');
+                return [{ title: 'Record' }];
+            } });
+            const retry = lookup('1');
+            await vi.advanceTimersByTimeAsync(1900);
+            const other = lookup('2');
+            await vi.runAllTimersAsync();
+            expect(await retry).toMatchObject({ ok: true });
+            expect(await other).toMatchObject({ ok: true });
+            expect(starts).toEqual([0, 1900, 2400]);
+            expect(lastSearch.identifier).toEqual({ PMID: '1' });
+        });
+
+        it.each([[5000, 2], [2000, 1]])('bounds empty results by the %i ms budget without declaring the id invalid', async (ms, attempts) => {
+            const items = vi.fn(async () => []);
+            installSearch({ items });
+            const result = lookup('123', ms);
+            await vi.runAllTimersAsync();
+            expect(items).toHaveBeenCalledTimes(attempts);
+            expect(await result).toMatchObject({ ok: false, code: 'translation_failed', message: expect.stringContaining('PMID 123') });
+        });
+
+        it('charges a slow retry to the original deadline', async () => {
+            const items = vi.fn<() => Promise<any[]>>()
+                .mockResolvedValueOnce([])
+                .mockImplementationOnce(() => new Promise(() => {}));
+            installSearch({ items });
+            const result = lookup('123', 2300);
+            await vi.advanceTimersByTimeAsync(2300);
+            expect(items).toHaveBeenCalledTimes(2);
+            expect(await result).toMatchObject({ ok: false, code: 'timeout' });
+        });
     });
 
     it('rejects an ISBN lookup that returns a different book', async () => {

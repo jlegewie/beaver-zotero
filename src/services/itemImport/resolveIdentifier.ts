@@ -93,6 +93,20 @@ function timeoutError(label: string): Error {
     return Object.assign(new Error(`${label} timed out`), { code: 'timeout' });
 }
 
+// NCBI allows three unkeyed requests per second per IP. Pace Beaver's PMID
+// searches at two per second to leave room for variable translator startup.
+const PUBMED_GAP_MS = 500;
+const PUBMED_RETRY_MS = 2000;
+let pubmedReady: Promise<void> = Promise.resolve();
+
+async function waitForPubMed(deadline: number, label: string): Promise<void> {
+    const ready = pubmedReady;
+    // An expired waiter must neither start a translation nor consume a slot.
+    pubmedReady = ready.then(() => Date.now() < deadline ? systemDelay(PUBMED_GAP_MS) : undefined);
+    await withTimeout(ready, deadline - Date.now(), label);
+    if (Date.now() >= deadline) throw timeoutError(label);
+}
+
 /**
  * Crossref REST files a chapter's authors as `bookAuthor`. A book section's
  * own authors are `author`, so convert them when no `author` is present.
@@ -120,6 +134,25 @@ export function translatorAttachments(json: Record<string, any>): AttachmentUrl[
 
 /** Translate one identifier to item JSON within `timeoutMs`. Never writes. */
 export async function translateIdentifier(identifier: TypedIdentifier, timeoutMs: number): Promise<IdentifierTranslation> {
+    const deadline = Date.now() + timeoutMs;
+    let result = await translateOnce(identifier, deadline);
+    if (identifier.type !== 'pmid' || result.ok || result.code !== 'not_found') return result;
+
+    // Zotero reports a PubMed 429 and a missing record identically. Retry
+    // once with a fresh search, subject to the same pacing and deadline.
+    if (deadline - Date.now() > PUBMED_RETRY_MS) {
+        await systemDelay(PUBMED_RETRY_MS);
+        result = await translateOnce(identifier, deadline);
+    }
+    if (result.ok || result.code !== 'not_found') return result;
+    return {
+        ok: false,
+        code: 'translation_failed',
+        message: `PubMed returned no record for PMID ${identifier.value}. The lookup may have been rate-limited.`,
+    };
+}
+
+async function translateOnce(identifier: TypedIdentifier, deadline: number): Promise<IdentifierTranslation> {
     const key = ZOTERO_IDENTIFIER_KEY[identifier.type];
     if (!key) {
         return { ok: false, code: 'no_translator', message: `${LABEL[identifier.type]} lookups are not supported.` };
@@ -129,8 +162,6 @@ export async function translateIdentifier(identifier: TypedIdentifier, timeoutMs
     }
 
     const label = `${LABEL[identifier.type]} ${identifier.value}`;
-    // One deadline for translator discovery and translation together.
-    const deadline = Date.now() + timeoutMs;
     const left = () => Math.max(0, deadline - Date.now());
     // Starts a translation; the caller bounds the wait, which never cancels it.
     const startSearch = (translators: unknown) => {
@@ -193,12 +224,14 @@ export async function translateIdentifier(identifier: TypedIdentifier, timeoutMs
         }
     };
     try {
+        if (left() <= 0) throw timeoutError(`Looking up ${label}`);
         const discovery = new (Zotero as any).Translate.Search();
         discovery.setIdentifier({ [key]: identifier.value });
         const translators = await withTimeout<any[]>(discovery.getTranslators(), left(), `Looking up ${label}`);
         if (!translators?.length) {
             return { ok: false, code: 'no_translator', message: `No Zotero translator can look up ${label}.` };
         }
+        if (identifier.type === 'pmid') await waitForPubMed(deadline, `Looking up ${label}`);
         let { json, label: translatorLabel } = await search(translators);
         if (!json) {
             return { ok: false, code: 'not_found', message: `${label} was not found.` };
