@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { authSnapshot } from '@beaver/agent-core/transport/authTelemetry';
 import { GoTrueClient } from '@supabase/auth-js';
 import {
+    allowStalledRefreshRetry,
     guardTokenRefreshFetch,
     isAuthServerRejection,
     isTokenRefreshRequest,
@@ -176,6 +177,10 @@ describe('refresh failures through auth-js', () => {
         expect(data.session).toBeNull();
         expect(error?.name).toBe('AuthRetryableFetchError');
         expect(values.has(STORAGE_KEY)).toBe(true);
+        const requests = base.mock.calls.length;
+        allowStalledRefreshRetry(client);
+        expect((await client.getSession()).error?.name).toBe('AuthRetryableFetchError');
+        expect(base).toHaveBeenCalledTimes(requests);
     });
 
     it('still signs out when the auth server rejects the refresh token', async () => {

@@ -31,6 +31,7 @@ import { reattachResolutionAtom } from "@beaver/agent-core/run-state/runResoluti
 import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, sessionClaimHolder, type WriterLease } from './threadWriter';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { allowStalledRefreshRetry } from '@beaver/agent-core/transport/tokenRefreshFetch';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import { currentRunScope } from './unrecordedResults';
 import { getSearchIndexState } from '../searchIndexState';
@@ -3963,10 +3964,12 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
             answers[toolcallId] = queued.answer;
         }
     }
+    // A fill can resume by itself, or alongside a user's card answers.
+    const hasCardAnswers = Object.keys(answers).length > 0;
     const jobCallId = job?.toolCallId ?? null;
     if (job) answers[job.toolCallId] = job.answer;
     set(parkedAnswerQueueAtom, new Map());
-    if (!open || Object.keys(answers).length === 0) {
+    if (!open || (!job && !hasCardAnswers)) {
         set(syncParkedCardsAtom);
         return;
     }
@@ -3978,7 +3981,8 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     const inputs = session.host.commandInputs();
     try {
         started = (await withThreadWriter(session, guardedSet =>
-            startParkedResumeOwned(session, get, guardedSet, open, answers, jobCallId, inputs), 'answer')) ?? false;
+            startParkedResumeOwned(session, get, guardedSet, open, answers, jobCallId, inputs),
+            hasCardAnswers ? 'answer' : 'automatic')) ?? false;
     } finally {
         session.parkedResumeStarting = false;
         session.hooks?.lifecycleChanged();
@@ -4355,6 +4359,9 @@ export async function withThreadWriter<T>(
         return (set as any)(...args);
     }) as Setter;
     try {
+        // Existing chats need a session for admission, before the socket opens.
+        const auth = Zotero.Beaver?.account?.auth;
+        if (auth && purpose !== 'automatic' && !writer?.admission) allowStalledRefreshRetry(auth);
         if (writer?.admission) {
             // A second submission while the first is still reading admission
             // (a repeated click or Enter) must not fall back to the cached

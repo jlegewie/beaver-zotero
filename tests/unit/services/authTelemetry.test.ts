@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentService, getWSAuthToken } from '@beaver/agent-core/transport/agentService';
 import { reportConnectionFailure } from '@beaver/agent-core/transport/clients/diagnosticsService';
 import { setTransportConfig } from '@beaver/agent-core/transport/config';
+import { allowStalledRefreshRetry } from '@beaver/agent-core/transport/tokenRefreshFetch';
 import {
     disposeSupabaseClient,
     setSupabaseAuthPolicy,
@@ -85,11 +86,26 @@ describe('sign-in failure evidence with the installed auth SDK', () => {
             auth_failure_reason: 'timeout', refresh_in_flight_ms: 400, auth_lock_held_ms: 21_000,
         });
         expect(body).not.toContain('private-');
-        await vi.advanceTimersByTimeAsync(60_000);
-        grant.mockResolvedValueOnce(Response.json({
+        const restored = () => Response.json({
             ...saved, access_token: 'fresh', refresh_token: 'rotated', expires_at: Date.now() / 1000 + 3600,
-        }));
+        });
+        grant.mockResolvedValueOnce(restored());
+        allowStalledRefreshRetry(supabase.auth);
         await expect(getWSAuthToken()).resolves.toBe('fresh');
         expect(grant).toHaveBeenCalledTimes(4);
+        expect(JSON.parse(values.get(sessionKey)!).refresh_token).toBe('rotated');
+
+        // Retry while the final stalled grant still holds the SDK lock.
+        values.set(sessionKey, JSON.stringify(saved));
+        const stalled = connect();
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(await stalled).toMatchObject({ stage: 'auth', timedOut: true });
+        expect(grant).toHaveBeenCalledTimes(7);
+        grant.mockResolvedValueOnce(restored());
+        allowStalledRefreshRetry(supabase.auth);
+        const retry = getWSAuthToken();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(retry).resolves.toBe('fresh');
+        expect(grant).toHaveBeenCalledTimes(8);
     });
 });

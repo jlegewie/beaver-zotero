@@ -1,6 +1,32 @@
-import { beginRefreshRequest, trackAuthActivity } from './authTelemetry';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { authErrorType, beginRefreshRequest, trackAuthActivity } from './authTelemetry';
 
 const REFRESH_TIMEOUT_MS = 10_000;
+const REFRESH_TIMEOUT_MESSAGE = 'Token refresh timed out';
+
+/**
+ * Let a user retry a stalled refresh through the normal SDK lock. auth-js
+ * caches failures for a minute, even for refreshSession(). It preserves our
+ * fetch error's message, so leave server responses and other failures alone.
+ * These protected fields are optional for SDKs without this cache.
+ */
+export function allowStalledRefreshRetry(auth: SupabaseClient['auth']): void {
+    const client = auth as unknown as {
+        lastRefreshFailure?: { result: { error: Error }; expiresAt: number } | null;
+        refreshingDeferred?: { promise: Promise<unknown> } | null;
+    };
+    const expireTimeout = () => {
+        const failure = client.lastRefreshFailure;
+        const error = failure?.result?.error;
+        if (failure && error?.message === REFRESH_TIMEOUT_MESSAGE && authErrorType(error) === 'retryable_fetch') {
+            failure.expiresAt = 0;
+        }
+    };
+    expireTimeout();
+    // The chat deadline can fire before the SDK's last attempt finishes.
+    // Expire its timeout before the queued session lookup takes the lock.
+    void client.refreshingDeferred?.promise.then(expireTimeout, () => {});
+}
 
 /** Statuses that say nothing about the refresh token: retry them. */
 const RETRYABLE_CLIENT_STATUSES = new Set([408, 425, 429]);
@@ -53,7 +79,8 @@ export function guardTokenRefreshFetch(baseFetch: typeof fetch, lifetime?: Abort
         const caller = init?.signal ?? (url as { signal?: AbortSignal }).signal;
         const signals = [caller, lifetime];
         const cancelled = new Promise<never>((_, reject) => {
-            controller.signal.addEventListener('abort', () => reject(new TypeError('Token refresh aborted')));
+            controller.signal.addEventListener('abort', () =>
+                reject(new TypeError(timedOut ? REFRESH_TIMEOUT_MESSAGE : 'Token refresh aborted')));
         });
         for (const signal of signals) {
             if (signal?.aborted) abort();
