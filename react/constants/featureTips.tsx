@@ -59,7 +59,7 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
                     marked <DraftIcon className="beaver-draft-tip__inline" />
                     <span className="sr-only">with a pencil</span>
                 </span>{' '}
-                or under <span className="font-medium whitespace-nowrap">New chat drafts</span>.
+                or under <span className="font-medium">Drafts</span>.
             </>
         ),
         icon: props => <IdeaIcon {...props} width={15} height={15} />,
