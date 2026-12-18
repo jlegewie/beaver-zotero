@@ -4935,6 +4935,10 @@
 
 [id^="beaver-pane-"] .thread-group-header {
     padding: 8px 12px 4px;
+}
+
+[id^="beaver-pane-"] .thread-group-header,
+#beaver-pane-window .beaver-window-nav-group-label {
     font-size: 0.85rem;
     font-weight: 600;
     text-transform: uppercase;
@@ -5373,15 +5377,6 @@
     margin: 0 10px 6px;
 }
 
-/* Result headings read like the list's other labels, but stronger: they name
-   what follows. */
-#beaver-pane-window .beaver-window-nav-group-label.history-kind-heading {
-    color: var(--fill-secondary);
-}
-
-
-
-
 /* "No matching chats" under the Chats heading, when tables were found. */
 #beaver-pane-window .beaver-window-nav-empty.beaver-window-nav-empty-quiet {
     justify-content: flex-start;
@@ -5691,9 +5686,6 @@
 
 #beaver-pane-window .beaver-window-nav-group-label {
     padding: 0 8px 4px;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--fill-tertiary);
 }
 
 #beaver-pane-window .beaver-window-nav-empty {
