@@ -171,6 +171,25 @@ beforeEach(() => {
     });
 });
 describe("writer admission at the real send entry point", () => {
+    it.each(["message", "retry", "edit", "continue", "answer", "automatic"] as const)(
+        "allows a fresh sign-in check before admission only for user commands (%s)",
+        async purpose => {
+            const { withThreadWriter } = await import("../../../src/services/agentRuns/runEngine");
+            const refresh = await import("@beaver/agent-core/transport/tokenRefreshFetch");
+            const allow = vi.spyOn(refresh, "allowStalledRefreshRetry");
+            onTestFinished(() => { allow.mockRestore(); });
+            const auth = {};
+            (Zotero as any).Beaver.account = { auth, getGeneration: getCredentialGeneration };
+            await withThreadWriter(shownSession(), async () => {}, purpose);
+            expect(agentRunService.getThreadRuns).toHaveBeenCalledOnce();
+            if (purpose === "automatic") expect(allow).not.toHaveBeenCalled();
+            else {
+                expect(allow).toHaveBeenCalledWith(auth);
+                expect(allow).toHaveBeenCalledBefore(vi.mocked(agentRunService.getThreadRuns));
+            }
+        },
+    );
+
     it("resumes a failed first run with the persisted server tail", async () => {
         chatStore().set(currentThreadIdAtom, null);
         store.set(selectedModelAtom, { name: "test-model", provider: "test" } as any);
