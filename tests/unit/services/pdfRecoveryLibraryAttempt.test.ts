@@ -1182,11 +1182,11 @@ describe('library attempt classifying the page it settled on', () => {
     });
 
     it.each([
-        ['article', false, 5_000, false], ['article', true, 5_000, false],
-        ['pdf', false, 5_000, true], ['pdf', true, 5_000, true],
-        ['article', false, 2_000, true], ['article', true, 2_000, true],
-        ['pdf', false, 2_000, true], ['pdf', true, 2_000, true],
-    ] as const)('bounds a markup-only %s check across reloads (rotating query: %s, interval: %i ms)', async (stage, rotate, interval, attended) => {
+        ['article', 'fixed', 5_000, false], ['article', 'rotating', 5_000, false],
+        ['pdf', 'fixed', 5_000, true], ['pdf', 'rotating', 5_000, true],
+        ['article', 'fixed', 2_000, true], ['article', 'rotating', 2_000, true], ['article', 'stripped', 2_000, true],
+        ['pdf', 'fixed', 2_000, true], ['pdf', 'rotating', 2_000, true], ['pdf', 'stripped', 2_000, true],
+    ] as const)('bounds a markup-only %s check across reloads (%s query, interval: %i ms)', async (stage, query, interval, attended) => {
         const article = 'https://www.sciencedirect.com/science/article/pii/S123';
         const file = 'https://pdf.sciencedirectassets.com/file';
         const browser = { ...browserOn(article, CHECK_HTML), attended };
@@ -1198,7 +1198,7 @@ describe('library attempt classifying the page it settled on', () => {
         browser.html = async () => {
             if (!checking) return PDF_HTML;
             // An early read can reach a still-loading replacement document.
-            if (rotate && interval === 2_000 && (clock - started) % interval < 500) return '';
+            if (query === 'rotating' && interval === 2_000 && (clock - started) % interval < 500) return '';
             return CHECK_HTML;
         };
         openPdfLink.mockImplementation(() => {
@@ -1212,8 +1212,11 @@ describe('library attempt classifying the page it settled on', () => {
         vi.mocked(systemDelay).mockImplementation(async ms => {
             clock += ms;
             if (checking && clock >= reloadAt) {
-                if (rotate) browser.element.currentURI.spec = `${stage === 'pdf' ? file : article}?token=${clock}`;
-                respond(browser.element.currentURI.spec);
+                const path = stage === 'pdf' ? file : article;
+                const url = query === 'fixed' ? path : `${path}?token=${clock}`;
+                respond(url);
+                // A check can remove the token from the visible address with history.replaceState.
+                browser.element.currentURI.spec = query === 'stripped' ? path : url;
                 reloadAt = clock + interval;
             }
         });

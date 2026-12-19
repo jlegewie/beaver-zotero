@@ -184,7 +184,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         const document = currentDocument() ?? lastResponse;
         if (activeCheck?.path === path && activeCheck.document === document) return;
         const since = activeCheck?.path === path ? activeCheck.since : Date.now();
-        activeCheck = { path, since, document, canReload: lastResponse?.url === location.split('#', 1)[0] };
+        activeCheck = { path, since, document, canReload: !!lastResponse && checkPath(lastResponse.url) === path };
     };
     const isScienceDirect = (location: string) => {
         const raw = hostOf(location);
