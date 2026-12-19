@@ -21,7 +21,7 @@
  * try their own sessions. A publisher's direct link always starts its sign-in
  * at the university, so once a publisher gave a PDF this session, unattended
  * attempts there open the article itself, in the publisher's own session, and
- * start the sign-in only when that gives no PDF. A publisher that isn't set up for the sign-in, or
+ * retry through sign-in on signs of a lapsed session. A publisher that isn't set up for the sign-in, or
  * one Beaver has no direct link for, ends its papers at once, untried. So does, for the session,
  * a publisher the university's sign-in turned away.
  *
@@ -35,7 +35,7 @@ import { isCheckPage } from '../pageResponses';
 import { isCheckPageHtml, isSignInForm } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryLinkKind, libraryPaperLink } from './link';
-import type { LibraryStepDetails } from './attempt';
+import type { LibraryAttemptOptions, LibraryStepDetails } from './attempt';
 import {
     LIBRARY_DAILY_LIMIT,
     LIBRARY_RUN_LIMIT,
@@ -86,7 +86,7 @@ export type LibraryAttemptResult<Reason extends LibraryFailure = Exclude<Library
         host: string | null;
         detail?: LibraryFailureDetail;
         httpStatus?: number;
-        /** The page the attempt ended on, for the local attempt record only. */
+        /** The observed page type and its local-only, redacted address. */
         page?: LibraryPage;
     };
 
@@ -99,19 +99,7 @@ export interface LibraryWindow {
     chain: RedirectChain;
 }
 
-export interface LibraryAttemptInput {
-    /** The paper's link through the library. */
-    url: string;
-    /** Where to go once a university sign-in returned to the publisher's homepage. */
-    next?: string;
-    /** The link's sign-in service. */
-    gateway: LibraryGateway;
-    doi: string;
-    /** The base domain of the DOI's registered target, for article recognition. */
-    targetBase: string | null;
-    signal: AbortSignal;
-    /** Whether the attempt may still navigate: same link, and the paper still allowed to leave the computer. */
-    mayLoad(): boolean;
+export interface LibraryAttemptInput extends Omit<LibraryAttemptOptions, 'userContextId'> {
     /** Report a step the attempt observes, for the library's window. */
     onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
@@ -199,9 +187,9 @@ export interface LibraryFetchOptions {
     onFallback?: (failure: Extract<LibraryAttemptResult, { status: 'failed' }>) => void;
 }
 
-/** What an attempt through a publisher's saved session ending this way may mean: the session ended. */
-const SESSION_ENDED_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
-    'not_set_up', 'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified', 'pdf_link_not_pdf',
+/** When to retry through the sign-in link after opening the article in a publisher session. */
+const SIGN_IN_FALLBACK_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
+    'publisher_sign_in', 'other_article', 'off_publisher', 'pdf_link_not_pdf',
 ]);
 
 /** A paper's link through the library (`libraryPaperLink`). */
@@ -836,11 +824,12 @@ export class LibraryAccess {
                 if (this.samlSignInActive()) this.endWaiting('needs_sign_in');
                 this.publish();
             };
-            const attempt = (url: string, next?: string) => {
+            const attempt = (sessionArticle?: string) => {
                 options.onRequest?.();
                 return browse({
-                    url,
-                    ...(next ? { next } : {}),
+                    url: sessionArticle ?? link.url,
+                    viaSession: !!sessionArticle,
+                    ...(!sessionArticle && link.next ? { next: link.next } : {}),
                     gateway: libraryGateway(prefix),
                     doi: options.doi,
                     targetBase,
@@ -851,19 +840,18 @@ export class LibraryAccess {
             };
             // Unattended, a publisher signed in this session serves the article in its own session.
             const publisher = sessionKey(link);
-            const viaSession = hidden && !!link.article && this.publisherSessions.has(publisher);
-            let result = await attempt(viaSession ? link.article! : link.url, viaSession ? undefined : link.next);
-            // A loop, a sign-in page or any other page instead of the article, or a page instead of the PDF
-            // can mean the session expired. A check, a missing PDF link or a failed download cannot tell us that.
-            if (viaSession && result.status === 'failed' && (result.reason === 'sign_in_failed'
-                || (result.detail && SESSION_ENDED_DETAILS.has(result.detail)))) {
+            const sessionArticle = hidden && this.publisherSessions.has(publisher) ? link.article : undefined;
+            let result = await attempt(sessionArticle);
+            // A failed DOI lookup can leave even a password form unverified. Only the form
+            // justifies a retry in that case, never the missing metadata alone.
+            if (sessionArticle && result.status === 'failed' && (result.reason === 'sign_in_failed'
+                || result.page?.type === 'sign_in'
+                || (result.detail && SIGN_IN_FALLBACK_DETAILS.has(result.detail)))) {
                 this.publisherSessions.delete(publisher);
                 if (mayLoad()) {
                     options.onFallback?.(result);
-                    result = await attempt(link.url, link.next);
+                    result = await attempt();
                 }
-                // Only the direct link can establish that the publisher doesn't support this sign-in.
-                else if (result.detail === 'not_set_up') result = { ...result, detail: 'timed_out' };
             }
             if (session !== this.session) {
                 // Its pages may have set cookies after the container was cleared.

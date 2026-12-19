@@ -11,9 +11,10 @@
  *    sign-in page in a frame, or behind a redirect served from the cache,
  *    can still render, but nothing is typed into it.
  * 2. Wait until a page stays put; redirector, SAML and Cloudflare pages that
- *    clear by themselves don't count. A publisher's consent page (sharing the
- *    sign-in with it) needs the user: an unattended attempt hands the paper to the
- *    window, where the attempt waits for the user to confirm. A page of an
+ *    clear by themselves don't count. When reusing a session, a settled sign-in
+ *    hand-off sends the paper back through the library link. On that link,
+ *    a publisher's consent page needs the user. An unattended attempt hands
+ *    the paper to the window, which waits for confirmation. A page of an
  *    EZproxy server's own that doesn't ask for the sign-in means the library
  *    doesn't proxy the publisher's site.
  * 3. On the paper's article, open its PDF links in turn (`libraryPdfLinks`)
@@ -42,7 +43,7 @@ import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryPageType, LibraryStep } from './types';
 import {
-    asksToConfirmPdf, isConsentPage, isOpenAthensAccessDenied, isSignInForm,
+    asksToConfirmPdf, isConsentPage, isOpenAthensAccessDenied, isSamlConsentPage, isSignInForm,
     libraryPageRecord, libraryPageType, libraryPdfLinks, pageFailureDetail,
 } from './article';
 import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
@@ -78,7 +79,7 @@ const PAGE_READ_MS = 30_000;
 const NOT_SET_UP_MS = 15_000;
 
 /**
- * Pages on the way that don't count as where the chain settled: the
+ * On a library link, pages that don't count as where the chain settled: the
  * redirector, SAML and SSO hand-offs. One that stays put is read once, in
  * case it is a publisher's consent page waiting for the user.
  *
@@ -97,9 +98,26 @@ function isTransitPage(url: string): boolean {
     return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf|\/cjoshibb\d*\//i.test(parsed.pathname);
 }
 
+// Retrying a session needs stronger evidence than waiting for a redirect.
+// Match whole sign-in path segments so an article slug like "wayfinding" doesn't qualify.
+const SIGN_IN_PATH = /\/(?:saml|saml2|saml2post|ssostart|shibboleth\.sso|sso|wayf|wayf\.jsp|cjoshibb\d*)(?:\/|$)/i;
+
+/** Ignore presentation and tracking changes. Other query parameters can identify the paper. */
+function articleAddress(url: string): string {
+    const address = new URL(url);
+    address.hash = '';
+    address.pathname = address.pathname.replace(/\/$/, '');
+    for (const key of [...address.searchParams.keys()]) {
+        if (/^(?:utm_|tracking$)/i.test(key)) address.searchParams.delete(key);
+    }
+    return address.href;
+}
+
 export interface LibraryAttemptOptions {
-    /** The paper's link through the library. */
+    /** The library link, or the article itself when reusing a publisher session. */
     url: string;
+    /** Open the article using a previous SAML download's publisher session. */
+    viaSession: boolean;
     /** The library link's sign-in service, for reading the chain and proxied hosts. */
     gateway: LibraryGateway;
     /** Where to go once a university sign-in returned to the publisher's homepage: the article. */
@@ -135,6 +153,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
     };
     const attended = browser.attended;
+    const samlSignIn = gateway.kind === 'saml' && !options.viaSession;
     const chain = new RedirectChain(gateway, options.targetBase);
     const target = { userContextId: options.userContextId };
     /** The paper's article page, once the chain settled there. */
@@ -274,7 +293,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
      * publisher session still alive skips the university.
      */
     const notSetUp = (host: string | null): boolean =>
-        gateway.kind === 'saml' && !(options.next && !next) && !!host && chain.bypassedSignIn(host);
+        samlSignIn && !(options.next && !next) && !!host && chain.bypassedSignIn(host);
     /** The document the browser showed before this attempt: a reused window's previous paper. */
     const shownBefore = currentDocument();
     const read = (): { location: string; title: string } => {
@@ -348,7 +367,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             const host = hostOf(location);
             const response = lastResponse as PageResponse | null;
             const openAthens = host === OPENATHENS_SIGN_IN_HOST;
-            const transit = isTransitPage(location);
+            const transit = !options.viaSession && isTransitPage(location);
             const quiet = Math.min(now - since, now - responseAt);
             const check = isCheckPage(response, location, title) || markupCheck;
             const early = decided(location);
@@ -396,11 +415,18 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                     if (refusal && page) return failed('no_pdf', location, 'sign_in_refused');
                     if (signingIn && gateway.kind === 'saml' && !chain.refusedSignIn) step('sign_in');
                     if (page) {
+                        if (options.viaSession && page.type === 'publisher') {
+                            const signInRedirect = SIGN_IN_PATH.test(new URL(location).pathname)
+                                && articleAddress(location) !== articleAddress(options.url);
+                            if (signInRedirect || isSamlConsentPage(page.html)) {
+                                return failed('no_pdf', location, 'publisher_sign_in', 'sign_in');
+                            }
+                        }
                         if (transit) {
                             if (isConsentPage(page.html) && !notSetUp(host)) return page;
                             if (quiet >= NOT_SET_UP_MS) {
                                 if (notSetUp(host)) return failed('no_pdf', location, 'not_set_up');
-                                if (gateway.kind === 'saml' && chain.phase === 'returned') return page;
+                                if (samlSignIn && chain.phase === 'returned') return page;
                             }
                         } else if (openAthens) {
                             if (!attended) return failed('needs_sign_in');
@@ -578,14 +604,15 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             html = settled.html;
             sitePage = { url: page.location, doi: options.doi, html };
         }
-        // Before a university sign-in reached the university, a page on the publisher's site is its
-        // institution picker or error page unless it names the paper.
-        // Nor, while the article is still to be loaded after the sign-in, is a page of the publisher's sign-in.
-        const unsigned = gateway.kind === 'saml' && (!chain.enteredService || !!next);
+        // Without a matching DOI, trust links from a reused session only at the requested
+        // article address. A redirect can land on an unrelated page at the same publisher.
+        const canUsePublisherPage = options.viaSession
+            ? articleAddress(page.location) === articleAddress(options.url)
+            : !samlSignIn || (chain.enteredService && !next);
         const pageType = page.type;
         // On the registered site we can still try a publisher's file link
         // without claiming the page identified this paper.
-        const links = pageType === 'article' || (pageType === 'publisher' && !unsigned)
+        const links = pageType === 'article' || (pageType === 'publisher' && canUsePublisherPage)
             ? libraryPdfLinks(sitePage, gateway) : [];
         if (pageType !== 'article' && !links.length) {
             const pageHost = hostOf(page.location);

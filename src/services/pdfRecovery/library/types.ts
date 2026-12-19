@@ -65,8 +65,8 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  * - `no_direct_link`: not tried, Beaver has no university sign-in link for the
  *   paper's publisher;
  * - `doi_lookup_failed`: the DOI lookup failed and the link needs its result;
- * - `publisher_sign_in`: the chain settled on a sign-in form (a password
- *   field) on the publisher's site instead of the article;
+ * - `publisher_sign_in`: the publisher showed a password form or redirected
+ *   a reused session to a sign-in hand-off that stayed put;
  * - `other_article`: the chain settled on a page that names another paper;
  * - `off_publisher`: the chain settled on a page outside the publisher's site;
  * - `publisher_page`: the chain settled on the publisher's site without

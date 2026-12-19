@@ -1990,14 +1990,19 @@ describe('university sign-in (SAML)', () => {
             expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
         });
 
-        it.each(['publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified'] as const)(
-            'falls back to the direct link when the publisher session settles on a %s page', async (detail) => {
+        it.each([
+            { detail: 'publisher_sign_in' },
+            { detail: 'other_article' },
+            { detail: 'off_publisher' },
+            { detail: 'page_unverified', page: { type: 'sign_in', host: null, path: null } },
+        ] as const)(
+            'falls back to the direct link when the publisher session ends with %o', async (failure) => {
                 const { library, setRespond, deps } = connected();
                 const urls = (): string[] => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
                 expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
                 setRespond(async ({ url }: any) => (url.includes('/action/ssostart')
                     ? { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }
-                    : { status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail }));
+                    : { status: 'failed', reason: 'no_pdf', host: 'wiley.com', ...failure }));
                 expect((await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
                 expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
             },
@@ -2024,7 +2029,7 @@ describe('university sign-in (SAML)', () => {
             expect(urls().at(-1)).toBe('https://link.springer.com/10.1007/c');
         });
 
-        it.each(['no_pdf_link', 'pdf_link_refused', 'pdf_link_no_answer'] as const)(
+        it.each(['no_pdf_link', 'pdf_link_refused', 'pdf_link_no_answer', 'page_unverified'] as const)(
             'keeps the publisher session after one article reports %s', async (detail) => {
                 const { library, setRespond, attempts } = connected();
                 await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));

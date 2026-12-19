@@ -66,6 +66,7 @@ function browserDropping(dropped: number) {
 const SIGN_IN_HTML = '<form method="post"><input name="username"><input type="password" name="password"></form>';
 
 const options = () => ({
+    viaSession: false,
     url: 'https://go.openathens.net/redirector/example.edu?url=https%3A%2F%2Fdoi.org%2F10.1%2Fx',
     gateway: OPENATHENS_GATEWAY,
     doi: '10.1/x',
@@ -863,13 +864,34 @@ describe('library attempt through a university sign-in (SAML)', () => {
             .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
     });
 
-    it('takes a page on the publisher\'s site that never reached the university and doesn\'t name the paper as not set up', async () => {
+    it('ignores PDF links on a publisher picker when the SAML hand-off never reaches the university', async () => {
         const browser = browserThrough([{
             responses: [page('https://shibbolethsp.jstor.org/start?entityID=x', 302), page('https://www.jstor.org/action/showLogin')],
-            html: '<h1>Log in through your institution</h1>',
+            html: '<h1>Log in through your institution</h1><meta name="citation_pdf_url" content="/unrelated.pdf">',
         }]);
         expect(await runLibraryAttempt(browser as any, saml('https://shibbolethsp.jstor.org/start?entityID=x', { doi: '10.2307/1', targetBase: 'jstor.org' })))
             .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+        expect(openPdfLink).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['/saml/login', SIGN_IN_HTML, 'publisher_sign_in'],
+        ['/action/showLogin', '<meta name="citation_pdf_url" content="/unrelated.pdf">', 'publisher_page'],
+        ['/articles/test?id=B', '<meta name="citation_pdf_url" content="/unrelated.pdf">', 'publisher_page'],
+    ])('classifies a reused session redirected to %s without taking its PDF links', async (path, html, detail) => {
+        const article = 'https://www.nature.com/articles/test?id=A';
+        const browser = browserThrough([{
+            responses: [page(article, 302), page(`https://www.nature.com${path}`)],
+            html,
+        }]);
+        const deadline = clock + 30_000;
+        const result = await runLibraryAttempt(browser, saml(article, {
+            viaSession: true, targetBase: 'nature.com', doi: '10.1038/test',
+            signal: { get aborted() { return clock >= deadline; } },
+        }));
+        expect(result).toMatchObject({ reason: 'no_pdf', detail });
+        expect(clock).toBeLessThan(deadline - 20_000);
+        expect(openPdfLink).not.toHaveBeenCalled();
     });
 
     it('takes a consent-like page before the university as the publisher\'s picker, not a consent', async () => {
