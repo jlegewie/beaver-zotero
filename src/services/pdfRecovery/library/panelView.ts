@@ -143,7 +143,7 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
         case 'off_publisher':
             return "The link ended outside the publisher's site.";
         case 'publisher_page':
-            return "The link ended on a publisher page that isn't the article.";
+            return "Beaver reached the publisher’s site but couldn’t confirm the article.";
         case 'page_unverified':
             return "Beaver couldn't confirm that the page was the article.";
         case 'not_article':

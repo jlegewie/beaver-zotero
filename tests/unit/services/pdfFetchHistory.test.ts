@@ -247,7 +247,7 @@ it("drops the host and path of a final page on the library's or a sign-in servic
     const history = manual();
     const attempt = history.library({ settings: {}, kind: () => 'openathens', name: () => 'North' } as any);
     attempt.hooks.onRequest();
-    attempt.record({ status: 'failed', reason: 'no_pdf', host: null, detail: 'off_publisher', page: { type: 'off_domain', host: 'login.north.edu', path: '/idp/profile' } });
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: null, detail: 'off_publisher', page: { type: 'off_domain', host: 'weblogin.north.edu', path: '/idp/profile' } });
     attempt.hooks.onRequest();
     attempt.record({ status: 'failed', reason: 'no_pdf', host: null, detail: 'off_publisher', page: { type: 'off_domain', host: 'ezproxy.north.edu', path: '/x' } });
     const result = history.finish(false)!;
@@ -263,6 +263,20 @@ it('reports details the server accepts as they are', async () => {
     history.finish(false);
     await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1));
     expect(mocks.report.mock.calls[0][0]).toMatchObject({ library_detail: 'no_pdf_link' });
+});
+
+it('retries a rejected page detail once without losing the local record or changing the ID', async () => {
+    const history = manual();
+    const attempt = history.library({ kind: () => 'openathens', name: () => 'North' } as any);
+    const invalid = { status: 422, statusText: 'Unprocessable Entity', message: 'Unknown detail' };
+    mocks.report.mockRejectedValue(invalid);
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail: 'publisher_page' });
+    expect(history.finish(false)?.library_detail).toBe('publisher_page');
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2));
+    const [[first], [fallback]] = mocks.report.mock.calls;
+    expect(first.library_detail).toBe('publisher_page');
+    expect(fallback).toEqual({ ...first, library_detail: undefined });
 });
 
 it('reports a detail the server does not know yet without it', async () => {

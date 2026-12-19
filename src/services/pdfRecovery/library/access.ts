@@ -32,7 +32,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibrarySettings } from './settings';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
-import { isSignInForm } from './article';
+import { isCheckPageHtml, isSignInForm } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryLinkKind, libraryPaperLink } from './link';
 import type { LibraryStepDetails } from './attempt';
@@ -916,14 +916,22 @@ export class LibraryAccess {
 
     /** Wait for a sign-in window to reach the publisher again through the library's sign-in service. */
     private async waitForSignIn({ window, chain }: LibraryWindow): Promise<SignInOutcome> {
-        /** The session page last read for a sign-in form, so each is read once. */
-        let read: object | null = null;
+        /** The last EZproxy session page checked for a sign-in form. */
+        let readSessionPage: object | null = null;
         for (;;) {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
             if (chain.gateway.kind === 'saml') {
                 const outcome = samlSignInOutcome(window, chain, quiet);
-                if (outcome) return outcome;
+                if (outcome) {
+                    // A response can arrive while the previous challenge is still
+                    // visible at the same URL. Reread until the document catches up.
+                    const response = window.lastResponse();
+                    const location = window.location();
+                    const html = await window.html();
+                    if (window.signal.aborted || response !== window.lastResponse() || location !== window.location()) continue;
+                    if (html && !isCheckPageHtml(html)) return outcome;
+                }
                 await this.deps.delay(POLL_MS);
                 continue;
             }
@@ -936,10 +944,10 @@ export class LibraryAccess {
             // it doesn't proxy).
             // Read once the window shows that page, and only while it still does.
             const page = chain.sessionPage;
-            if (page && page !== read && quiet >= SIGNED_IN_QUIET_MS && window.location() === page.url) {
+            if (page && page !== readSessionPage && quiet >= SIGNED_IN_QUIET_MS && window.location() === page.url) {
                 const html = await window.html();
                 if (html && chain.sessionPage === page && window.location() === page.url) {
-                    read = page;
+                    readSessionPage = page;
                     if (!isSignInForm(html)) return 'signed_in';
                 }
             }

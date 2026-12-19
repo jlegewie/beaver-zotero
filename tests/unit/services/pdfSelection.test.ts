@@ -891,9 +891,9 @@ it.each([
     ['doi_lookup_failed', 'DOI lookup failed'], ['no_direct_link', 'No institution link for this publisher'],
     ['not_saved', 'Could not save PDF'], ['timed_out', 'Timed out'], ['no_pdf_link', 'No PDF found'],
     ['publisher_sign_in', 'Publisher sign-in page'], ['other_article', 'Led to another paper'],
-    ['off_publisher', 'Left publisher site'], ['publisher_page', 'Publisher page, not article'],
+    ['off_publisher', 'Outside publisher’s site'], ['publisher_page', 'Reached publisher’s site'],
     ['page_unverified', 'Article not confirmed'], ['page_not_loaded', 'Page failed to load'],
-    ['not_article', 'Link did not lead to the paper'], ['pdf_link_refused', 'Download blocked'],
+    ['not_article', 'No PDF from library'], ['pdf_link_refused', 'Download blocked'],
     ['pdf_link_no_answer', 'Download failed'],
 ])('keeps %s distinct from a completed search', (detail, expected) => {
     expect(libraryResult({ status: 'failed', reason: 'no_pdf', challenged: false, detail })).toBe(expected);

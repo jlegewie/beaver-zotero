@@ -69,9 +69,8 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  *   field) on the publisher's site instead of the article;
  * - `other_article`: the chain settled on a page that names another paper;
  * - `off_publisher`: the chain settled on a page outside the publisher's site;
- * - `publisher_page`: before a university sign-in completed, the chain settled
- *   on a page of the publisher's that doesn't name the paper (its institution
- *   picker or error page);
+ * - `publisher_page`: the chain settled on the publisher's site without
+ *   identifying the article;
  * - `page_unverified`: the chain settled on a page Beaver couldn't check
  *   against the paper: it names no DOI, and no publisher site is known to
  *   compare it with;
@@ -133,7 +132,7 @@ export function libraryAttemptEnded(outcome?: LibraryItemOutcome, detail?: Libra
 
 /**
  * What the page a failed attempt ended on was, as far as Beaver could tell:
- * - `article`: the paper's article (its PDF links gave no file);
+ * - `article`: the page identified the paper by DOI;
  * - `check`: a site's bot check;
  * - `consent`: the publisher asked the user to confirm something;
  * - `sign_in`: a sign-in form (a password field);

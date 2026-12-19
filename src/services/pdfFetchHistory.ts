@@ -57,11 +57,16 @@ function contentHost(value?: string | null): string | undefined {
  * and path only on a public content host (never the library's or a sign-in
  * service's, which can name the institution).
  */
-function recordedPage(page?: LibraryPage): Attempt['page'] {
+function recordedPage(page: LibraryPage | undefined, publisher: string | undefined): Attempt['page'] {
     if (!page) return;
     const host = contentHost(page.host);
-    return host && page.path ? { type: page.type, host, path: page.path } : { type: page.type };
+    const verified = publisher && (host === publisher || host?.endsWith(`.${publisher}`));
+    return verified && host && page.path ? { type: page.type, host, path: page.path } : { type: page.type };
 }
+
+const PAGE_DETAILS = [
+    'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified',
+] as const satisfies readonly LibraryFailureDetail[];
 
 /**
  * The library details the server accepts. A newer one is reported without a
@@ -71,7 +76,7 @@ const REPORTED_LIBRARY_DETAILS: ReadonlySet<string> = new Set<LibraryFailureDeta
     'check_not_cleared', 'check_on_pdf_link', 'consent_page', 'check_site', 'not_provided', 'not_set_up',
     'no_direct_link', 'doi_lookup_failed', 'not_article', 'no_pdf_link', 'pdf_link_not_pdf', 'pdf_link_refused',
     'pdf_link_no_answer', 'load_stalled', 'page_not_loaded', 'timed_out', 'not_saved',
-    'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified',
+    ...PAGE_DETAILS,
 ]);
 
 export function reportedLibraryDetail(detail?: string): string | undefined {
@@ -173,7 +178,7 @@ export class PdfFetchHistory {
             const host = result.status === 'cancelled' || outcome === 'needs_sign_in' || outcome === 'sign_in_failed'
                 ? undefined : contentHost(result.host);
             if (result.status === 'pdf') this.publisher ??= host;
-            const page = result.status === 'failed' ? recordedPage(result.page) : undefined;
+            const page = result.status === 'failed' ? recordedPage(result.page, host) : undefined;
             this.attempts.push({
                 access_method: 'library', ...identity, outcome, detail, host,
                 status: result.status !== 'cancelled' ? httpStatus(result.httpStatus) : undefined,
@@ -286,7 +291,7 @@ export function importPdfHistory(paper: Paper, trigger: PdfFetchReport['trigger'
 }
 
 async function reportImport(target: PdfTarget, actionId: string, result: PdfRetrieval): Promise<void> {
-    const report: PdfFetchReport = {
+    let report: PdfFetchReport = {
         id: result.id, action_id: actionId, library_ref: target.ref, library_id: target.libraryId, zotero_key: target.itemKey,
         trigger: result.trigger, finished_at: result.finished_at, publisher_host: result.publisher_host,
         status: result.status, attachment_key: result.attachment_key, access_method: result.access_method,
@@ -299,12 +304,18 @@ async function reportImport(target: PdfTarget, actionId: string, result: PdfRetr
     const assertDispatch = () => {
         if (!inScope()) throw new Error('PDF fetch out of scope');
     };
-    for (let i = 0; inScope(); i++) {
+    for (let i = 0; inScope();) {
         let outcome;
         try {
             ({ outcome } = await agentActionsService.reportPdfFetch(report, { assertDispatch, timeoutMs: 15000 }));
         } catch (error) {
             const code = isApiError(error) ? error.status : undefined;
+            // A server from before page classification rejects the whole report
+            // for a new detail. Retry the same ID once without that optional field.
+            if (code === 422 && PAGE_DETAILS.some(detail => detail === report.library_detail)) {
+                report = { ...report, library_detail: undefined };
+                continue;
+            }
             if (code && code < 500 && code !== 429 && code !== 408) return;
         }
         if (outcome && outcome !== 'pending' && !(outcome === 'not_found' && i < 3)) {
@@ -313,7 +324,7 @@ async function reportImport(target: PdfTarget, actionId: string, result: PdfRetr
             }
             return;
         }
-        const delay = REPORT_RETRY_DELAYS_MS[i];
+        const delay = REPORT_RETRY_DELAYS_MS[i++];
         if (delay === undefined) return;
         await systemDelay(delay);
     }

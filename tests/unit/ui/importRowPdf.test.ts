@@ -137,8 +137,8 @@ it.each([
 
 it.each([
     ['other_article', 'Led to another paper', "The link led to another paper's page"],
-    ['off_publisher', 'Left publisher’s site', "The link ended outside the publisher's site"],
-    ['publisher_page', 'Publisher page, not article', "The link ended on a publisher page that isn't the article"],
+    ['off_publisher', 'Outside publisher’s site', "The link ended outside the publisher's site"],
+    ['publisher_page', 'Reached publisher’s site', "Beaver reached the publisher’s site but couldn’t confirm the article"],
     // An older attempt's catch-all claims nothing about the page.
     ['not_article', 'No PDF from library', "Beaver couldn't get the PDF through your institution"],
 ] as const)('ends the library offer after %s, naming only what Beaver knows', async (detail, label, tooltip) => {
@@ -156,9 +156,9 @@ it.each([
 it.each([
     ['no_direct_link', 'No university sign-in link'],
     ['not_set_up', 'Publisher didn’t start sign-in'],
-    ['sign_in_refused', 'Sign-in refused publisher'],
     ['other_article', 'Led to another paper'],
-    ['off_publisher', 'Left publisher’s site'],
+    ['off_publisher', 'Outside publisher’s site'],
+    ['sign_in_refused', 'Sign-in refused publisher'],
 ] as const)('opens the DOI directly for %s', async (detail, label) => {
     const launchURL = vi.fn();
     vi.stubGlobal('Zotero', {
@@ -226,6 +226,21 @@ describe('expanded rows after reopening', () => {
         const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: last });
         await render(rowPdfView({ recovery, history, libraryName: 'MIT' }));
         expect([status().textContent, button().textContent]).toEqual([reason, action]);
+    });
+
+    it.each([
+        ['other_article', 'Led to another paper'],
+        ['off_publisher', 'Outside publisher’s site'],
+        ['publisher_page', 'Reached publisher’s site'],
+        ['not_article', 'No PDF from library'],
+    ])('restores %s and opens the intended DOI without replaying the library link', async (detail, reason) => {
+        const launchURL = vi.fn();
+        vi.stubGlobal('Zotero', { Items: { getByLibraryAndKeyAsync: async () => ({ loadDataType: vi.fn() }) }, launchURL });
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail } });
+        await render(rowPdfView({ recovery, history }));
+        expect([status().textContent, button().textContent]).toEqual([reason, 'Open article']);
+        await act(async () => button().click());
+        expect(launchURL).toHaveBeenCalledWith('https://doi.org/10.1234/example');
     });
 
     it('names a long new library in the tooltip, and waits for explicit user action', async () => {

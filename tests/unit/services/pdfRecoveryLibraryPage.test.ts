@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    isArticlePage, isCheckPageHtml, libraryPageRecord, libraryPageType, pageFailureDetail,
+    isCheckPageHtml, libraryPageRecord, libraryPageType, pageFailureDetail,
 } from '../../../src/services/pdfRecovery/library/article';
 import { ezproxyGateway, OPENATHENS_GATEWAY } from '../../../src/services/pdfRecovery/library/chain';
 import { libraryAttemptEnded, type LibraryFailureDetail } from '../../../src/services/pdfRecovery/library/types';
@@ -32,7 +32,7 @@ describe('library page type', () => {
         expect(libraryPageType(other, 'sagepub.com', OPENATHENS_GATEWAY)).toBe('other_article');
         expect(libraryPageType(other, null, OPENATHENS_GATEWAY)).toBe('other_article');
         // A meta value that isn't a DOI names no paper.
-        expect(libraryPageType(page(ARTICLE, '<meta name="dc.identifier" content="ISSN 0003-1224">'), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('article');
+        expect(libraryPageType(page(ARTICLE, '<meta name="dc.identifier" content="ISSN 0003-1224">'), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('publisher');
     });
 
     it.each([
@@ -40,6 +40,7 @@ describe('library page type', () => {
         ["Cloudflare's verification-successful wait", CLOUDFLARE_WAITING],
         ['DataDome', '<script src="https://ct.captcha-delivery.com/c.js"></script><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=x"></iframe>'],
         ['PerimeterX', '<div id="px-captcha"></div>'],
+        ['Imperva (alternate block)', '<iframe src="/_Incapsula_Resource?CWUDNSAI=31"></iframe>'],
         ['Imperva', '<iframe src="/_Incapsula_Resource?SWUDNSAI=31"></iframe>'],
         ['AWS WAF', '<script>window.gokuProps = { key: "x" };</script>'],
         ['Akamai', '<div id="sec-if-cpt-container"></div>'],
@@ -49,29 +50,33 @@ describe('library page type', () => {
         expect(libraryPageType(page('https://off.example.org/x', html), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('check');
     });
 
-    it("doesn't take an ordinary page carrying Cloudflare's bot-detection script for a check", () => {
-        const html = '<h1>Article</h1><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>';
+    it.each([
+        '<script src="/_Incapsula_Resource?SWJIYLWA=abc"></script>',
+        '<script src="https://ct.captcha-delivery.com/c.js"></script>',
+        '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>',
+    ])('ignores ordinary detection scripts on publisher pages (%s)', (script) => {
+        const html = '<h1>Article</h1>' + script;
         expect(isCheckPageHtml(html)).toBe(false);
-        expect(libraryPageType(page(ARTICLE, html), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('article');
+        expect(libraryPageType(page(ARTICLE, html), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('publisher');
     });
 
-    it("takes a password form on the publisher's site for its sign-in, and any other page there for the article", () => {
+    it("takes a password form on the publisher's site for its sign-in, and leaves other pages there unconfirmed", () => {
         const login = page('https://journals.sagepub.com/action/showLogin?redirectUri=%2Fdoi%2F10.1177', PASSWORD);
         expect(libraryPageType(login, 'sagepub.com', OPENATHENS_GATEWAY)).toBe('sign_in');
-        expect(libraryPageType(page(ARTICLE, '<h1>Beyond extrapolation</h1>'), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('article');
-        expect(isArticlePage(login, 'sagepub.com', OPENATHENS_GATEWAY)).toBe(false);
+        expect(libraryPageType(page(ARTICLE, '<h1>Beyond extrapolation</h1>'), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('publisher');
     });
 
     it("takes a page of the publisher's that doesn't name the paper for its own before a university sign-in completed", () => {
         const picker = page('https://shibboleth.cambridge.org/CJOShibb2/index', '<h1>Authentication error</h1>');
-        expect(libraryPageType(picker, 'cambridge.org', OPENATHENS_GATEWAY, { domainIsArticle: false })).toBe('publisher');
-        expect(libraryPageType(page('https://www.cambridge.org/core/login', PASSWORD), 'cambridge.org', OPENATHENS_GATEWAY, { domainIsArticle: false }))
+        expect(libraryPageType(picker, 'cambridge.org', OPENATHENS_GATEWAY)).toBe('publisher');
+        expect(libraryPageType(page('https://www.cambridge.org/core/login', PASSWORD), 'cambridge.org', OPENATHENS_GATEWAY))
             .toBe('sign_in');
     });
 
     it("takes a page off the publisher's domain for off-domain, a sign-in form there too", () => {
         expect(libraryPageType(page('https://library.example.edu/denied', '<p>No access</p>'), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('off_domain');
         expect(libraryPageType(page('https://id.example.com/login', PASSWORD), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('off_domain');
+        expect(libraryPageType(page('https://wayfinder.openathens.net/login', PASSWORD), 'sagepub.com', OPENATHENS_GATEWAY)).toBe('off_domain');
     });
 
     it('cannot tell a page from the article without a publisher domain to compare with', () => {
@@ -83,7 +88,7 @@ describe('library page type', () => {
         const gateway = ezproxyGateway('ezproxy.example.edu');
         const proxied = 'https://journals-sagepub-com.ezproxy.example.edu/action/showLogin';
         expect(libraryPageType(page(proxied, PASSWORD), 'sagepub.com', gateway)).toBe('sign_in');
-        expect(libraryPageType(page(proxied, '<h1>x</h1>'), 'sagepub.com', gateway)).toBe('article');
+        expect(libraryPageType(page(proxied, '<h1>x</h1>'), 'sagepub.com', gateway)).toBe('publisher');
     });
 });
 
@@ -130,23 +135,23 @@ describe('library page record', () => {
     it('keeps the host and path only, never the query, fragment or path parameters', () => {
         const record = libraryPageRecord(
             'https://journals.sagepub.com/action/showLogin;jsessionid=ABC123?redirectUri=%2Fdoi%2Fx&idp=https%3A%2F%2Flibrary.harvard.edu#top',
-            'sign_in', OPENATHENS_GATEWAY,
+            'sign_in', OPENATHENS_GATEWAY, 'sagepub.com',
         );
         expect(record).toEqual({ type: 'sign_in', host: 'journals.sagepub.com', path: '/action/showLogin' });
         expect(JSON.stringify(record)).not.toMatch(/harvard|jsessionid|ABC123/);
     });
 
     it("records a proxied page under its publisher's host, and no host or path for the library's own pages", () => {
-        expect(libraryPageRecord('https://journals-sagepub-com.ezproxy.example.edu/doi/x?y=1', 'article', ezproxyGateway('ezproxy.example.edu')))
+        expect(libraryPageRecord('https://journals-sagepub-com.ezproxy.example.edu/doi/x?y=1', 'article', ezproxyGateway('ezproxy.example.edu'), 'sagepub.com'))
             .toEqual({ type: 'article', host: 'journals.sagepub.com', path: '/doi/x' });
-        expect(libraryPageRecord('https://ezproxy.example.edu/login?url=x', 'library', ezproxyGateway('ezproxy.example.edu')))
+        expect(libraryPageRecord('https://ezproxy.example.edu/login?url=x', 'library', ezproxyGateway('ezproxy.example.edu'), 'sagepub.com'))
             .toEqual({ type: 'library', host: null, path: null });
-        expect(libraryPageRecord('https://login.openathens.net/auth/harvard.edu/o/1', 'library', OPENATHENS_GATEWAY))
+        expect(libraryPageRecord('https://login.openathens.net/auth/harvard.edu/o/1', 'library', OPENATHENS_GATEWAY, 'sagepub.com'))
             .toEqual({ type: 'library', host: null, path: null });
-        expect(libraryPageRecord('about:blank', 'unknown', OPENATHENS_GATEWAY)).toEqual({ type: 'unknown', host: null, path: null });
+        expect(libraryPageRecord('about:blank', 'unknown', OPENATHENS_GATEWAY, null)).toEqual({ type: 'unknown', host: null, path: null });
     });
 
     it('caps a long path', () => {
-        expect(libraryPageRecord(`https://example.org/${'a'.repeat(500)}`, 'unknown', OPENATHENS_GATEWAY).path).toHaveLength(200);
+        expect(libraryPageRecord(`https://example.org/${'a'.repeat(500)}`, 'unknown', OPENATHENS_GATEWAY, 'example.org').path).toHaveLength(200);
     });
 });

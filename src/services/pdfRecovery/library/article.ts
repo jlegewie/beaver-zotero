@@ -98,9 +98,9 @@ export function asksToConfirmPdf(html: string, link: string, pageUrl: string): b
 const CHECK_MARKUP = [
     /\bwindow\._cf_chl_opt\b/,
     /\bid\s*=\s*["']challenge-error-text["']/,
-    /\/\/(?:geo|ct)\.captcha-delivery\.com\//,
+    /\/\/geo\.captcha-delivery\.com\/captcha\//,
     /\bid\s*=\s*["']px-captcha["']/,
-    /\b_Incapsula_Resource\b/,
+    /<iframe\b[^>]*\ssrc\s*=\s*["'][^"'?]*\/_Incapsula_Resource\?(?:SW|CW)UDNSAI=/i,
     /\bwindow\.gokuProps\b/,
     /\bid\s*=\s*["']sec-if-cpt-container["']/,
 ];
@@ -114,44 +114,29 @@ export function isCheckPageHtml(html: string): boolean {
 const DOI_VALUE = /^10\.\d{4,9}(?:\.\d+)*\//;
 
 /**
- * What a settled page is, for the paper (`page.doi`) the library led to:
- * 1. `article` when it names the paper's DOI (`citation_doi`,
- *    `dc.identifier`), even with a sign-in box in its header;
- * 2. `other_article` when it names another DOI only, such as the previous
- *    paper's page still shown in a reused window;
- * 3. `check` when its markup is a bot check's;
- * 4. on the base domain of the DOI's registered target (`targetBase`):
- *    `sign_in` with a password field, else `article`, unless
- *    `domainIsArticle` is false (before a university sign-in completed, a
- *    publisher page that doesn't name the paper is its picker or error
- *    page): `publisher`;
- * 5. off that domain: `off_domain`;
- * 6. no publisher domain known: `sign_in` with a password field, else `unknown`.
- *
- * A proxied page stands for its publisher's host (`gateway`).
+ * Only a matching DOI identifies the article. A publisher domain identifies
+ * the site, even when a sign-in or an error page shares the article's URL.
+ * A proxied page stands for its publisher's host.
  */
 export function libraryPageType(
     page: SitePage,
     targetBase: string | null,
     gateway: LibraryGateway,
-    { domainIsArticle = true }: { domainIsArticle?: boolean } = {},
 ): Exclude<LibraryPageType, 'consent' | 'library'> {
     const doi = page.doi ? normalizeDoi(page.doi) : null;
     const named = metaValues(page.html, /^(citation_doi|dc\.identifier)$/i).map(normalizeDoi);
     if (doi && named.includes(doi)) return 'article';
-    if (doi && named.some((value) => DOI_VALUE.test(value))) return 'other_article';
     if (isCheckPageHtml(page.html)) return 'check';
+    if (doi && named.some((value) => DOI_VALUE.test(value))) return 'other_article';
     const signIn = hasPasswordField(page.html);
-    const host = gateway.publisherHost(hostOf(page.url));
-    if (!targetBase || !host) return signIn ? 'sign_in' : 'unknown';
-    if (baseDomain(host) !== targetBase) return 'off_domain';
+    if (!targetBase) return signIn ? 'sign_in' : 'unknown';
+    const raw = hostOf(page.url);
+    if (!raw) return 'unknown';
+    const host = gateway.publisherHost(raw);
+    if (!host && gateway.isProxiedHost(raw)) return 'unknown';
+    if (!host || baseDomain(host) !== targetBase) return 'off_domain';
     if (signIn) return 'sign_in';
-    return domainIsArticle ? 'article' : 'publisher';
-}
-
-/** Whether a settled page is the paper's article (`libraryPageType`). */
-export function isArticlePage(page: SitePage, targetBase: string | null, gateway: LibraryGateway): boolean {
-    return libraryPageType(page, targetBase, gateway) === 'article';
+    return 'publisher';
 }
 
 /**
@@ -176,13 +161,16 @@ export function pageFailureDetail(
  * publisher host and path, without query, fragment or path parameters
  * (`;jsessionid=…`), and capped in length.
  */
-export function libraryPageRecord(url: string, type: LibraryPageType, gateway: LibraryGateway): LibraryPage {
+export function libraryPageRecord(url: string, type: LibraryPageType, gateway: LibraryGateway, targetBase: string | null): LibraryPage {
     try {
         const parsed = new URL(url);
         if (!/^https?:$/.test(parsed.protocol)) return { type, host: null, path: null };
         const host = gateway.publisherHost(parsed.hostname.toLowerCase());
+        if (!host || !targetBase || baseDomain(host) !== targetBase || gateway.isServiceHost(parsed.hostname)) {
+            return { type, host: null, path: null };
+        }
         const path = parsed.pathname.split('/').map((segment) => segment.replace(/;.*$/, '')).join('/').slice(0, 200);
-        return { type, host: host ?? null, path: host ? path || '/' : null };
+        return { type, host, path: path || '/' };
     } catch {
         return { type, host: null, path: null };
     }
