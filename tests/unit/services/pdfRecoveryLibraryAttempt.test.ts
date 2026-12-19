@@ -1347,27 +1347,46 @@ describe('library attempt classifying the page it settled on', () => {
         expect(openPdfLink).not.toHaveBeenCalled();
     });
 
-    it('reads a cleared ScienceDirect article after an intermediate redirect near the check deadline', async () => {
+    it.each(['article', 'pdf'])('reads a cleared ScienceDirect %s after an intermediate redirect near the check deadline', async stage => {
         const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const path = stage === 'article' ? article : 'https://pdf.sciencedirectassets.com/file';
         const browser = { ...browserOn(article, ''), attended: true };
-        const start = clock;
+        const deadline = clock + 90_000;
+        let start = stage === 'article' ? clock : Infinity;
         let cleared = false;
-        browser.html = async () => cleared ? PDF_HTML : CHECK_HTML;
+        browser.html = async () => {
+            if (start === Infinity) return PDF_HTML + '<a href="/doi/pdf/10.1/x">Download</a>';
+            if (!cleared) return CHECK_HTML;
+            return stage === 'article' ? PDF_HTML : '<p>Preparing file</p>';
+        };
         const { systemDelay } = await import('../../../src/utils/systemTimers');
         vi.mocked(systemDelay).mockImplementation(async ms => {
             clock += ms;
             if (cleared || clock - start < 62_000) return;
             cleared = true;
             respond('https://www.sciencedirect.com/handoff', 302);
-            browser.element.currentURI.spec = article + '?cleared=1';
+            browser.element.currentURI.spec = path + '?cleared=1';
             respond(browser.element.currentURI.spec);
         });
         openPdfLink.mockImplementation((_element, url) => {
+            if (stage === 'pdf' && !cleared) {
+                start = clock;
+                browser.element.currentURI.spec = path;
+                respond(path);
+                return;
+            }
             for (const listener of fileListeners) listener(new Uint8Array([1]), url);
         });
-        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
-        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        const signal = { get aborted() { return clock > deadline; } } as AbortSignal;
+        const steps: string[] = [];
+        const result = await runLibraryAttempt(browser as any, {
+            ...options(), signal,
+            onStep: (step, details) => steps.push(details.link ? `${step} ${details.link.index}` : step),
+        });
+        // An ordinary HTML response to a PDF link leaves the next link available.
         expect(result).toMatchObject({ status: 'pdf' });
+        expect(openPdfLink).toHaveBeenCalledTimes(stage === 'article' ? 1 : 2);
+        if (stage === 'pdf') expect(steps.slice(steps.indexOf('pdf 1'))).toEqual(['pdf 1', 'check', 'pdf 1', 'pdf 2']);
         expect(browser.load).not.toHaveBeenCalledWith('about:blank');
     });
 
@@ -1453,11 +1472,34 @@ describe('library attempt classifying the page it settled on', () => {
         },
     );
 
-    it.each([CHECK_HTML, '<meta name="citation_doi" content="10.1234/other">'])(
-        'discards a late read across a same-URL document change (%s)', async (stale) => {
+    it.each(['document', 'response', 'file'])('ignores a stale PDF challenge when a new %s arrives during the read', async replacement => {
+        const browser = await browserClearingAt(Infinity, false);
+        const url = 'https://journals.example.org/a.pdf';
+        openPdfLink.mockImplementation(() => {
+            browser.element.currentURI.spec = url;
+            browser.element.browsingContext.currentWindowGlobal = { id: 3 };
+            respond(url);
+        });
+        browser.html = vi.fn().mockResolvedValueOnce(PDF_HTML).mockImplementationOnce(async () => {
+            if (replacement === 'document') browser.element.browsingContext.currentWindowGlobal = { id: 4 };
+            if (replacement === 'response') respond(url);
+            if (replacement === 'file') for (const listener of fileListeners) listener(new Uint8Array([1]), url);
+            return CHECK_HTML;
+        }).mockResolvedValue('<p>No file here</p>');
+        const result = await runLibraryAttempt(browser as any, options());
+        expect(result).toMatchObject(replacement === 'file' ? { status: 'pdf', url } : { reason: 'no_pdf', detail: 'pdf_link_not_pdf' });
+    });
+
+    it.each([
+        ['document', CHECK_HTML],
+        ['document', '<meta name="citation_doi" content="10.1234/other">'],
+        ['response', CHECK_HTML],
+    ])(
+        'discards a late article read across a same-URL %s change (%s)', async (replacement, stale) => {
             const browser = await browserClearingAt(Infinity, false);
             browser.html = vi.fn().mockImplementationOnce(async () => {
-                browser.element.browsingContext.currentWindowGlobal = { id: 3 };
+                if (replacement === 'document') browser.element.browsingContext.currentWindowGlobal = { id: 3 };
+                else respond(ARTICLE);
                 return stale;
             }).mockResolvedValue(PDF_HTML);
             const steps: string[] = [];
