@@ -4,20 +4,17 @@ import { Icon, PdfIcon, Spinner, CheckmarkCircleSolidIcon, AlertCircleIcon, Arro
 import { logger } from '@beaver/agent-core/platform/logger';
 import { viewAttachment } from '../../../../runtime/navigation';
 import { itemDoi, itemPageUrl } from '../../../../../src/services/pdfRecovery/itemPage';
-import type { PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
-import { rowPdfStatus, opensArticleDirectly, type RowPdfView } from './importCardRows';
+import { rowPdfStatus, type RowPdfView } from './importCardRows';
 
-/** Open the paper's article through the library in the user's default browser. */
-async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<boolean> {
+/** Resolve the chosen route against the current item when the user clicks. */
+async function openLibraryArticle({ paper, route }: Extract<RowPdfView, { kind: 'article' }>): Promise<boolean> {
     try {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(paper.libraryId, paper.itemKey);
         if (!item || item.deleted) return false;
         await item.loadDataType('itemData');
-        const { outcome, detail } = paper.library ?? {};
-        const direct = outcome === 'sign_in_failed' || opensArticleDirectly(detail);
         const doi = itemDoi(item);
         if (!doi) return false;
-        const url = direct ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi, outcome);
+        const url = route === 'direct' ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi, paper.library?.outcome);
         if (!url) return false;
         Zotero.launchURL(url);
         return true;
@@ -39,7 +36,7 @@ interface ImportRowPdfProps {
 /** One stable status line per paper. The action keeps its space even while unavailable. */
 export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRecheck, vpn, needsSignIn, onFetch }) => {
     const [article, setArticle] = useState<{ state: 'opening' | 'failed' } | null>(null);
-    const articleKey = view?.kind === 'article' ? `${view.paper.libraryId}-${view.paper.itemKey}-${view.label}` : null;
+    const articleKey = view?.kind === 'article' ? `${view.paper.libraryId}-${view.paper.itemKey}-${view.route}-${view.label}` : null;
     useEffect(() => setArticle(null), [articleKey]);
     const { status, action: label, description } = rowPdfStatus(view, vpn, needsSignIn);
     const action = onRecheck ? 'Check again' : label;
@@ -58,7 +55,7 @@ export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRe
             case 'article': {
                 const request = { state: 'opening' } as const;
                 setArticle(request);
-                const opened = await openLibraryArticle(view.paper);
+                const opened = await openLibraryArticle(view);
                 setArticle((current) => current !== request ? current : opened ? null : { state: 'failed' });
             }
         }

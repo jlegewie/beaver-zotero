@@ -2,7 +2,7 @@
  * What the library's state looks like from outside the plugin realm: the
  * card and the settings read it through `addon.runtime`.
  *
- * Esbuild- and webpack-safe: types and constants only.
+ * Shared types and pure decisions for the plugin and the card.
  */
 
 import type { LibraryLinkKind } from './link';
@@ -119,15 +119,47 @@ export type LibraryItemOutcome = LibraryFailure | 'daily_limit' | 'added';
  * of the article (its session or check may go through in the library's
  * window), or Beaver couldn't tell what the page was.
  */
-const RETRYABLE_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
+const RETRYABLE_DETAILS: ReadonlySet<string> = new Set<LibraryFailureDetail>([
     'doi_lookup_failed', 'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved',
     'publisher_sign_in', 'page_unverified',
 ]);
 
+export function retryableLibraryDetail(detail?: string | null): boolean {
+    return !!detail && RETRYABLE_DETAILS.has(detail);
+}
+
+type LibraryAttemptAction =
+    | { kind: 'retry' }
+    | { kind: 'article'; route: 'direct' | 'library'; detail?: LibraryFailureDetail };
+
+/** A limit stops another download but doesn't change where a known bad library link leads. */
+export function libraryAttemptAction(outcome?: string, detail?: string | null): LibraryAttemptAction | undefined {
+    if (outcome === 'sign_in_failed') return { kind: 'article', route: 'direct' };
+    if (outcome !== 'no_pdf' && outcome !== 'daily_limit') return;
+    if (outcome === 'no_pdf' && retryableLibraryDetail(detail)) return { kind: 'retry' };
+    switch (detail) {
+        // Replaying a refused or misdirected library link would lead to the same page.
+        case 'not_provided':
+        case 'not_article':
+        case 'other_article':
+        case 'off_publisher':
+        case 'no_direct_link':
+        case 'not_set_up':
+        case 'sign_in_refused':
+            return { kind: 'article', route: 'direct', detail };
+        case 'publisher_page':
+        case 'no_pdf_link':
+        case 'pdf_link_refused':
+        case 'pdf_link_not_pdf':
+            return { kind: 'article', route: 'library', detail };
+        default:
+            return { kind: 'article', route: 'library' };
+    }
+}
+
 /** A temporary failure still allows an explicit retry, never an automatic one. */
 export function libraryAttemptEnded(outcome?: LibraryItemOutcome, detail?: LibraryFailureDetail): boolean {
-    if (outcome !== 'no_pdf') return outcome === 'sign_in_failed' || outcome === 'daily_limit';
-    return !detail || !RETRYABLE_DETAILS.has(detail);
+    return libraryAttemptAction(outcome, detail)?.kind === 'article';
 }
 
 /**

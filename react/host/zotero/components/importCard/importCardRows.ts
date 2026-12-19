@@ -9,7 +9,7 @@ import {
 } from '@beaver/agent-core/agents/agentActionTypes';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
-import { LIBRARY_FALLBACK_NAME, type LibraryFailureDetail } from '../../../../../src/services/pdfRecovery/library/types';
+import { libraryAttemptAction, LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
 import { paperNeedsSignIn, type PaperPdfState, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { pdfHistoryEvidence } from '../../../../../src/services/pdfRecovery/historyEvidence';
 import type { ItemPdf } from './useImportedPdfs';
@@ -258,18 +258,11 @@ export type RowPdfView =
     | { kind: 'online'; url: string }
     | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string; action?: string; label?: string }
     | { kind: 'retry'; paper: PdfRecoveryPaper; label?: string }
-    /** The library gave no PDF: why, as the library's window says it, and the paper's article through the library. */
-    | { kind: 'article'; paper: PdfRecoveryPaper; label: string; status?: string }
+    | { kind: 'article'; paper: PdfRecoveryPaper; label: string; route: 'direct' | 'library' }
     | { kind: 'status'; label: string; busy?: boolean };
 
-// A refused or misdirected library link would return the reader to the same page.
-const DIRECT_DETAILS = [
-    'not_provided', 'not_article', 'other_article', 'off_publisher', 'no_direct_link',
-    'not_set_up', 'sign_in_refused',
-] as const satisfies readonly LibraryFailureDetail[];
-
-export function opensArticleDirectly(detail?: string | null): detail is typeof DIRECT_DETAILS[number] {
-    return DIRECT_DETAILS.some(value => value === detail);
+function articleView(paper: PdfRecoveryPaper, libraryName: string, route: 'direct' | 'library'): RowPdfView {
+    return { kind: 'article', paper, route, label: libraryEndedText(paper, libraryName) };
 }
 
 /**
@@ -298,6 +291,10 @@ export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn,
     }
     if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId, retrievedThrough: history?.retrievedThrough };
     if (library?.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
+    // Restore paper results only. Sign-in and limit outcomes describe a previous session.
+    const previous = history?.previous;
+    const saved = previous?.outcome === 'no_pdf' ? libraryAttemptAction(previous.outcome, previous.detail) : undefined;
+    const savedArticle = !history?.removedSave && saved?.kind === 'article' ? saved : undefined;
     switch (recovery?.state) {
         case 'added':
             // Keep the current progress label until Zotero's attachment refresh arrives.
@@ -309,34 +306,33 @@ export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn,
             return { kind: 'status', label: 'Getting PDF…', busy: true };
         case 'library_waiting':
             return { kind: 'status', label: 'Waiting for library…' };
-        case 'library_ended':
-            return { kind: 'article', paper: recovery.paper, label: libraryEndedText(recovery.paper, libraryName) };
+        case 'library_ended': {
+            const { paper } = recovery;
+            const { outcome, detail } = paper.library ?? {};
+            const result = outcome === 'daily_limit' && !detail && savedArticle
+                ? savedArticle : libraryAttemptAction(outcome, detail);
+            return articleView(paper, libraryName, result?.kind === 'article' ? result.route : 'library');
+        }
         case 'blocked':
         case 'failed': {
             if (!recovery.actionable) break;
             const { paper } = recovery;
-            const previous = history?.previous;
             if (paper.library && !paper.library.outcome && !needsSignIn) {
                 const tooltip = `Get the PDF through ${libraryName}`;
                 if (history?.newRoute) {
                     const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Find PDF';
                     return { kind: 'get', paper, tooltip, action };
                 }
-                // A page on the right publisher may be the article without DOI metadata. Keep its library route.
-                if (previous?.outcome === 'no_pdf' && !history?.removedSave
-                    && (previous.detail === 'publisher_page' || opensArticleDirectly(previous.detail))) {
-                    const restored: PdfRecoveryPaper = {
-                        ...paper, library: { ...paper.library, outcome: 'no_pdf', detail: previous.detail },
-                    };
-                    return { kind: 'article', paper: restored, label: libraryEndedText(restored, libraryName) };
-                }
-                if (previous?.detail === 'no_pdf_link') {
-                    return { kind: 'article', paper, status: 'No PDF link found', label: 'Beaver couldn’t find a PDF link on the article page.' };
+                if (savedArticle?.detail) {
+                    return articleView({
+                        ...paper, library: { ...paper.library, outcome: 'no_pdf', detail: savedArticle.detail },
+                    }, libraryName, savedArticle.route);
                 }
                 if (previous?.outcome === 'needs_check') {
                     return { kind: 'get', paper, tooltip, label: 'Site check needed' };
                 }
-                const label = failureText(previous?.detail ?? previous?.outcome) ?? failureText(history?.failure?.reason);
+                if (saved?.kind === 'retry') return { kind: 'retry', paper, label: failureText(previous?.detail) };
+                const label = failureText(history?.failure?.reason);
                 if (label) return { kind: 'retry', paper, label };
             }
             if (recovery.state === 'failed') return { kind: 'retry', paper };
@@ -371,7 +367,8 @@ function failureText(reason?: string | null): string | undefined {
  */
 function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string {
     const outcome = paper.library?.outcome;
-    if (paper.library?.detail === 'not_provided' && outcome !== 'daily_limit') return `The link through ${libraryName} didn’t reach the publisher`;
+    if (outcome === 'daily_limit') return `Beaver reached today’s PDF request limit for ${libraryName}`;
+    if (paper.library?.detail === 'not_provided') return `The link through ${libraryName} didn’t reach the publisher`;
     if (!outcome || (outcome === 'no_pdf' && !paper.library?.detail)) return `Couldn't get the PDF through ${libraryName}`;
     return lastText(outcome, paper.library?.detail, libraryName).replace(/\.$/, '');
 }
@@ -417,7 +414,7 @@ export function rowPdfStatus(
         };
         case 'online': return { status: 'Available online', action: 'Open online', description: 'Open PDF online' };
         case 'status': return { status: view.label };
-        case 'article': return { status: view.status ?? libraryReason(view.paper), action: 'Open article', description: view.label };
+        case 'article': return { status: libraryReason(view.paper), action: 'Open article', description: view.label };
         case 'get':
         case 'retry': {
             const { paper } = view;
