@@ -2650,9 +2650,20 @@ export interface ItemEditPreviewNewTag {
     library_ref: string | null;
 }
 
+/** How an existing spelling reported next to a new tag is used in its library. */
+export interface ExistingTagDetail {
+    name: string;
+    /** Distinct items in the library that carry the spelling, of any tag type. */
+    items: number;
+    /** True when no item has the spelling as a manual tag, only as an automatic (imported) one. */
+    automatic: boolean;
+}
+
 /** A new tag that differs from an existing tag of its library only in form. */
 export interface ItemEditPreviewSimilarTag extends ItemEditPreviewNewTag {
     existing: string[];
+    /** One entry per name in `existing`, in the same order. Omitted if any reported name lacks usage data. */
+    existing_details?: ExistingTagDetail[];
 }
 
 /**

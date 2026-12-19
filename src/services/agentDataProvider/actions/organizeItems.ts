@@ -15,7 +15,7 @@ import { TimeoutContext, TimeoutError, checkAborted } from '../timeout';
 import { excludedLibraryMessage, getDeferredToolPreference } from '../utils';
 import { actionError, assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
 import { buildItemCollectionEditPreview, buildItemTagEditPreview, type PreviewItem } from './itemEditPreview';
-import { createdTags, similarExistingTags, snapshotAddedTags } from './similarTags';
+import { createdTags, recordLibraryTag, similarExistingTags, snapshotAddedTags } from './similarTags';
 
 /**
  * The action types that add or remove tags and collection memberships on items.
@@ -444,9 +444,15 @@ export async function validateItemChangesAction(
     const isTags = actionType === 'edit_item_tags';
     const currentState: Record<string, { tags: string[] } | { collections: string[] }> = {};
     const normalizedItems: Record<string, unknown>[] = [];
+    const previewItems: PreviewItem[] = [];
     for (const { normalizedId, item, entry } of items) {
+        const currentTags = isTags ? item.getTags().map((tag: { tag: string }) => tag.tag) : [];
+        previewItems.push({
+            id: normalizedId, item, addTags: entry.addTags,
+            removeTags: entry.removeTags.filter(tag => currentTags.includes(tag)),
+        });
         if (isTags) {
-            currentState[normalizedId] = { tags: item.getTags().map((tag: { tag: string }) => tag.tag) };
+            currentState[normalizedId] = { tags: currentTags };
             normalizedItems.push({
                 item_id: normalizedId,
                 ...(entry.addTags.length ? { add_tags: entry.addTags } : {}),
@@ -463,9 +469,6 @@ export async function validateItemChangesAction(
         }
     }
 
-    const previewItems: PreviewItem[] = items.map(({ normalizedId, item, entry }) => ({
-        id: normalizedId, item, addTags: entry.addTags, removeTags: entry.removeTags,
-    }));
     const preview = isTags
         ? await buildItemTagEditPreview(previewItems)
         : await buildItemCollectionEditPreview(previewItems, collections.values());
@@ -730,6 +733,7 @@ async function applyPlan(
     const actualTagsAdded = new Set<string>();
     const tagsAddedByLibrary = new Map<number, Set<string>>();
     const actualTagsRemoved = new Set<string>();
+    const tagsRemovedByLibrary = new Map<number, Set<string>>();
     // organize_items records collection keys; the item-edit actions portable ids.
     const actualCollectionsAdded = new Set<string>();
     const actualCollectionsRemoved = new Set<string>();
@@ -794,14 +798,13 @@ async function applyPlan(
                     if (existingTags.has(tagName)) continue;
                     item.addTag(tagName);
                     actualTagsAdded.add(tagName);
-                    const libraryTags = tagsAddedByLibrary.get(item.libraryID) ?? new Set<string>();
-                    libraryTags.add(tagName);
-                    tagsAddedByLibrary.set(item.libraryID, libraryTags);
+                    recordLibraryTag(tagsAddedByLibrary, item.libraryID, tagName);
                     added.push(tagName);
                 }
                 for (const tagName of entry.removeTags) {
                     if (existingTags.has(tagName) && item.removeTag(tagName)) {
                         actualTagsRemoved.add(tagName);
+                        if (actionType === 'edit_item_tags') recordLibraryTag(tagsRemovedByLibrary, item.libraryID, tagName);
                         removed.push(tagName);
                     }
                 }
@@ -871,7 +874,8 @@ async function applyPlan(
         items_unchanged: unchangedItems.length,
     });
 
-    const removedTags = [...new Set(plan.flatMap((entry) => entry.removeTags))];
+    // Legacy organize_items applies the same requested removals to every item.
+    const removedTags = actionType === 'organize_items' ? plan[0]?.removeTags ?? [] : tagsRemovedByLibrary;
     const similarTags = similarExistingTags(tagsAddedByLibrary, similarSnapshots, removedTags);
     const listOrUndefined = (values: Set<string> | string[]) => {
         const list = [...values];

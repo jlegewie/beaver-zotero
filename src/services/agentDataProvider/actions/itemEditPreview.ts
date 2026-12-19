@@ -15,7 +15,7 @@ import type {
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { serializeCollectionAncestors, type ResolvedCollection } from '../../collections/collectionIdentity';
 import { extractYear, formatCreatorsString } from '../utils';
-import { createdTags, similarExistingTags, snapshotAddedTags } from './similarTags';
+import { createdTags, recordLibraryTag, similarExistingTags, snapshotAddedTags } from './similarTags';
 
 /** One validated item and the tags it would gain or lose. */
 export interface PreviewItem {
@@ -118,7 +118,11 @@ async function previewTags(items: readonly PreviewItem[]): Promise<Pick<ItemEdit
         items.map(({ item, addTags }) => ({ libraryID: item.libraryID, addTags })));
     if (added.size === 0) return {};
     const newTags = createdTags(added, snapshots) ?? [];
-    const similar = similarExistingTags(added, snapshots, items.flatMap(({ removeTags }) => removeTags));
+    const removed = new Map<number, Set<string>>();
+    for (const { item, removeTags } of items) {
+        for (const tag of removeTags) recordLibraryTag(removed, item.libraryID, tag);
+    }
+    const similar = similarExistingTags(added, snapshots, removed, 'preview');
     return {
         ...(newTags.length > 0 ? { new_tags: newTags } : {}),
         ...(similar.length > 0 ? { similar_tags: similar } : {}),

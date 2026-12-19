@@ -35,6 +35,8 @@ export interface ToolCallLabelOptions {
      * label reports that instead of naming an edit that never happened.
      */
     noChange?: boolean;
+    /** With `noChange`, distinguishes tag spelling guidance from an applied result. */
+    plainTextReturn?: boolean;
     /** With `noChange`: the target did not exist (see isNotFoundWriteReturn). */
     notFound?: boolean;
 }
@@ -578,6 +580,7 @@ function computeMainLabel(
     // A write that changed nothing: the return holds guidance written for the
     // model, so the label is the whole story the row can tell.
     if (opts?.noChange) {
+        if (toolName === 'edit_item_tags' && opts.plainTextReturn) return 'Checked similar tags';
         return opts.notFound
             ? `${baseLabel}: nothing found to change`
             : `${baseLabel}: no change needed`;
