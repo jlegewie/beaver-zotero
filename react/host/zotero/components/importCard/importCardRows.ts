@@ -264,7 +264,7 @@ export type RowPdfView =
 
 // A refused or misdirected library link would return the reader to the same page.
 const DIRECT_DETAILS = [
-    'not_provided', 'not_article', 'other_article', 'off_publisher', 'publisher_page', 'no_direct_link',
+    'not_provided', 'not_article', 'other_article', 'off_publisher', 'no_direct_link',
     'not_set_up', 'sign_in_refused',
 ] as const satisfies readonly LibraryFailureDetail[];
 
@@ -322,7 +322,9 @@ export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn,
                     const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Find PDF';
                     return { kind: 'get', paper, tooltip, action };
                 }
-                if (previous?.outcome === 'no_pdf' && !history?.removedSave && opensArticleDirectly(previous.detail)) {
+                // A page on the right publisher may be the article without DOI metadata. Keep its library route.
+                if (previous?.outcome === 'no_pdf' && !history?.removedSave
+                    && (previous.detail === 'publisher_page' || opensArticleDirectly(previous.detail))) {
                     const restored: PdfRecoveryPaper = {
                         ...paper, library: { ...paper.library, outcome: 'no_pdf', detail: previous.detail },
                     };

@@ -270,6 +270,8 @@ export interface ChainResponse {
     status?: number;
     /** A bot check (`challenged`): not a step of a loop. */
     challenged?: boolean;
+    /** A confirmed check reloaded its own path with a fresh query. */
+    checkReload?: boolean;
     /** The names of the cookies the request sent, and of those the response set. */
     cookies?: { sent: readonly string[]; set: readonly string[] };
 }
@@ -411,7 +413,7 @@ export class RedirectChain {
     push(url: string, response: ChainResponse = {}): ChainPhase {
         const reload = url === this.last;
         this.last = url;
-        if (!response.challenged && !reload) {
+        if (!response.challenged && !response.checkReload && !reload) {
             this.count += 1;
             const repeats = (this.seen.get(url) ?? 0) + 1;
             this.seen.set(url, repeats);

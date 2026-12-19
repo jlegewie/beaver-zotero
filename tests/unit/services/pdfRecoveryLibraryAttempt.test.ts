@@ -1182,21 +1182,31 @@ describe('library attempt classifying the page it settled on', () => {
     });
 
     it.each([
-        ['article', false], ['article', true], ['pdf', false], ['pdf', true],
-    ] as const)('bounds a markup-only %s check across reloads (rotating query: %s)', async (stage, rotate) => {
+        ['article', false, 5_000, false], ['article', true, 5_000, false],
+        ['pdf', false, 5_000, true], ['pdf', true, 5_000, true],
+        ['article', false, 2_000, true], ['article', true, 2_000, true],
+        ['pdf', false, 2_000, true], ['pdf', true, 2_000, true],
+    ] as const)('bounds a markup-only %s check across reloads (rotating query: %s, interval: %i ms)', async (stage, rotate, interval, attended) => {
         const article = 'https://www.sciencedirect.com/science/article/pii/S123';
         const file = 'https://pdf.sciencedirectassets.com/file';
-        const browser = { ...browserOn(article, CHECK_HTML), attended: stage === 'pdf' };
+        const browser = { ...browserOn(article, CHECK_HTML), attended };
         let checking = stage === 'article';
-        let reloadAt = clock + 5_000;
+        let started = clock;
+        let reloadAt = clock + interval;
         const deadline = clock + (browser.attended ? 90_000 : 30_000);
         const signal = { get aborted() { return clock > deadline; } } as AbortSignal;
-        browser.html = async () => checking ? CHECK_HTML : PDF_HTML;
+        browser.html = async () => {
+            if (!checking) return PDF_HTML;
+            // An early read can reach a still-loading replacement document.
+            if (rotate && interval === 2_000 && (clock - started) % interval < 500) return '';
+            return CHECK_HTML;
+        };
         openPdfLink.mockImplementation(() => {
             checking = true;
             browser.element.currentURI.spec = file;
             respond(file);
-            reloadAt = clock + 5_000;
+            started = clock;
+            reloadAt = clock + interval;
         });
         const { systemDelay } = await import('../../../src/utils/systemTimers');
         vi.mocked(systemDelay).mockImplementation(async ms => {
@@ -1204,13 +1214,57 @@ describe('library attempt classifying the page it settled on', () => {
             if (checking && clock >= reloadAt) {
                 if (rotate) browser.element.currentURI.spec = `${stage === 'pdf' ? file : article}?token=${clock}`;
                 respond(browser.element.currentURI.spec);
-                reloadAt = clock + 5_000;
+                reloadAt = clock + interval;
             }
         });
         const result = await runLibraryAttempt(browser as any, { ...options(), signal });
         expect(result).toMatchObject({ reason: 'needs_check', detail: stage === 'pdf' ? 'check_on_pdf_link' : 'check_not_cleared' });
         expect(signal.aborted).toBe(false);
-        if (browser.attended) expect(browser.load).toHaveBeenLastCalledWith('about:blank');
+        if (attended) {
+            expect(clock - started).toBeGreaterThanOrEqual(60_000);
+            expect(clock - started).toBeLessThan(66_000);
+            expect(browser.load).toHaveBeenLastCalledWith('about:blank');
+        }
+    });
+
+    it.each(['clears', 'loops', 'loops after a check'])('reads a fast ScienceDirect reload again when the page %s', async outcome => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ''), attended: true };
+        const start = clock;
+        let reloadAt = start + 2_000;
+        let cleared = false;
+        let replacement = '';
+        browser.html = async () => {
+            if (outcome === 'loops' || (outcome === 'loops after a check' && clock - start >= 6_000)) return '<p>Redirecting</p>';
+            return cleared ? PDF_HTML : CHECK_HTML;
+        };
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            if (cleared || clock < reloadAt) return;
+            if (replacement) {
+                browser.element.currentURI.spec = replacement;
+                cleared = true;
+                return;
+            }
+            const url = `${article}?token=${clock}`;
+            respond(url);
+            // The response arrives just before the deadline, while the old check is still visible.
+            if (outcome === 'clears' && clock - start >= 62_000) {
+                replacement = url;
+                reloadAt = clock + 500;
+                return;
+            }
+            browser.element.currentURI.spec = url;
+            reloadAt = clock + 2_000;
+        });
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of fileListeners) listener(new Uint8Array([1]), url);
+        });
+        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        expect(result).toMatchObject(outcome === 'clears' ? { status: 'pdf' } : { reason: 'sign_in_failed' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
     });
 
     it('goes on to the article once such a check clears by itself in time', async () => {

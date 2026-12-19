@@ -231,7 +231,6 @@ describe('expanded rows after reopening', () => {
     it.each([
         ['other_article', 'Led to another paper'],
         ['off_publisher', 'Outside publisher’s site'],
-        ['publisher_page', 'Reached publisher’s site'],
         ['not_article', 'No PDF from library'],
     ])('restores %s and opens the intended DOI without replaying the library link', async (detail, reason) => {
         const launchURL = vi.fn();
@@ -241,6 +240,27 @@ describe('expanded rows after reopening', () => {
         expect([status().textContent, button().textContent]).toEqual([reason, 'Open article']);
         await act(async () => button().click());
         expect(launchURL).toHaveBeenCalledWith('https://doi.org/10.1234/example');
+    });
+
+    it.each(['current', 'reopened'])('keeps the library link on a %s publisher page row', async source => {
+        const url = 'https://proxy.example.edu/login?url=https://doi.org/10.1234/example';
+        const articleLink = vi.fn().mockResolvedValue(url);
+        const launchURL = vi.fn();
+        vi.stubGlobal('Zotero', {
+            Items: { getByLibraryAndKeyAsync: async () => ({ loadDataType: vi.fn() }) },
+            Beaver: { pdfRecovery: { library: { articleLink } } },
+            launchURL,
+        });
+        const detail = 'publisher_page';
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail } });
+        await render(source === 'reopened' ? rowPdfView({ recovery, history }) : rowPdfView({ recovery: {
+            paper: { ...paper, needsPdf: false, library: { waiting: false, outcome: 'no_pdf', detail } },
+            state: 'library_ended', actionable: true,
+        } }));
+        expect([status().textContent, button().textContent]).toEqual(['Reached publisher’s site', 'Open article']);
+        await act(async () => button().click());
+        expect(articleLink).toHaveBeenCalledExactlyOnceWith('10.1234/example', 'no_pdf');
+        expect(launchURL).toHaveBeenCalledExactlyOnceWith(url);
     });
 
     it('names a long new library in the tooltip, and waits for explicit user action', async () => {
