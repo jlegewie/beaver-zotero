@@ -14,7 +14,8 @@ interface CurrentPaper {
 
 type Evidence = Pick<PdfFetchSummary, 'saved_attachments' | 'last_failure' | 'last_library_attempt'>;
 const temporary = new Set(['network_error', 'timeout', 'server_error', 'rate_limited', 'not_saved',
-    'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'doi_lookup_failed']);
+    'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'doi_lookup_failed',
+    'publisher_sign_in', 'page_unverified']);
 const gates = new Set(['needs_sign_in', 'needs_check', 'daily_limit', 'library_limit', 'captcha_skipped']);
 
 function actual(attempt: NonNullable<Evidence['last_library_attempt']>) {

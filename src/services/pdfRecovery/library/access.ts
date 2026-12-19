@@ -32,7 +32,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibrarySettings } from './settings';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
-import { isSignInForm } from './article';
+import { isCheckPageHtml, isSignInForm } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryLinkKind, libraryPaperLink } from './link';
 import type { LibraryStepDetails } from './attempt';
@@ -43,6 +43,7 @@ import {
     type LibraryActivity,
     type LibraryFailure,
     type LibraryFailureDetail,
+    type LibraryPage,
     type LibraryItemOutcome,
     type LibraryKind,
     type LibraryResult,
@@ -79,7 +80,15 @@ const POLL_MS = 500;
 /** What a library attempt in a browser found. */
 export type LibraryAttemptResult<Reason extends LibraryFailure = Exclude<LibraryFailure, 'library_limit'>> =
     | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null; httpStatus?: number }
-    | { status: 'failed'; reason: Reason; host: string | null; detail?: LibraryFailureDetail; httpStatus?: number };
+    | {
+        status: 'failed';
+        reason: Reason;
+        host: string | null;
+        detail?: LibraryFailureDetail;
+        httpStatus?: number;
+        /** The page the attempt ended on, for the local attempt record only. */
+        page?: LibraryPage;
+    };
 
 /** What a paper's library fetch came to. `host` is the publisher's, never a library or sign-in host. */
 export type LibraryFetchResult = LibraryAttemptResult<LibraryFailure> | { status: 'cancelled' };
@@ -189,6 +198,11 @@ export interface LibraryFetchOptions {
     /** A warm publisher session failed and the library link will be tried next. */
     onFallback?: (failure: Extract<LibraryAttemptResult, { status: 'failed' }>) => void;
 }
+
+/** What an attempt through a publisher's saved session ending this way may mean: the session ended. */
+const SESSION_ENDED_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
+    'not_set_up', 'publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified', 'pdf_link_not_pdf',
+]);
 
 /** A paper's link through the library (`libraryPaperLink`). */
 type PaperLink = NonNullable<ReturnType<typeof libraryPaperLink>>;
@@ -760,8 +774,9 @@ export class LibraryAccess {
         }
         const windowSession = this.windowSession;
         let result = await this.attemptIn(options, targetBase ?? null, browse, hidden, config.prefix, link, session);
-        // A DOI-only fallback may have reached the article without its registered domain to identify it.
-        if (targetBase === undefined && link.site && result.status === 'failed' && result.detail === 'not_article') {
+        // Without the DOI's registered domain (its lookup failed), a page that doesn't name the paper
+        // can't be told from the article: the lookup is what failed.
+        if (targetBase === undefined && result.status === 'failed' && result.detail === 'page_unverified') {
             result = { ...result, detail: 'doi_lookup_failed' };
         }
         if (hidden) return result;
@@ -838,10 +853,10 @@ export class LibraryAccess {
             const publisher = sessionKey(link);
             const viaSession = hidden && !!link.article && this.publisherSessions.has(publisher);
             let result = await attempt(viaSession ? link.article! : link.url, viaSession ? undefined : link.next);
-            // A loop, a sign-in page instead of the article, or a page instead of the PDF
-            // can mean the session expired. A missing PDF link or failed download cannot tell us that.
+            // A loop, a sign-in page or any other page instead of the article, or a page instead of the PDF
+            // can mean the session expired. A check, a missing PDF link or a failed download cannot tell us that.
             if (viaSession && result.status === 'failed' && (result.reason === 'sign_in_failed'
-                || result.detail === 'not_set_up' || result.detail === 'not_article' || result.detail === 'pdf_link_not_pdf')) {
+                || (result.detail && SESSION_ENDED_DETAILS.has(result.detail)))) {
                 this.publisherSessions.delete(publisher);
                 if (mayLoad()) {
                     options.onFallback?.(result);
@@ -901,14 +916,22 @@ export class LibraryAccess {
 
     /** Wait for a sign-in window to reach the publisher again through the library's sign-in service. */
     private async waitForSignIn({ window, chain }: LibraryWindow): Promise<SignInOutcome> {
-        /** The session page last read for a sign-in form, so each is read once. */
-        let read: object | null = null;
+        /** The last EZproxy session page checked for a sign-in form. */
+        let readSessionPage: object | null = null;
         for (;;) {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
             if (chain.gateway.kind === 'saml') {
                 const outcome = samlSignInOutcome(window, chain, quiet);
-                if (outcome) return outcome;
+                if (outcome) {
+                    // A response can arrive while the previous challenge is still
+                    // visible at the same URL. Reread until the document catches up.
+                    const response = window.lastResponse();
+                    const location = window.location();
+                    const html = await window.html();
+                    if (window.signal.aborted || response !== window.lastResponse() || location !== window.location()) continue;
+                    if (html && !isCheckPageHtml(html)) return outcome;
+                }
                 await this.deps.delay(POLL_MS);
                 continue;
             }
@@ -921,10 +944,10 @@ export class LibraryAccess {
             // it doesn't proxy).
             // Read once the window shows that page, and only while it still does.
             const page = chain.sessionPage;
-            if (page && page !== read && quiet >= SIGNED_IN_QUIET_MS && window.location() === page.url) {
+            if (page && page !== readSessionPage && quiet >= SIGNED_IN_QUIET_MS && window.location() === page.url) {
                 const html = await window.html();
                 if (html && chain.sessionPage === page && window.location() === page.url) {
-                    read = page;
+                    readSessionPage = page;
                     if (!isSignInForm(html)) return 'signed_in';
                 }
             }

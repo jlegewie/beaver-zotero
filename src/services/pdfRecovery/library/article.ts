@@ -7,6 +7,7 @@
 
 import { citationPdfUrl, pdfRecoverySite, type SitePage } from '../sites';
 import { baseDomain, hostOf, type LibraryGateway } from './chain';
+import type { LibraryFailureDetail, LibraryPage, LibraryPageType } from './types';
 
 /** A DOI as pages write it (a resolver link, percent-encoded or not, `doi:`, `info:doi/`), compared without case or prefix. */
 export function normalizeDoi(value: string): string {
@@ -88,20 +89,91 @@ export function asksToConfirmPdf(html: string, link: string, pageUrl: string): b
 }
 
 /**
- * Whether a settled page is the paper's article: it names the paper's DOI
- * (`citation_doi`, `dc.identifier`), even with a sign-in box in its header,
- * or it is on the base domain of the DOI's registered target
- * (`targetBase`) and has no password field. A proxied page stands for its
- * publisher's host (`gateway`).
+ * Markup only a bot check's interstitial page carries, whatever its title
+ * and status: Cloudflare's challenge (also while it says "Verification
+ * successful. Waiting for … to respond"), DataDome, PerimeterX (HUMAN),
+ * Imperva, AWS WAF and Akamai. Not the scripts these services put on
+ * ordinary pages too (Cloudflare's `/cdn-cgi/challenge-platform/…/jsd/`).
  */
-export function isArticlePage(page: SitePage, targetBase: string | null, gateway: LibraryGateway): boolean {
+const CHECK_MARKUP = [
+    /\bwindow\._cf_chl_opt\b/,
+    /\bid\s*=\s*["']challenge-error-text["']/,
+    /\/\/geo\.captcha-delivery\.com\/captcha\//,
+    /\bid\s*=\s*["']px-captcha["']/,
+    /<iframe\b[^>]*\ssrc\s*=\s*["'][^"'?]*\/_Incapsula_Resource\?(?:SW|CW)UDNSAI=/i,
+    /\bwindow\.gokuProps\b/,
+    /\bid\s*=\s*["']sec-if-cpt-container["']/,
+];
+
+/** Whether a page's HTML is a bot check's interstitial (`CHECK_MARKUP`). */
+export function isCheckPageHtml(html: string): boolean {
+    return CHECK_MARKUP.some((pattern) => pattern.test(html));
+}
+
+/** A DOI as a page's meta tags write one. */
+const DOI_VALUE = /^10\.\d{4,9}(?:\.\d+)*\//;
+
+/**
+ * Only a matching DOI identifies the article. A publisher domain identifies
+ * the site, even when a sign-in or an error page shares the article's URL.
+ * A proxied page stands for its publisher's host.
+ */
+export function libraryPageType(
+    page: SitePage,
+    targetBase: string | null,
+    gateway: LibraryGateway,
+): Exclude<LibraryPageType, 'consent' | 'library'> {
     const doi = page.doi ? normalizeDoi(page.doi) : null;
     const named = metaValues(page.html, /^(citation_doi|dc\.identifier)$/i).map(normalizeDoi);
-    if (doi && named.includes(doi)) return true;
-    // Another paper's page, such as the previous paper's still shown in a reused window.
-    if (doi && named.some((value) => /^10\.\d{4,9}(?:\.\d+)*\//.test(value))) return false;
-    const host = gateway.publisherHost(hostOf(page.url));
-    return !!host && !!targetBase && baseDomain(host) === targetBase && !hasPasswordField(page.html);
+    if (doi && named.includes(doi)) return 'article';
+    if (isCheckPageHtml(page.html)) return 'check';
+    if (doi && named.some((value) => DOI_VALUE.test(value))) return 'other_article';
+    const signIn = hasPasswordField(page.html);
+    if (!targetBase) return signIn ? 'sign_in' : 'unknown';
+    const raw = hostOf(page.url);
+    if (!raw) return 'unknown';
+    const host = gateway.publisherHost(raw);
+    if (!host && gateway.isProxiedHost(raw)) return 'unknown';
+    if (!host || baseDomain(host) !== targetBase) return 'off_domain';
+    if (signIn) return 'sign_in';
+    return 'publisher';
+}
+
+/**
+ * The failure detail of a settled page that isn't the article. A sign-in
+ * form is the publisher's only once its site is known.
+ */
+export function pageFailureDetail(
+    type: 'sign_in' | 'other_article' | 'off_domain' | 'publisher' | 'unknown',
+    targetBase: string | null,
+): LibraryFailureDetail {
+    switch (type) {
+        case 'other_article': return 'other_article';
+        case 'off_domain': return 'off_publisher';
+        case 'publisher': return 'publisher_page';
+        case 'sign_in': return targetBase ? 'publisher_sign_in' : 'page_unverified';
+        case 'unknown': return 'page_unverified';
+    }
+}
+
+/**
+ * The page at `url` for the local attempt record: its type, and its
+ * publisher host and path, without query, fragment or path parameters
+ * (`;jsessionid=…`), and capped in length.
+ */
+export function libraryPageRecord(url: string, type: LibraryPageType, gateway: LibraryGateway, targetBase: string | null): LibraryPage {
+    try {
+        const parsed = new URL(url);
+        if (!/^https?:$/.test(parsed.protocol)) return { type, host: null, path: null };
+        const host = gateway.publisherHost(parsed.hostname.toLowerCase());
+        if (!host || !targetBase || baseDomain(host) !== targetBase || gateway.isServiceHost(parsed.hostname)) {
+            return { type, host: null, path: null };
+        }
+        const path = parsed.pathname.split('/').map((segment) => segment.replace(/;.*$/, '')).join('/').slice(0, 200);
+        return { type, host, path: path || '/' };
+    } catch {
+        return { type, host: null, path: null };
+    }
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

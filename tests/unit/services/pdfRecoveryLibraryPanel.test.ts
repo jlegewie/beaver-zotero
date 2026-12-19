@@ -170,6 +170,13 @@ describe('libraryPanelView', () => {
         expect(lastText('daily_limit', undefined, 'Harvard Library')).toContain('daily limit');
         expect(lastText('no_pdf', 'not_saved', 'Harvard Library')).toBe("The PDF couldn't be saved in Zotero.");
         expect(lastText('no_pdf', 'not_provided', 'Cambridge Public Library')).toBe("Cambridge Public Library doesn't offer this publisher.");
+        expect(lastText('no_pdf', 'publisher_sign_in', 'Harvard Library')).toBe('The publisher showed its sign-in page instead of the article.');
+        expect(lastText('no_pdf', 'other_article', 'Harvard Library')).toBe("The link led to another paper's page.");
+        expect(lastText('no_pdf', 'off_publisher', 'Harvard Library')).toBe("The link ended outside the publisher's site.");
+        expect(lastText('no_pdf', 'publisher_page', 'Harvard Library')).toBe("Beaver reached the publisher’s site but couldn’t confirm the article.");
+        expect(lastText('no_pdf', 'page_unverified', 'Harvard Library')).toBe("Beaver couldn't confirm that the page was the article.");
+        // An older attempt's catch-all claims nothing about the page.
+        expect(lastText('no_pdf', 'not_article', 'Harvard Library')).toBe("Beaver couldn't get the PDF through Harvard Library.");
         expect(countdown(65_000)).toBe('1:05');
         expect(countdown(900)).toBe('1 s');
     });

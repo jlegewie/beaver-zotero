@@ -15,7 +15,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/systemTimers', () => ({
     systemDelay: vi.fn(async (ms: number) => { clock += ms; }),
 }));
-vi.mock('../../../src/services/itemImport/pdfLinkImport', () => ({ looksLikePdfBytes: () => true }));
+vi.mock('../../../src/services/itemImport/pdfLinkImport', () => ({ looksLikePdfBytes: (bytes: Uint8Array) => bytes.length > 0 }));
 vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({
     isCheckPage: () => clock < checkUntil,
     blockRequests: (...args: unknown[]) => blockRequests(...args),
@@ -225,8 +225,9 @@ describe('library attempt on the article', () => {
             set currentURI(value) { element.currentURI = value; },
             contentTitle: '',
         } as any;
+        // A sign-in form on the site the DOI is registered to: one the library's window may get past.
         expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.edu', signal: controller.signal }))
-            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'publisher_sign_in', page: { type: 'sign_in', host: 'shibboleth.example.edu', path: '/login' } });
     });
 
     it("waits past Cambridge's SSO hand-off, however long it takes", async () => {
@@ -479,7 +480,7 @@ describe('library attempt on the article', () => {
     it('reports no host for a page on the way that is not the paper\'s publisher', async () => {
         const gateway = 'https://access.library.example.edu/denied';
         const result = await runLibraryAttempt(browserOn(gateway, '<p>No access</p>') as any, { ...options(), targetBase: 'example.org' });
-        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'off_publisher', host: null, page: { type: 'off_domain' } });
     });
 
     it('waits in a reused window for the paper\'s own page, not the previous paper\'s still showing', async () => {
@@ -920,7 +921,8 @@ describe('library attempt through a university sign-in (SAML)', () => {
             doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
         }));
         expect(browser.load).toHaveBeenCalledTimes(1);
-        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+        // The publisher's own error page, before the sign-in completed: not the article, and final.
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'publisher_page', page: { type: 'publisher' } });
     });
 
     it('ends a two-step link as not set up when the publisher\'s hand-off never reaches the university', async () => {
@@ -1017,9 +1019,35 @@ describe('library attempt through a university sign-in (SAML)', () => {
             expect(ended).toBe(false);
         });
 
+        it.each(['/saml/return', '/feedback'])('checks the hub’s 403 markup before recording a refusal at %s', async path => {
+            const url = `https://${HUB}${path}`;
+            const browser = browserThrough([{
+                responses: [page(start, 302), page(url, 403)],
+                html: '<script>window._cf_chl_opt={}</script>',
+            }]);
+            const deadline = clock + 10_000;
+            const steps: string[] = [];
+            const result = await runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+                gateway: samlGateway([HUB]), signal: { get aborted() { return clock >= deadline; } },
+                onStep: (step: string) => steps.push(step),
+            }));
+            expect(steps).not.toContain('sign_in');
+            expect(result).toMatchObject({ reason: 'needs_check', detail: 'check_not_cleared', page: { type: 'check', host: null, path: null } });
+        });
+
+        it('does not infer a hub refusal from an unreadable 403', async () => {
+            const browser = browserThrough([{ responses: [page(start, 302), page(`https://${HUB}/saml/return`, 403)], html: '' }]);
+            const deadline = clock + 45_000;
+            const result = await runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+                gateway: samlGateway([HUB]), signal: { get aborted() { return clock >= deadline; } },
+            }));
+            expect(result).toMatchObject({ reason: 'no_pdf', detail: 'page_not_loaded' });
+        });
+
         it('waits for the error page itself to show before reading it as a refusal', async () => {
             const refusal = page(`https://${HUB}/authentication/feedback/unknown-preselected-idp`, 400);
-            const browser = browserThrough([{ responses: [page(start, 302), refusal], html: '' }]);
+            const browser = browserThrough([]);
+            browser.html = async () => browser.element.currentURI.spec === refusal.url ? '<h1>Unknown institution</h1>' : '';
             const shown = { spec: `https://${HUB}/authentication/idp/single-sign-on/key:1/abc` };
             // The response came; the browser still shows the page before it.
             browser.load.mockImplementationOnce(() => {
@@ -1071,5 +1099,403 @@ describe('library attempt through a university sign-in (SAML)', () => {
         }));
         expect(result).toMatchObject({ status: 'pdf', host: 'www.cambridge.org' });
         expect(browser.load).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends as a retryable stop, not a wrong page, when it may not load the article after the sign-in', async () => {
+        const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
+        const browser = browserThrough([
+            { responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302), page('https://www.cambridge.org/core')], html: '<h1>Cambridge Core</h1>' },
+        ]);
+        let loads = 0;
+        const result = await runLibraryAttempt(browser as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: article, mayLoad: () => loads++ === 0,
+        }));
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'timed_out' });
+        expect(browser.load).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('library attempt classifying the page it settled on', () => {
+    /** Cloudflare's challenge as a page that answered 200 under the site's own title. */
+    const CHECK_HTML = '<title>journals.example.org</title><p>Verification successful. Waiting for journals.example.org to respond</p>'
+        + '<script>window._cf_chl_opt = { cType: "managed" };</script>';
+    const PASSWORD_HTML = '<form><input name="email"><input type="password" name="password"></form>';
+    const PDF_HTML = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+
+    beforeEach(() => {
+        clock = 1_000_000;
+        checkUntil = 0;
+        chainListeners.length = 0;
+        responseListeners.length = 0;
+        fileListeners.length = 0;
+        cachedListeners.clear();
+        openPdfLink.mockReset();
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => { clock += ms; });
+    });
+
+    /**
+     * A browser on the article whose page shows a check (by its markup only)
+     * until `clearAt`, then commits the article's own document.
+     */
+    async function browserClearingAt(clearAt: number, attended: boolean) {
+        const element: any = { currentURI: { spec: 'about:blank' }, contentTitle: '', browsingContext: { currentWindowGlobal: { id: 1 } } };
+        let cleared = false;
+        const browser = {
+            element,
+            attended,
+            load: vi.fn(() => {
+                element.currentURI = { spec: ARTICLE };
+                element.browsingContext = { currentWindowGlobal: { id: 2 } };
+                respond(ARTICLE, 200);
+            }),
+            html: async () => (cleared ? PDF_HTML : CHECK_HTML),
+        };
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => {
+            clock += ms;
+            if (!cleared && clock >= clearAt) {
+                cleared = true;
+                element.browsingContext = { currentWindowGlobal: { id: 3 } };
+                respond(ARTICLE, 200);
+            }
+        });
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        return browser;
+    }
+
+    it("ends an unattended attempt on a check whose title and status don't give it away, for the window", async () => {
+        const browser = await browserClearingAt(Infinity, false);
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toMatchObject({
+            status: 'failed', reason: 'needs_check', detail: 'check_not_cleared', host: 'example.org',
+            page: { type: 'check', host: 'journals.example.org', path: '/doi/10.1/x' },
+        });
+        expect(openPdfLink).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['article', 'fixed', 5_000, false], ['article', 'rotating', 5_000, false],
+        ['pdf', 'fixed', 5_000, true], ['pdf', 'rotating', 5_000, true],
+        ['article', 'fixed', 2_000, true], ['article', 'rotating', 2_000, true], ['article', 'stripped', 2_000, true],
+        ['pdf', 'fixed', 2_000, true], ['pdf', 'rotating', 2_000, true], ['pdf', 'stripped', 2_000, true],
+    ] as const)('bounds a markup-only %s check across reloads (%s query, interval: %i ms)', async (stage, query, interval, attended) => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const file = 'https://pdf.sciencedirectassets.com/file';
+        const browser = { ...browserOn(article, CHECK_HTML), attended };
+        let checking = stage === 'article';
+        let started = clock;
+        let reloadAt = clock + interval;
+        const deadline = clock + (browser.attended ? 90_000 : 30_000);
+        const signal = { get aborted() { return clock > deadline; } } as AbortSignal;
+        browser.html = async () => {
+            if (!checking) return PDF_HTML;
+            // An early read can reach a still-loading replacement document.
+            if (query === 'rotating' && interval === 2_000 && (clock - started) % interval < 500) return '';
+            return CHECK_HTML;
+        };
+        openPdfLink.mockImplementation(() => {
+            checking = true;
+            browser.element.currentURI.spec = file;
+            respond(file);
+            started = clock;
+            reloadAt = clock + interval;
+        });
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            if (checking && clock >= reloadAt) {
+                const path = stage === 'pdf' ? file : article;
+                const url = query === 'fixed' ? path : `${path}?token=${clock}`;
+                respond(url);
+                // A check can remove the token from the visible address with history.replaceState.
+                browser.element.currentURI.spec = query === 'stripped' ? path : url;
+                reloadAt = clock + interval;
+            }
+        });
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        expect(result).toMatchObject({ reason: 'needs_check', detail: stage === 'pdf' ? 'check_on_pdf_link' : 'check_not_cleared' });
+        expect(signal.aborted).toBe(false);
+        if (attended) {
+            expect(clock - started).toBeGreaterThanOrEqual(60_000);
+            expect(clock - started).toBeLessThan(66_000);
+            expect(browser.load).toHaveBeenLastCalledWith('about:blank');
+        }
+    });
+
+    it.each(['clears', 'loops', 'loops after a check'])('reads a fast ScienceDirect reload again when the page %s', async outcome => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ''), attended: true };
+        const start = clock;
+        let reloadAt = start + 2_000;
+        let cleared = false;
+        let replacement = '';
+        browser.html = async () => {
+            if (outcome === 'loops' || (outcome === 'loops after a check' && clock - start >= 6_000)) return '<p>Redirecting</p>';
+            return cleared ? PDF_HTML : CHECK_HTML;
+        };
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            if (cleared || clock < reloadAt) return;
+            if (replacement) {
+                browser.element.currentURI.spec = replacement;
+                cleared = true;
+                return;
+            }
+            const url = `${article}?token=${clock}`;
+            respond(url);
+            // The response arrives just before the deadline, while the old check is still visible.
+            if (outcome === 'clears' && clock - start >= 62_000) {
+                replacement = url;
+                reloadAt = clock + 500;
+                return;
+            }
+            browser.element.currentURI.spec = url;
+            reloadAt = clock + 2_000;
+        });
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of fileListeners) listener(new Uint8Array([1]), url);
+        });
+        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        expect(result).toMatchObject(outcome === 'clears' ? { status: 'pdf' } : { reason: 'sign_in_failed' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
+    });
+
+    it.each([
+        ['article', true], ['article', false], ['pdf', true],
+    ] as const)('counts redirects faster than a poll after a ScienceDirect %s check (attended: %s)', async (stage, attended) => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const path = stage === 'article' ? article : 'https://pdf.sciencedirectassets.com/file';
+        const browser = { ...browserOn(article, ''), attended };
+        let checking = stage === 'article';
+        let redirectAt = clock + 10_000;
+        const start = clock;
+        browser.html = async () => !checking ? PDF_HTML : clock < start + 10_000 ? CHECK_HTML : '<p>Redirecting</p>';
+        openPdfLink.mockImplementation(() => {
+            checking = true;
+            browser.element.currentURI.spec = path;
+            respond(path);
+        });
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            const end = clock + ms;
+            while (redirectAt <= end) {
+                clock = redirectAt;
+                browser.element.currentURI.spec = `${path}?redirect=${clock}`;
+                respond(browser.element.currentURI.spec);
+                redirectAt += 150;
+            }
+            clock = end;
+        });
+        const signal = { get aborted() { return clock - start > 30_000; } } as AbortSignal;
+        const steps: string[] = [];
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal, onStep: step => steps.push(step) });
+        expect(steps).toContain('check');
+        expect(result).toMatchObject({ reason: 'sign_in_failed' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
+    });
+
+    it('does not renew a ScienceDirect reload exemption while a redirect still shows the old check title', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, PDF_HTML), attended: true };
+        const start = clock;
+        checkUntil = start + 5_000;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            // A redirect does not commit a new document. The next poll still sees the old title.
+            if (clock === start + 4_500) respond(article, 302);
+            if (clock === start + 5_000) {
+                for (const query of ['a', 'b', 'a', 'b']) respond(article + '?' + query, 302);
+                browser.element.currentURI.spec = article + '?a';
+                respond(browser.element.currentURI.spec);
+            }
+        });
+        const result = await runLibraryAttempt(browser as any, options());
+        expect(result).toMatchObject({ reason: 'sign_in_failed' });
+        expect(openPdfLink).not.toHaveBeenCalled();
+    });
+
+    it('reads a cleared ScienceDirect article after an intermediate redirect near the check deadline', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ''), attended: true };
+        const start = clock;
+        let cleared = false;
+        browser.html = async () => cleared ? PDF_HTML : CHECK_HTML;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            if (cleared || clock - start < 62_000) return;
+            cleared = true;
+            respond('https://www.sciencedirect.com/handoff', 302);
+            browser.element.currentURI.spec = article + '?cleared=1';
+            respond(browser.element.currentURI.spec);
+        });
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of fileListeners) listener(new Uint8Array([1]), url);
+        });
+        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        expect(result).toMatchObject({ status: 'pdf' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
+    });
+
+    it('goes on to the article once such a check clears by itself in time', async () => {
+        const browser = await browserClearingAt(clock + 6_000, false);
+        expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
+    });
+
+    it('waits in the window while the user passes such a check, then gets the PDF', async () => {
+        const steps: string[] = [];
+        const browser = await browserClearingAt(clock + 60_000, true);
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org', onStep: (step) => steps.push(step) });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
+        expect(steps).toEqual(['opening', 'check', 'opening', 'article', 'pdf']);
+    });
+
+    it("keeps a publisher's sign-in form apart from other pages, and records where it ended", async () => {
+        const login = 'https://journals.example.org/action/showLogin;jsessionid=SECRET?redirectUri=%2Fdoi%2F10.1%2Fx&idp=https%3A%2F%2Flibrary.example.edu';
+        const result = await runLibraryAttempt(browserOn(login, PASSWORD_HTML) as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toEqual(expect.objectContaining({
+            status: 'failed', reason: 'no_pdf', detail: 'publisher_sign_in', host: 'example.org',
+            page: { type: 'sign_in', host: 'journals.example.org', path: '/action/showLogin' },
+        }));
+        expect(JSON.stringify(result)).not.toMatch(/SECRET|library\.example\.edu|redirectUri/);
+    });
+
+    it("ends on another paper's page as final", async () => {
+        const html = '<meta name="citation_doi" content="10.1234/other">';
+        expect(await runLibraryAttempt(browserOn('https://journals.example.org/doi/10.1234/other', html) as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'other_article', page: { type: 'other_article', path: '/doi/10.1234/other' } });
+    });
+
+    it("can't confirm a page that names no DOI when the DOI has no registered site", async () => {
+        expect(await runLibraryAttempt(browserOn('https://doi.org/10.1/x', '<h1>DOI Not Found</h1>') as any, { ...options(), targetBase: null }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'page_unverified', host: null, page: { type: 'unknown', host: null, path: null } });
+    });
+
+    it("reads a proxied sign-in page as the publisher's", async () => {
+        const proxied = 'https://journals-example-org.ezproxy.lib.example.edu/action/showLogin?x=1';
+        const result = await runLibraryAttempt(browserOn(proxied, PASSWORD_HTML) as any, {
+            ...options(), gateway: ezproxyGateway('login.ezproxy.lib.example.edu'), targetBase: 'example.org',
+        });
+        expect(result).toMatchObject({ detail: 'publisher_sign_in', page: { type: 'sign_in', host: 'journals.example.org', path: '/action/showLogin' } });
+    });
+
+    it('hands a PDF link answered by a check page with status 200 to the window, and waits there for the file', async () => {
+        let linkOpened = false;
+        const browser = { ...browserOn(ARTICLE, ''), html: async () => (linkOpened ? CHECK_HTML : PDF_HTML) };
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            linkOpened = true;
+            respond(link, 200);
+        });
+        expect(await runLibraryAttempt(browser as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'check_on_pdf_link', page: { type: 'check' } });
+
+        linkOpened = false;
+        let fileAt = Infinity;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => {
+            clock += ms;
+            if (clock >= fileAt) {
+                fileAt = Infinity;
+                for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), 'https://journals.example.org/a.pdf');
+            }
+        });
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            linkOpened = true;
+            fileAt = clock + 30_000;
+            respond(link, 200);
+        });
+        const steps: string[] = [];
+        const result = await runLibraryAttempt({ ...browser, attended: true } as any, { ...options(), onStep: (step) => steps.push(step) });
+        expect(result).toMatchObject({ status: 'pdf' });
+        expect(steps).toContain('check');
+    });
+
+    it.each(['<script src="/_Incapsula_Resource?SWJIYLWA=abc"></script>', CHECK_HTML])(
+        'follows the PDF when matching DOI metadata accompanies %s', async (markup) => {
+            const browser = await browserClearingAt(Infinity, false);
+            browser.html = async () => PDF_HTML + markup;
+            expect(await runLibraryAttempt(browser as any, options())).toMatchObject({ status: 'pdf' });
+        },
+    );
+
+    it.each([CHECK_HTML, '<meta name="citation_doi" content="10.1234/other">'])(
+        'discards a late read across a same-URL document change (%s)', async (stale) => {
+            const browser = await browserClearingAt(Infinity, false);
+            browser.html = vi.fn().mockImplementationOnce(async () => {
+                browser.element.browsingContext.currentWindowGlobal = { id: 3 };
+                return stale;
+            }).mockResolvedValue(PDF_HTML);
+            const steps: string[] = [];
+            const result = await runLibraryAttempt(browser as any, { ...options(), onStep: step => steps.push(step) });
+            expect(result.status).toBe('pdf');
+            expect(steps).not.toContain('check');
+        },
+    );
+
+    it.each([
+        ['https://www.tandfonline.com/action/ssostart', samlGateway(['idp.example.edu'])],
+        ['https://journals.example.org/saml/login', OPENATHENS_GATEWAY],
+        [SIGN_IN, OPENATHENS_GATEWAY],
+    ] as const)('recognises a markup-only check during hand-off at %s', async (url, gateway) => {
+        const deadline = clock + 30_000;
+        const signal = { get aborted() { return clock >= deadline; } } as AbortSignal;
+        const result = await runLibraryAttempt(browserOn(url, CHECK_HTML) as any, { ...options(), signal, url, gateway });
+        expect(result).toMatchObject({ reason: 'needs_check', detail: 'check_not_cleared', page: { type: 'check' } });
+        expect(clock).toBeLessThan(deadline);
+    });
+
+    it('does not call an unidentified publisher page the article', async () => {
+        const steps: string[] = [];
+        const result = await runLibraryAttempt(browserOn(ARTICLE, '<h1>Sorry</h1>') as any, {
+            ...options(), targetBase: 'example.org', onStep: step => steps.push(step),
+        });
+        expect(result).toMatchObject({ detail: 'publisher_page', page: { type: 'publisher' } });
+        expect(steps).not.toContain('article');
+    });
+
+    it('does not retain an off-site university sign-in address', async () => {
+        const url = 'https://weblogin.university.edu/interaction/PRIVATE?code=omit';
+        const result = await runLibraryAttempt(browserOn(url, PASSWORD_HTML) as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toMatchObject({ host: null, page: { type: 'off_domain', host: null, path: null } });
+    });
+
+    it('preserves the response status for a file that was not a PDF', async () => {
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of responseListeners) listener({ url, status: 200, file: true });
+            for (const listener of fileListeners) listener(new Uint8Array(), url);
+        });
+        expect(await runLibraryAttempt(browserOn(ARTICLE, PDF_HTML) as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ detail: 'pdf_link_not_pdf', httpStatus: 200, page: { type: 'unknown', path: '/a.pdf' } });
+    });
+
+    it('records the actual PDF refusal page without assuming its type', async () => {
+        const browser = browserOn(ARTICLE, PDF_HTML);
+        openPdfLink.mockImplementation(() => {
+            const end = 'https://journals.example.org/denied';
+            browser.element.currentURI.spec = end;
+            respond(end, 403);
+            browser.html = async () => '<title>Access refused</title>';
+        });
+        expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' }))
+            .toMatchObject({ detail: 'pdf_link_refused', page: { type: 'unknown', host: 'journals.example.org', path: '/denied' } });
+    });
+
+    it('records the library’s own page without its address', async () => {
+        const denied = 'https://login.openathens.net/auth/example.edu/o/12345';
+        expect(await runLibraryAttempt(browserOn(denied, '<p>Error OA-AP-4032-01: Access denied</p>') as any, options()))
+            .toMatchObject({ detail: 'not_provided', page: { type: 'library', host: null, path: null } });
     });
 });

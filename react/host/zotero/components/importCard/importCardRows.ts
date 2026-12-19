@@ -9,7 +9,7 @@ import {
 } from '@beaver/agent-core/agents/agentActionTypes';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
-import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
+import { LIBRARY_FALLBACK_NAME, type LibraryFailureDetail } from '../../../../../src/services/pdfRecovery/library/types';
 import { paperNeedsSignIn, type PaperPdfState, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { pdfHistoryEvidence } from '../../../../../src/services/pdfRecovery/historyEvidence';
 import type { ItemPdf } from './useImportedPdfs';
@@ -262,6 +262,16 @@ export type RowPdfView =
     | { kind: 'article'; paper: PdfRecoveryPaper; label: string; status?: string }
     | { kind: 'status'; label: string; busy?: boolean };
 
+// A refused or misdirected library link would return the reader to the same page.
+const DIRECT_DETAILS = [
+    'not_provided', 'not_article', 'other_article', 'off_publisher', 'no_direct_link',
+    'not_set_up', 'sign_in_refused',
+] as const satisfies readonly LibraryFailureDetail[];
+
+export function opensArticleDirectly(detail?: string | null): detail is typeof DIRECT_DETAILS[number] {
+    return DIRECT_DETAILS.some(value => value === detail);
+}
+
 /**
  * Where a row's PDF stands. A paper a site's check blocked follows its
  * recovery (get it, waiting, downloading, failed); an item in the library
@@ -312,6 +322,14 @@ export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn,
                     const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Find PDF';
                     return { kind: 'get', paper, tooltip, action };
                 }
+                // A page on the right publisher may be the article without DOI metadata. Keep its library route.
+                if (previous?.outcome === 'no_pdf' && !history?.removedSave
+                    && (previous.detail === 'publisher_page' || opensArticleDirectly(previous.detail))) {
+                    const restored: PdfRecoveryPaper = {
+                        ...paper, library: { ...paper.library, outcome: 'no_pdf', detail: previous.detail },
+                    };
+                    return { kind: 'article', paper: restored, label: libraryEndedText(restored, libraryName) };
+                }
                 if (previous?.detail === 'no_pdf_link') {
                     return { kind: 'article', paper, status: 'No PDF link found', label: 'Beaver couldn’t find a PDF link on the article page.' };
                 }
@@ -341,6 +359,8 @@ function failureText(reason?: string | null): string | undefined {
         case 'page_not_loaded': return 'Page failed to load';
         case 'not_saved': return 'Couldn’t save PDF';
         case 'doi_lookup_failed': return 'DOI lookup failed';
+        case 'publisher_sign_in': return 'Publisher sign-in page';
+        case 'page_unverified': return 'Article not confirmed';
     }
 }
 
@@ -371,7 +391,9 @@ function libraryReason(paper: PdfRecoveryPaper): string {
         case 'sign_in_refused': return 'Sign-in refused publisher';
         case 'not_provided': return 'Library link failed';
         case 'no_pdf_link': return 'No PDF link found';
-        case 'not_article': return 'Article not found';
+        case 'other_article': return 'Led to another paper';
+        case 'off_publisher': return 'Outside publisher’s site';
+        case 'publisher_page': return 'Reached publisher’s site';
         case 'check_site':
         case 'check_not_cleared':
         case 'check_on_pdf_link': return 'Site check blocked PDF';

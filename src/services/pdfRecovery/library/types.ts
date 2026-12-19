@@ -65,7 +65,17 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  * - `no_direct_link`: not tried, Beaver has no university sign-in link for the
  *   paper's publisher;
  * - `doi_lookup_failed`: the DOI lookup failed and the link needs its result;
- * - `not_article`: the chain settled on a page that isn't the paper's;
+ * - `publisher_sign_in`: the chain settled on a sign-in form (a password
+ *   field) on the publisher's site instead of the article;
+ * - `other_article`: the chain settled on a page that names another paper;
+ * - `off_publisher`: the chain settled on a page outside the publisher's site;
+ * - `publisher_page`: the chain settled on the publisher's site without
+ *   identifying the article;
+ * - `page_unverified`: the chain settled on a page Beaver couldn't check
+ *   against the paper: it names no DOI, and no publisher site is known to
+ *   compare it with;
+ * - `not_article`: older attempts' word for the five above, kept to read
+ *   their records;
  * - `no_pdf_link`: the article has no PDF link;
  * - `pdf_link_not_pdf`, `pdf_link_refused`, `pdf_link_no_answer`: what the
  *   last PDF link tried did instead: a page, an error status, nothing;
@@ -85,6 +95,11 @@ export type LibraryFailureDetail =
     | 'sign_in_refused'
     | 'no_direct_link'
     | 'doi_lookup_failed'
+    | 'publisher_sign_in'
+    | 'other_article'
+    | 'off_publisher'
+    | 'publisher_page'
+    | 'page_unverified'
     | 'not_article'
     | 'no_pdf_link'
     | 'pdf_link_not_pdf'
@@ -98,11 +113,47 @@ export type LibraryFailureDetail =
 /** The last library outcome of a paper this session. */
 export type LibraryItemOutcome = LibraryFailure | 'daily_limit' | 'added';
 
+/**
+ * `no_pdf` details another attempt may well get past: the page didn't load
+ * or answer, the DOI lookup failed, the publisher showed its sign-in instead
+ * of the article (its session or check may go through in the library's
+ * window), or Beaver couldn't tell what the page was.
+ */
+const RETRYABLE_DETAILS: ReadonlySet<LibraryFailureDetail> = new Set<LibraryFailureDetail>([
+    'doi_lookup_failed', 'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved',
+    'publisher_sign_in', 'page_unverified',
+]);
+
 /** A temporary failure still allows an explicit retry, never an automatic one. */
 export function libraryAttemptEnded(outcome?: LibraryItemOutcome, detail?: LibraryFailureDetail): boolean {
     if (outcome !== 'no_pdf') return outcome === 'sign_in_failed' || outcome === 'daily_limit';
-    return detail !== 'doi_lookup_failed' && detail !== 'timed_out' && detail !== 'load_stalled' && detail !== 'page_not_loaded'
-        && detail !== 'pdf_link_no_answer' && detail !== 'not_saved';
+    return !detail || !RETRYABLE_DETAILS.has(detail);
+}
+
+/**
+ * What the page a failed attempt ended on was, as far as Beaver could tell:
+ * - `article`: the page identified the paper by DOI;
+ * - `check`: a site's bot check;
+ * - `consent`: the publisher asked the user to confirm something;
+ * - `sign_in`: a sign-in form (a password field);
+ * - `other_article`: a page naming another paper;
+ * - `off_domain`: a page outside the publisher's site;
+ * - `publisher`: a page of the publisher's not shown to be the article;
+ * - `library`: a page of the library's own service (EZproxy, OpenAthens);
+ * - `unknown`: none of these, or not read.
+ */
+export type LibraryPageType = 'article' | 'check' | 'consent' | 'sign_in' | 'other_article' | 'off_domain' | 'publisher' | 'library' | 'unknown';
+
+/**
+ * The page a failed attempt ended on, for the local attempt record: its
+ * type, and its host and path (a proxied page's publisher host and path),
+ * never its query or fragment. Null host and path: not known, or the page
+ * belongs to the library or its sign-in.
+ */
+export interface LibraryPage {
+    type: LibraryPageType;
+    host: string | null;
+    path: string | null;
 }
 
 /**

@@ -126,7 +126,7 @@ it('can retry when a DOI fallback could not identify the article without the reg
     const library = createLibraryAccess();
     request.mockRejectedValueOnce(new Error('offline'));
     const result = await library.attemptHere(ref, options('10.1007/unknown'), async () => ({
-        status: 'failed', reason: 'no_pdf', host: null, detail: 'not_article',
+        status: 'failed', reason: 'no_pdf', host: null, detail: 'page_unverified',
     }));
     expect(result).toMatchObject({ detail: 'doi_lookup_failed' });
 });

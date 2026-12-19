@@ -14,7 +14,7 @@ import {
     type LibraryConfig,
     type LibraryWindow,
 } from '../../../src/services/pdfRecovery/library/access';
-import { asksToConfirmPdf, isArticlePage, isConsentPage, isOpenAthensAccessDenied, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
+import { asksToConfirmPdf, libraryPageType, isConsentPage, isOpenAthensAccessDenied, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
 import {
     OPENATHENS_GATEWAY,
     RedirectChain,
@@ -480,10 +480,10 @@ describe('EZproxy', () => {
         expect(chain.bypassedSignIn('www.nature.com')).toBe(false);
     });
 
-    it("recognises a proxied article by its publisher's base domain, and keeps its PDF links on the proxy", () => {
+    it("keeps a publisher's PDF links on the proxy even without article metadata", () => {
         const article = { url: 'https://www-tandfonline-com.ezproxy.lib.example.edu/doi/full/10.1/x', doi: '10.1/x', html: '<p>Abstract</p>' };
-        expect(isArticlePage(article, 'tandfonline.com', gateway)).toBe(true);
-        expect(isArticlePage({ ...article, url: `${EZ}x` }, 'tandfonline.com', gateway)).toBe(false);
+        expect(libraryPageType(article, 'tandfonline.com', gateway)).not.toBe('article');
+        expect(libraryPageType({ ...article, url: `${EZ}x` }, 'tandfonline.com', gateway)).not.toBe('article');
         // The site's own rule writes the publisher's address: the link stays on the proxy.
         expect(libraryPdfLinks(article, gateway)[0]).toBe('https://www-tandfonline-com.ezproxy.lib.example.edu/doi/pdf/10.1/x?download=true');
         // On a proxy with a port of its own, over http, the link keeps the page's scheme and port.
@@ -543,31 +543,31 @@ describe('article page', () => {
 
     it('recognises the article by its DOI, even with a sign-in box', () => {
         const html = `<meta name="citation_doi" content="doi:${DOI.toUpperCase()}"><input type="password">`;
-        expect(isArticlePage(page('https://other.org/a', html), null, OA)).toBe(true);
-        expect(isArticlePage(page('https://other.org/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/other">'), null, OA)).toBe(false);
+        expect(libraryPageType(page('https://other.org/a', html), null, OA)).toBe('article');
+        expect(libraryPageType(page('https://other.org/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/other">'), null, OA)).not.toBe('article');
     });
 
-    it('recognises the article on the DOI target domain without a password field', () => {
-        expect(isArticlePage(page('https://www.publisher.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(true);
-        expect(isArticlePage(page('https://www.publisher.com/login', '<input type=password>'), 'publisher.com', OA)).toBe(false);
-        expect(isArticlePage(page('https://www.elsewhere.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(false);
+    it('does not infer the article from its domain alone', () => {
+        expect(libraryPageType(page('https://www.publisher.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://www.publisher.com/login', '<input type=password>'), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://www.elsewhere.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).not.toBe('article');
     });
 
     it("rejects another paper's page on the DOI target domain, by either DOI field", () => {
         const other = (name: string) => `<meta name="${name}" content="10.1000/other"><p>Abstract</p>`;
-        expect(isArticlePage(page('https://www.publisher.com/b', other('citation_doi')), 'publisher.com', OA)).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', other('dc.identifier')), 'publisher.com', OA)).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="dc.identifier" content="info:doi/10.1000/other">'), 'publisher.com', OA)).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="citation_doi" content="10.1000.10/other">'), 'publisher.com', OA)).toBe(false);
+        expect(libraryPageType(page('https://www.publisher.com/b', other('citation_doi')), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://www.publisher.com/b', other('dc.identifier')), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://www.publisher.com/b', '<meta name="dc.identifier" content="info:doi/10.1000/other">'), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://www.publisher.com/b', '<meta name="citation_doi" content="10.1000.10/other">'), 'publisher.com', OA)).not.toBe('article');
         // The paper's own DOI as a percent-encoded resolver link is still the paper's.
-        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/a%28b%29">', '10.1000/a(b)'), 'publisher.com', OA)).toBe(true);
+        expect(libraryPageType(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/a%28b%29">', '10.1000/a(b)'), 'publisher.com', OA)).toBe('article');
         // An identifier that isn't a DOI says nothing about which paper it is.
-        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="ISSN 1234-5678">'), 'publisher.com', OA)).toBe(true);
+        expect(libraryPageType(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="ISSN 1234-5678">'), 'publisher.com', OA)).not.toBe('article');
     });
 
-    it("recognises the article on a managed proxy by its publisher's host", () => {
-        expect(isArticlePage(page('https://www-publisher-com.proxy.openathens.net/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(true);
-        expect(isArticlePage(page('https://login.openathens.net/a', '<p>Choose</p>'), 'openathens.net', OA)).toBe(false);
+    it("does not infer the article from a managed proxy host", () => {
+        expect(libraryPageType(page('https://www-publisher-com.proxy.openathens.net/a', '<p>Abstract</p>'), 'publisher.com', OA)).not.toBe('article');
+        expect(libraryPageType(page('https://login.openathens.net/a', '<p>Choose</p>'), 'openathens.net', OA)).not.toBe('article');
     });
 
     it('normalises DOIs', () => {
@@ -722,7 +722,7 @@ describe('article page', () => {
 
 /** A sign-in window the test drives through its chain. */
 function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
-    const state = { location: '', title: '', quiet: 0, html: '', response: null as { url: string; status: number } | null };
+    const state = { location: '', title: '', quiet: 0, html: gateway.kind === 'saml' ? '<html></html>' : '', response: null as { url: string; status: number } | null };
     const gone = new AbortController();
     let ended: 'user' | 'timeout' | 'beaver' | null = null;
     const window = {
@@ -1990,6 +1990,27 @@ describe('university sign-in (SAML)', () => {
             expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
         });
 
+        it.each(['publisher_sign_in', 'other_article', 'off_publisher', 'publisher_page', 'page_unverified'] as const)(
+            'falls back to the direct link when the publisher session settles on a %s page', async (detail) => {
+                const { library, setRespond, deps } = connected();
+                const urls = (): string[] => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
+                expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+                setRespond(async ({ url }: any) => (url.includes('/action/ssostart')
+                    ? { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }
+                    : { status: 'failed', reason: 'no_pdf', host: 'wiley.com', detail }));
+                expect((await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+                expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
+            },
+        );
+
+        it("doesn't take a check met through the publisher session for a lapsed session", async () => {
+            const { library, setRespond, attempts } = connected();
+            expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'wiley.com', detail: 'check_not_cleared' }));
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'check_not_cleared' });
+            expect(attempts).toHaveLength(2);
+        });
+
         it('keeps Springer Link\'s session when a Nature paper behind the same sign-in finds none', async () => {
             const { library, setRespond, deps } = connected();
             const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
@@ -2118,6 +2139,56 @@ describe('university sign-in (SAML)', () => {
             expect(await connecting).toBe('refused');
             expect(deps.config()).toMatchObject({ prefix: LINK, confirmed: false });
             expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', connectOutcome: 'refused', activity: null });
+        });
+
+        it.each([
+            [`https://${SSO}/sso`, 403],
+            [LIBRARY_TEST_URL, 200],
+        ] as const)('waits out a markup-only check during Connect at %s', async (url, status) => {
+            const { library, windows } = setup();
+            const connecting = library.connect(LINK, 'Example');
+            await flush();
+            const page = windows[0];
+            page.state.html = '<script>window._cf_chl_opt={}</script>';
+            page.visit([[idp, { status: 302 }], [url, { status }]]);
+            await flush();
+            expect(library.snapshot()).toMatchObject({ activity: { step: 'sign_in' } });
+            page.state.html = '<p>Article</p>';
+            page.visit([[LIBRARY_TEST_URL, { status: 200 }]]);
+            expect(await connecting).toBe('signed_in');
+        });
+
+        it.each([
+            [LIBRARY_TEST_URL, 200, '<p>Article</p>', 'signed_in'],
+            [`https://${SSO}/sso`, 403, '<h1>Access denied</h1>', 'refused'],
+        ] as const)('rereads a delayed document after a challenge at the same URL (%s)', async (url, status, html, outcome) => {
+            const { library, windows } = setup();
+            const connecting = library.connect(LINK, 'Example');
+            await flush();
+            const page = windows[0];
+            page.state.html = '<script>window._cf_chl_opt={}</script>';
+            page.visit([[idp, { status: 302 }], [url, { status }]]);
+            await flush();
+            expect(library.snapshot().activity?.step).toBe('sign_in');
+
+            // The response already arrived. Only the visible document changes.
+            page.state.html = html;
+            await flush();
+            if (library.snapshot().activity) page.end('timeout');
+            expect(await connecting).toBe(outcome);
+        });
+
+        it('retries an empty read before deciding whether the hub refused Connect', async () => {
+            const { library, windows } = setup();
+            const connecting = library.connect(LINK, 'Example');
+            await flush();
+            const page = windows[0];
+            page.state.html = '';
+            page.visit([[`https://${SSO}/sso`, { status: 403 }]]);
+            await flush();
+            expect(library.snapshot()).toMatchObject({ activity: { step: 'sign_in' } });
+            page.state.html = '<h1>Access denied</h1>';
+            expect(await connecting).toBe('refused');
         });
 
         it('keeps Connect waiting while an error page on the sign-on host is a bot check', async () => {

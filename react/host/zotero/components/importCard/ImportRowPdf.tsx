@@ -5,7 +5,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { viewAttachment } from '../../../../runtime/navigation';
 import { itemDoi, itemPageUrl } from '../../../../../src/services/pdfRecovery/itemPage';
 import type { PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
-import { rowPdfStatus, type RowPdfView } from './importCardRows';
+import { rowPdfStatus, opensArticleDirectly, type RowPdfView } from './importCardRows';
 
 /** Open the paper's article through the library in the user's default browser. */
 async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<boolean> {
@@ -13,10 +13,8 @@ async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<boolean> {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(paper.libraryId, paper.itemKey);
         if (!item || item.deleted) return false;
         await item.loadDataType('itemData');
-        // A refused or misdirected library link would just send the reader back to the same page.
         const { outcome, detail } = paper.library ?? {};
-        const direct = outcome === 'sign_in_failed' || detail === 'not_provided' || detail === 'not_article'
-            || detail === 'no_direct_link' || detail === 'not_set_up' || detail === 'sign_in_refused';
+        const direct = outcome === 'sign_in_failed' || opensArticleDirectly(detail);
         const doi = itemDoi(item);
         if (!doi) return false;
         const url = direct ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi, outcome);

@@ -281,7 +281,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions }) => {
     const libraryName = pdfRecovery?.libraryName;
     const batch = new Set(line === 'tray' && recovery?.button
         ? recovery.fetch?.map((paper) => `${paper.libraryId}-${paper.itemKey}`) : []);
-    const tray = line === 'tray' && recovery?.text && pdfRecovery && !(expanded && recovery.detailsOnly)
+    const tray = line === 'tray' && recovery?.text && pdfRecovery
         ? <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} />
         : line === 'connect' && pdfRecovery
             ? <ImportLibraryPrompt
