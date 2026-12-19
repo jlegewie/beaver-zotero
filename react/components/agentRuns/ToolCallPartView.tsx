@@ -356,10 +356,8 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
             ? 'confirm_external_search'
             : part.tool_name;
 
-    // A write tool that returned successfully without producing an agent action
-    // wrote nothing — the item already held the requested value. Its payload is
-    // guidance for the model, not a result, so the row says "no change needed"
-    // and stays collapsed rather than exposing it (see isEmptyWriteReturn).
+    // Keep no-op writes and preflight guidance collapsed. The label describes
+    // the outcome without exposing instructions meant for the model.
     const isNoChangeReturn =
         isStandardAgentActionTool &&
         !showAgentActionView &&
@@ -369,6 +367,7 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         view,
         enrich: labelEnrich,
         noChange: isNoChangeReturn,
+        plainTextReturn: typeof result?.content === 'string',
         notFound: isNoChangeReturn && isNotFoundWriteReturn(result),
     });
     // What the call acted on (an item title, a query) is content, so it takes
