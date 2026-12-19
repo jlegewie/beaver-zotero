@@ -80,16 +80,7 @@ async function targetBase(doi: string): Promise<string | null> {
 async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult> {
     const browser = await hiddenSiteBrowser({ userContextId: LIBRARY_USER_CONTEXT_ID });
     try {
-        return await runLibraryAttempt(browser, {
-            url: input.url,
-            next: input.next,
-            gateway: input.gateway,
-            doi: input.doi,
-            targetBase: input.targetBase,
-            userContextId: LIBRARY_USER_CONTEXT_ID,
-            signal: input.signal,
-            mayLoad: input.mayLoad,
-        });
+        return await runLibraryAttempt(browser, { ...input, userContextId: LIBRARY_USER_CONTEXT_ID, onStep: undefined });
     } finally {
         browser.destroy();
     }
@@ -170,7 +161,7 @@ export function createLibraryAccess() {
         standard, selection, openLibrarySettings,
         /** Only the owner of the library queue can direct sign-in to its own window. */
         useSelectionPanel: (run: () => Promise<void>, signal?: AbortSignal) => access.exclusive(async () => {
-            if (signal?.aborted || standard.focusIfOpen()) return;
+            if (signal?.aborted || standard.blocksSearch('queue')) return;
             panel = selection;
             try {
                 await run();

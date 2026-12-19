@@ -24,6 +24,23 @@ import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity
 
 /** How long a check stays up before the window asks the user to look at it. */
 export const CHECK_ATTENTION_MS = 8_000;
+
+/** A redirect may sign in silently. Wait for a persistent step before notifying. */
+export function attentionMessage(activity: Pick<LibraryActivity, 'step' | 'since'> | null, now: number, lastResponse: number): string | null {
+    if (!activity) return null;
+    const age = now - activity.since;
+    switch (activity.step) {
+        case 'consent': return 'Review the publisher’s request to continue.';
+        case 'sign_in': return age >= CHECK_ATTENTION_MS ? 'Sign in if prompted. Beaver continues automatically.' : null;
+        case 'check': return age >= CHECK_ATTENTION_MS ? 'The publisher may need you to complete a browser check.' : null;
+        case 'opening':
+        case 'library':
+        case 'pdf':
+            return Math.min(age, now - lastResponse) >= 45_000 ? 'This is taking longer than expected. Check the PDF window.' : null;
+        default: return null;
+    }
+}
+
 /** Below this much time left, the window says when it will give up even when it doesn't know it needs the user. */
 const SHOW_GIVING_UP_MS = 4 * 60_000;
 

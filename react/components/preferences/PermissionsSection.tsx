@@ -105,7 +105,7 @@ const PermissionsSection: React.FC = () => {
             <SettingsGroup>
                 <SettingsRow
                     title="Allow Notifications"
-                    description="Get notified when a chat needs your input or a response fails or is interrupted."
+                    description="Get notified when a chat or PDF search needs your attention, or a response fails or is interrupted."
                     onClick={handleEnableSystemNotificationsToggle}
                     hasBorder
                     control={
@@ -119,8 +119,8 @@ const PermissionsSection: React.FC = () => {
                     }
                 />
                 <SettingsRow
-                    title="Completed Responses"
-                    description="Also notify me when a response is ready."
+                    title="Completed Responses and PDF Searches"
+                    description="Also notify me when a response is ready or a PDF search finishes."
                     disabled={!enableSystemNotifications}
                     onClick={handleEnableResponseCompleteNotificationsToggle}
                     hasBorder

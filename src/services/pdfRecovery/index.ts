@@ -100,17 +100,7 @@ async function fetchLibraryPdf(
         const attempt = history.library(library);
         let received = false;
         const result = await library.attemptHere(ref, { doi, title, signal, assertAccess, ...attempt.hooks }, async (input) => {
-            const found = await runLibraryAttempt(browser, {
-                url: input.url,
-                next: input.next,
-                gateway: input.gateway,
-                doi: input.doi,
-                targetBase: input.targetBase,
-                userContextId: LIBRARY_USER_CONTEXT_ID,
-                signal: input.signal,
-                mayLoad: input.mayLoad,
-                onStep: input.onStep,
-            });
+            const found = await runLibraryAttempt(browser, { ...input, userContextId: LIBRARY_USER_CONTEXT_ID });
             if (found.status !== 'pdf') return found;
             // Record the bytes before the save. The user may close the window during it.
             received = true;

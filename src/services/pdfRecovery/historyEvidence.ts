@@ -1,5 +1,6 @@
 import type { PdfFetchSummary } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { PdfRetrieval } from '../pdfFetchHistory';
+import { retryableLibraryDetail } from './library/types';
 
 interface CurrentPaper {
     /** Undefined while checking, null when checked and missing. */
@@ -13,9 +14,8 @@ interface CurrentPaper {
 }
 
 type Evidence = Pick<PdfFetchSummary, 'saved_attachments' | 'last_failure' | 'last_library_attempt'>;
-const temporary = new Set(['network_error', 'timeout', 'server_error', 'rate_limited', 'not_saved',
-    'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'doi_lookup_failed',
-    'publisher_sign_in', 'page_unverified']);
+const temporary = new Set(['network_error', 'timeout', 'server_error', 'rate_limited']);
+const isTemporary = (value?: string | null) => !!value && (temporary.has(value) || retryableLibraryDetail(value));
 const gates = new Set(['needs_sign_in', 'needs_check', 'daily_limit', 'library_limit', 'captcha_skipped']);
 
 function actual(attempt: NonNullable<Evidence['last_library_attempt']>) {
@@ -63,7 +63,7 @@ export function localPdfHistoryEvidence(paper: CurrentPaper, rows?: readonly Pdf
         // Older mixed results only establish a miss if every free attempt was conclusive.
         if (!reason && !failure.attempts_truncated) {
             const free = failure.attempts.filter(a => a.access_method !== 'library');
-            reason = free.find(a => temporary.has(a.outcome))?.outcome;
+            reason = free.find(a => isTemporary(a.outcome))?.outcome;
             if (!reason && free.length && free.every(a => actual(a) && freeMiss(a.outcome))) reason = 'no_pdf_found';
         }
     }
@@ -93,7 +93,7 @@ function interpret(paper: CurrentPaper, history?: Evidence, suppressNewRoute = f
     const gate = paper.session?.outcome ?? (sameRoute ? attempt.outcome : failure?.reason);
     const cleared = !!gate && gates.has(gate) && (typeof paper.gateResolved === 'function'
         ? paper.gateResolved(gate) : !!paper.gateResolved);
-    const suggest = !removedSave && (newRoute || cleared || reasons.some(value => value && temporary.has(value)));
+    const suggest = !removedSave && (newRoute || cleared || reasons.some(isTemporary));
     return {
         known: !!history,
         newRoute,

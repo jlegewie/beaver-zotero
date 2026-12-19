@@ -360,15 +360,14 @@ export function libraryPdfLinks(page: SitePage, gateway: LibraryGateway): string
     return [...unique].slice(0, MAX_PDF_LINKS);
 }
 
-/**
- * Whether the page asks the user to agree to something once per publisher
- * before the article: sharing their sign-in, as Atypon sites ask at
- * whichever address (`/action/authenticateSharedSP`, `/action/saml2post`),
- * or the terms of a publisher's accounts service (Taylor & Francis's
- * `accounts.taylorfrancis.com`, for its books).
- */
+/** Atypon asks to share the sign-in at either /action/authenticateSharedSP or /action/saml2post. */
+export function isSamlConsentPage(html: string): boolean {
+    return /\bsaml__consent__form\b/.test(html);
+}
+
+/** Consent to share the sign-in or accept the publisher's terms before the article. */
 export function isConsentPage(html: string): boolean {
-    return /\bsaml__consent__form\b|\bid\s*=\s*["']acceptTermsCheckbox["']/.test(html);
+    return isSamlConsentPage(html) || /\bid\s*=\s*["']acceptTermsCheckbox["']/.test(html);
 }
 
 /**

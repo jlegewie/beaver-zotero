@@ -194,10 +194,10 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'blocked', actionable: true }, libraryName: 'Harvard Library' }))
             .toEqual({ kind: 'get', paper: viaLibrary, tooltip: 'Get the PDF through Harvard Library' });
         expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
-            .toEqual({ kind: 'article', paper: viaLibrary, label: "Couldn't get the PDF through Harvard Library" });
+            .toEqual({ kind: 'article', paper: viaLibrary, route: 'library', label: "Couldn't get the PDF through Harvard Library" });
         const limited = { ...viaLibrary, library: { outcome: 'daily_limit' as const, waiting: false } };
         expect(rowPdfView({ recovery: { paper: limited, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
-            .toEqual({ kind: 'article', paper: limited, label: "Not tried: Beaver's daily limit for Harvard Library is reached" });
+            .toEqual({ kind: 'article', paper: limited, route: 'library', label: 'Beaver reached today’s PDF request limit for Harvard Library' });
     });
 
     it('says why the library gave a paper no PDF, as its window did', () => {

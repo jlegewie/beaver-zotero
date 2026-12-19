@@ -1,32 +1,19 @@
 /**
- * The library's window: Beaver's own window
- * (`chrome://beaver/content/libraryWindow.xhtml`) for what the user asked of
- * the library (a sign-in, the PDFs a card offers), its pages in the library's
- * cookie container. Publishers' checks clear in a window the system draws,
- * which a hidden browser isn't, so the window stays on top while it works.
- *
- * It opens in the middle of the screen at one size and never moves or
- * resizes itself; it comes forward when the user has something to do. Its
- * banner (`libraryPanelView`) says what it is doing, how far it has got, and
- * when it will close; a strip over the page shows the page's address, so the
- * user sees where they sign in.
- *
- * One caller holds the window at a time (`hold`), in the library's queue
- * turn; a recovery job keeps the hold a sign-in gave it. The window closes a
- * few seconds after the hold ends, once the library has nothing left to try
- * there (longer when a paper got no PDF). Hovering over the banner keeps
- * paper results open to read. The user closing the window ends the hold.
- *
+ * A normal Zotero window so system dialogs can appear above the sign-in page.
+ * A selection owns its window through review, retrieval and the final report.
+ * Discard the embedded browser before showing results, never during sign-in.
  * Plugin realm only. Never logs a URL.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
+import { getPref } from '../../../utils/prefs';
+import { closeSystemAlert, showSystemAlert } from '../../systemNotifications';
 import { getSystemTimers } from '../../../utils/systemTimers';
 import type { PageWindow } from '../checkWindow';
-import { watchPageResponses, type PageResponse } from '../pageResponses';
+import { isCheckPage, watchPageResponses, type PageResponse } from '../pageResponses';
 import { windowSiteBrowser } from '../siteBrowserSource';
 import { isLibraryTestArticle } from './access';
-import { countdown, libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
+import { attentionMessage, countdown, libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
 const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
@@ -96,7 +83,7 @@ export class LibraryPanel {
     private stopFollowingAddress: (() => void) | null = null;
     private lastResponse: PageResponse | null = null;
     private changedAt = Date.now();
-    private mode: LibraryPanelView['mode'] | null = null;
+    private alert?: { name: string; text: string; active: boolean };
     private closingByBeaver = false;
     private tick: any = null;
     private closeTimer: any = null;
@@ -107,15 +94,12 @@ export class LibraryPanel {
     private timerModule: ReturnType<typeof getSystemTimers> | null = null;
 
     private onDismiss?: () => void;
-    private showingPublisher = false;
-    private pinned = true;
-    private moving?: Promise<void>;
+    private publisherCheck?: { since: number; response: PageResponse | null; stop(): void };
 
     constructor(private readonly deps: LibraryPanelDeps) {}
 
     /** A selection owns the window through review and results, across browser holds. */
     async present(onDismiss: () => void): Promise<Document | null> {
-        if (this.moving) await this.moving;
         if (this.onDismiss) {
             const root = this.win?.document.getElementById('pdf-selection');
             if (root?.hasAttribute('data-running')) {
@@ -126,11 +110,10 @@ export class LibraryPanel {
             }
             // A fresh command replaces a review or report, including its listeners.
             this.onDismiss();
-            this.win?.restore?.();
             this.activate();
         }
         this.snapshot = null;
-        this.showingPublisher = false;
+        this.clearAlert();
         this.onDismiss = onDismiss;
         if (this.win && !this.win.closed && !this.ready) {
             try {
@@ -148,7 +131,7 @@ export class LibraryPanel {
         return this.onDismiss === onDismiss ? this.win?.document ?? null : null;
     }
 
-    focusIfOpen(explain = false): boolean {
+    blocksSearch(source: 'command' | 'queue'): boolean {
         if (!this.win || this.win.closed) return false;
         // An explicit new search can dismiss a finished countdown, never an active
         // hold or the selection's persistent review and results.
@@ -156,11 +139,7 @@ export class LibraryPanel {
             this.close();
             return false;
         }
-        if (explain) {
-            const notice = this.win.document.getElementById('beaver-library-busy');
-            if (notice) notice.textContent = 'Finish this step before starting another PDF search.';
-        }
-        this.activate();
+        if (source === 'command') this.activate();
         return true;
     }
 
@@ -184,13 +163,14 @@ export class LibraryPanel {
         doc.getElementById('beaver-library-page').append(browser);
         const stop = this.stopFollowingAddress;
         this.element = browser;
-        this.showingPublisher = true;
         const close = () => {
             browser.remove();
-            if (this.win?.document === doc) {
+            if (this.element === browser) {
                 this.stopFollowingAddress?.();
                 this.stopFollowingAddress = stop;
-                this.showingPublisher = false;
+                this.stopPublisherCheck();
+                if (!this.current) this.timers.clearTimeout(this.tick);
+                this.clearAlert();
                 this.element = library;
                 library.removeAttribute('hidden');
                 this.render();
@@ -198,6 +178,14 @@ export class LibraryPanel {
         };
         try {
             browser.browsingContext.customUserAgent = this.deps.userAgent();
+            // The publisher browser is outside the library container. A translated
+            // challenge may be identifiable only by its top-level response.
+            this.publisherCheck = {
+                since: Date.now(), response: null,
+                stop: watchPageResponses(browser, response => {
+                    if (this.publisherCheck) this.publisherCheck.response = response;
+                }),
+            };
             this.followAddress(browser);
             this.renderAddress();
             doc.documentElement.setAttribute('data-mode', 'working');
@@ -205,7 +193,7 @@ export class LibraryPanel {
             doc.getElementById('beaver-library-deadline').textContent = '';
             doc.getElementById('beaver-library-status').textContent = 'Complete the publisher check if asked.';
             doc.getElementById('beaver-library-detail').textContent = '';
-            this.activate();
+            this.startTicking();
             return { browser, win: this.win as Window, close };
         } catch (error) {
             close();
@@ -213,9 +201,16 @@ export class LibraryPanel {
         }
     }
 
+    private stopPublisherCheck(): void {
+        this.publisherCheck?.stop();
+        this.publisherCheck = undefined;
+    }
+
     /** Stop the untrusted page before showing the receipt. */
     clearPage(): void {
+        this.stopPublisherCheck();
         this.current?.end('beaver');
+        this.clearAlert();
         this.timers.clearTimeout(this.tick);
         this.stopWatching?.();
         this.stopWatching = null;
@@ -256,8 +251,9 @@ export class LibraryPanel {
                 this.timers.clearTimeout(deadline);
                 if (this.current === hold) this.current = null;
                 gone.abort();
+                if (this.current) return; // A new hold already owns the window.
                 // The window gave up waiting: its work didn't finish, so it says no "done" either.
-                if (by === 'timeout' && !this.current && !this.onDismiss) {
+                if (by === 'timeout' && !this.onDismiss) {
                     this.close();
                     return;
                 }
@@ -265,6 +261,7 @@ export class LibraryPanel {
                 this.scheduleClose();
             },
         };
+        this.clearAlert();
         this.current = hold;
         previous?.end('beaver');
         // The page and its quiet time are this hold's from now on.
@@ -306,11 +303,19 @@ export class LibraryPanel {
         };
     }
 
-    /** Show the library's state `snapshot` in the banner (the latest one without it); bring the window forward when it needs the user. */
+    /** Refresh the banner and any background prompt without taking focus. */
     render(snapshot?: LibraryAccessSnapshot): void {
         if (snapshot) this.snapshot = snapshot;
-        if (this.showingPublisher) return;
         if (!this.win || this.win.closed) return;
+        if (this.publisherCheck) {
+            // Outside the library container a retry may already be downloading.
+            const now = Date.now();
+            const { location, title } = this.read();
+            const { response } = this.publisherCheck;
+            if (response?.file || !isCheckPage(response, location, title)) this.publisherCheck.since = now;
+            this.attention(attentionMessage({ step: 'check', since: this.publisherCheck.since }, now, 0));
+            return;
+        }
         // A new paper can be announced before it takes the window.
         if (this.closingAt !== null && !this.idle()) this.cancelClose();
         const now = Date.now();
@@ -337,7 +342,6 @@ export class LibraryPanel {
             // One-line slots cut long text off: the whole of it shows on hover.
             node.setAttribute('title', value ?? '');
         };
-        if (!this.current && this.idle()) text('beaver-library-busy', null);
         text('beaver-library-headline', view.headline);
         text('beaver-library-count', view.count);
         text('beaver-library-tally', view.tally);
@@ -381,10 +385,63 @@ export class LibraryPanel {
         }
         doc.documentElement.setAttribute('data-mode', view.mode);
         if (!this.onDismiss) doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
-        if (view.mode !== this.mode) {
-            if (view.mode === 'attention') this.activate();
-            this.mode = view.mode;
+        if (this.current) this.attention(attentionMessage(this.state().activity, now, this.changedAt));
+        else if (this.element) this.clearAlert();
+    }
+
+    private attention(message: string | null): void {
+        if (this.alert?.text === message) return;
+        this.clearAlert();
+        if (message) this.notify(this.onDismiss ? 'PDF search needs your attention' : 'Library sign-in', message);
+    }
+
+    /** Results stay in this window until it is dismissed or replaced. */
+    completed(saved: number, total: number, timedOut: boolean): void {
+        this.clearAlert();
+        const title = timedOut && total === 1 ? 'PDF search timed out' : 'PDF search finished';
+        const count = total === 1 ? (saved ? 'PDF saved.' : 'No new PDF saved.') : `Saved ${saved} of ${total} PDFs.`;
+        this.notify(title, timedOut ? `${count} Open results to try again after a timeout.` : count, true);
+    }
+
+    private notify(title: string, text: string, finished = false): void {
+        const win = this.win;
+        if (!win || win.closed || win.document.hasFocus()) return;
+        // The two windows can coexist while the user connects from a checklist.
+        const name = this.onDismiss ? 'beaver-pdf-search' : 'beaver-library-connect';
+        const alert = { name, text, active: false };
+        this.alert = alert;
+        try {
+            if (finished && !getPref('enableResponseCompleteNotifications')) return;
+            if (!getPref('enableSystemNotifications')) {
+                if (!finished) win.getAttention?.();
+                return;
+            }
+            alert.active = true;
+            showSystemAlert(name, title, text, topic => {
+                if (this.alert !== alert || !alert.active) return;
+                if (topic === 'alertfinished') alert.active = false;
+                if (topic === 'alertclickcallback') {
+                    this.dismissAlert();
+                    this.activate();
+                }
+            });
+        } catch {
+            alert.active = false;
+            // Native notifications may be unavailable. Never move the user's focus.
+            try { win.getAttention?.(); } catch { /* unsupported window manager */ }
         }
+    }
+
+    /** Keep the marker after a click, focus or dismissal until this wait ends. */
+    private dismissAlert(): void {
+        if (!this.alert?.active) return;
+        this.alert.active = false;
+        closeSystemAlert(this.alert.name);
+    }
+
+    private clearAlert(): void {
+        this.dismissAlert();
+        this.alert = undefined;
     }
 
     /**
@@ -539,6 +596,7 @@ export class LibraryPanel {
     }
 
     private watchWindow(win: any) {
+        win.addEventListener('focus', () => this.dismissAlert());
         // The window's own document unloading is its closing; the blank document it opens with unloads first.
         win.addEventListener('unload', (event: any) => {
             if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
@@ -547,89 +605,10 @@ export class LibraryPanel {
         });
     }
 
-    /** Gecko fixes the native floating level at window creation. Move only the
-     * trusted checklist/report, never an active browser or sign-in session. */
-    async setPinned(pinned: boolean, signal?: AbortSignal): Promise<boolean> {
-        if (this.moving) await this.moving;
-        if (signal?.aborted) return false;
-        const old = this.win;
-        if (!old || old.closed || !this.onDismiss || this.current || this.showingPublisher) return false;
-        const root = old.document.getElementById('pdf-selection');
-        if (this.pinned !== pinned) {
-            this.moving = this.moveSelection(old, root, pinned, signal)
-                .catch(() => {
-                    if (!old.closed) logger('libraryPanel: could not change the PDF window level', 2);
-                })
-                .finally(() => { this.moving = undefined; });
-            await this.moving;
-        }
-        if (!this.win || this.win.closed || this.pinned !== pinned || (pinned && !this.ready)) return false;
-        if (!pinned && this.win === old && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
-        return true;
-    }
-
-    private async moveSelection(old: any, root: HTMLElement, pinned: boolean, signal?: AbortSignal) {
-        if (!pinned && root.hasAttribute('data-running')) return;
-        const level = pinned ? ',alwaysontop' : '';
-        const features = `chrome,dialog=no,resizable${level},width=${old.innerWidth},height=${old.innerHeight},left=${old.screenX},top=${old.screenY}`;
-        const next = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', features, null);
-        try {
-            const loaded = await new Promise<boolean>(resolve => {
-                // A window closed during about:blank may never send load or unload.
-                const cancel = () => finish(false);
-                const ready = () => finish(true);
-                const closed = (event: any) => {
-                    if ((event.target?.location?.href ?? event.target?.URL) !== 'about:blank' || next.closed) cancel();
-                };
-                const timeout = this.timers.setTimeout(cancel, 20_000);
-                const finish = (success: boolean) => {
-                    this.timers.clearTimeout(timeout);
-                    old.removeEventListener('unload', closed);
-                    next.removeEventListener('unload', closed);
-                    next.removeEventListener('load', ready);
-                    signal?.removeEventListener('abort', cancel);
-                    resolve(success);
-                };
-                old.addEventListener('unload', closed, { once: true });
-                next.addEventListener('unload', closed);
-                next.addEventListener('load', ready);
-                signal?.addEventListener('abort', cancel);
-                if (signal?.aborted) cancel();
-            });
-            if (!loaded || signal?.aborted || this.win !== old || old.closed || next.closed) return;
-            if (!pinned && root.hasAttribute('data-running')) return;
-            const doc = next.document;
-            const section = root.querySelector('section')!;
-            const scroll = section.scrollTop;
-            doc.documentElement.setAttribute('data-selection', 'panel');
-            doc.title = old.document.title;
-            this.clearPage();
-            if (pinned) this.ready = Promise.resolve(this.createBrowser(doc));
-            doc.getElementById('pdf-selection').replaceWith(root);
-            section.scrollTop = scroll;
-            this.win = next;
-            this.pinned = pinned;
-            this.watchWindow(next);
-            old.close();
-            if (pinned) {
-                this.activate();
-            } else {
-                // On macOS the new window can take focus after its load event.
-                const owner = this.onDismiss;
-                next.requestAnimationFrame(() => next.requestAnimationFrame(() => {
-                    if (this.win === next && this.onDismiss === owner && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
-                }));
-            }
-        } finally {
-            if (this.win !== next && !next.closed) next.close();
-        }
-    }
-
     /** Open the window, or return the open one's browser. Settles with null if the window goes first. */
     private open(): Promise<any> {
         if (this.ready && this.win && !this.win.closed) return this.ready;
         this.closingByBeaver = false;
-        this.mode = null;
         let win: any;
         try {
             // In the middle of the screen Zotero is on; the user may move it, and it stays where they put it.
@@ -639,7 +618,7 @@ export class LibraryPanel {
             const at = screen
                 ? `,left=${(screen.availLeft ?? 0) + Math.round((screen.availWidth - width) / 2)},top=${(screen.availTop ?? 0) + Math.round((screen.availHeight - height) / 2)}`
                 : ',centerscreen';
-            win = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', `chrome,dialog=no,alwaysontop,resizable,width=${width},height=${height}${at}`, null);
+            win = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', `chrome,dialog=no,resizable,width=${width},height=${height}${at}`, null);
         } catch (error) {
             logger(`libraryPanel: could not open the window: ${error}`, 1);
             return Promise.resolve(null);
@@ -657,8 +636,8 @@ export class LibraryPanel {
                     banner?.addEventListener('mouseenter', () => this.pointerMoved(true));
                     banner?.addEventListener('mouseleave', () => this.pointerMoved(false));
                     const element = this.createBrowser(doc);
-                    this.render();
                     this.activate();
+                    this.render();
                     if (!this.onDismiss) this.startTicking();
                     resolve(element);
                 } catch (error) {
@@ -674,12 +653,12 @@ export class LibraryPanel {
     private gone(by: 'user' | 'beaver'): void {
         if (!this.win) return;
         this.win = null;
-        this.pinned = true;
+        this.clearAlert();
+        this.stopPublisherCheck();
         this.element = null;
         this.ready = null;
         this.abandonReady?.();
         this.abandonReady = null;
-        this.mode = null;
         this.pointerOnBanner = false;
         this.stopWatching?.();
         this.stopWatching = null;
@@ -708,9 +687,11 @@ export class LibraryPanel {
         next();
     }
 
-    private activate(win = this.win): void {
+    private activate(): void {
+        const win = this.win;
         if (!win || win.closed) return;
         try {
+            if (win.windowState === win.STATE_MINIMIZED) win.restore?.();
             const activate = (Zotero as any).Utilities?.Internal?.activate;
             if (typeof activate === 'function') activate(win);
             else win.focus();

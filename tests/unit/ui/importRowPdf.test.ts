@@ -212,37 +212,7 @@ describe('expanded rows after reopening', () => {
     const attempt = { library_config_id: 'active', outcome: 'no_pdf', detail: 'timed_out' };
     const recovery = { paper, state: 'blocked', actionable: true } as const;
 
-    it.each([
-        [attempt, 'Request timed out', 'Try again'],
-        [{ ...attempt, detail: 'no_pdf_link' }, 'No PDF link found', 'Open article'],
-        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Find PDF'],
-        [{ ...attempt, library_config_id: 'previous' }, 'No PDF yet', 'Try MIT'],
-        [{ ...attempt, library_config_id: null }, 'No PDF yet', 'Find PDF'],
-        [{ ...attempt, skipped: true }, 'No PDF yet', 'Find PDF'],
-        [{ ...attempt, outcome: 'needs_sign_in', detail: null }, 'No PDF yet', 'Find PDF'],
-        [{ ...attempt, outcome: 'daily_limit', detail: null }, 'No PDF yet', 'Find PDF'],
-        [undefined, 'No PDF yet', 'Find PDF'],
-    ] as const)('uses the current route and ignores stale gates (%o)', async (last, reason, action) => {
-        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: last });
-        await render(rowPdfView({ recovery, history, libraryName: 'MIT' }));
-        expect([status().textContent, button().textContent]).toEqual([reason, action]);
-    });
-
-    it.each([
-        ['other_article', 'Led to another paper'],
-        ['off_publisher', 'Outside publisher’s site'],
-        ['not_article', 'No PDF from library'],
-    ])('restores %s and opens the intended DOI without replaying the library link', async (detail, reason) => {
-        const launchURL = vi.fn();
-        vi.stubGlobal('Zotero', { Items: { getByLibraryAndKeyAsync: async () => ({ loadDataType: vi.fn() }) }, launchURL });
-        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail } });
-        await render(rowPdfView({ recovery, history }));
-        expect([status().textContent, button().textContent]).toEqual([reason, 'Open article']);
-        await act(async () => button().click());
-        expect(launchURL).toHaveBeenCalledWith('https://doi.org/10.1234/example');
-    });
-
-    it.each(['current', 'reopened'])('keeps the library link on a %s publisher page row', async source => {
+    async function expectArticleClick(route: 'direct' | 'library', outcome: 'daily_limit' | 'no_pdf') {
         const url = 'https://proxy.example.edu/login?url=https://doi.org/10.1234/example';
         const articleLink = vi.fn().mockResolvedValue(url);
         const launchURL = vi.fn();
@@ -251,16 +221,100 @@ describe('expanded rows after reopening', () => {
             Beaver: { pdfRecovery: { library: { articleLink } } },
             launchURL,
         });
-        const detail = 'publisher_page';
+        await act(async () => button().click());
+        expect(launchURL).toHaveBeenCalledExactlyOnceWith(route === 'direct' ? 'https://doi.org/10.1234/example' : url);
+        if (route === 'library') expect(articleLink).toHaveBeenCalledExactlyOnceWith('10.1234/example', outcome);
+        else expect(articleLink).not.toHaveBeenCalled();
+    }
+
+    it.each([
+        [attempt, 'Request timed out', 'Try again'],
+        [{ ...attempt, detail: 'no_pdf_link' }, 'No PDF link found', 'Open article'],
+        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Find PDF'],
+        [{ ...attempt, library_config_id: 'previous' }, 'No PDF yet', 'Try MIT'],
+        [{ ...attempt, detail: 'pdf_link_refused', library_config_id: 'previous' }, 'No PDF yet', 'Try MIT'],
+        [{ ...attempt, detail: 'pdf_link_refused', skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, detail: 'no_direct_link', skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, detail: 'doi_lookup_failed', skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'needs_check', detail: 'not_set_up', skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, detail: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, detail: 'pdf_link_refused', outcome: 'cancelled' }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, detail: 'unknown_detail' }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, library_config_id: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, skipped: true }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'needs_sign_in', detail: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'sign_in_failed', detail: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'daily_limit', detail: null }, 'No PDF yet', 'Find PDF'],
+        [{ ...attempt, outcome: 'daily_limit', detail: 'not_set_up' }, 'No PDF yet', 'Find PDF'],
+        [undefined, 'No PDF yet', 'Find PDF'],
+    ] as const)('uses the current route and ignores stale gates (%o)', async (last, reason, action) => {
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: last });
+        await render(rowPdfView({ recovery, history, libraryName: 'MIT' }));
+        expect([status().textContent, button().textContent]).toEqual([reason, action]);
+    });
+
+    it.each([
+        ['pdf_link_refused', 'Publisher sent no PDF', 'library'],
+        ['pdf_link_not_pdf', 'Publisher sent no PDF', 'library'],
+        ['no_pdf_link', 'No PDF link found', 'library'],
+        ['publisher_page', 'Reached publisher’s site', 'library'],
+        ['other_article', 'Led to another paper', 'direct'],
+        ['off_publisher', 'Outside publisher’s site', 'direct'],
+        ['not_article', 'No PDF from library', 'direct'],
+        ['not_set_up', 'Publisher didn’t start sign-in', 'direct'],
+        ['not_provided', 'Library link failed', 'direct'],
+    ] as const)('keeps the same article destination for %s after reopening', async (detail, reason, route) => {
         const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail } });
-        await render(source === 'reopened' ? rowPdfView({ recovery, history }) : rowPdfView({ recovery: {
+        const live = rowPdfView({ recovery: {
             paper: { ...paper, needsPdf: false, library: { waiting: false, outcome: 'no_pdf', detail } },
             state: 'library_ended', actionable: true,
-        } }));
-        expect([status().textContent, button().textContent]).toEqual(['Reached publisher’s site', 'Open article']);
-        await act(async () => button().click());
-        expect(articleLink).toHaveBeenCalledExactlyOnceWith('10.1234/example', 'no_pdf');
-        expect(launchURL).toHaveBeenCalledExactlyOnceWith(url);
+        } });
+        for (const view of [live, rowPdfView({ recovery, history })]) {
+            await render(view);
+            expect([status().textContent, button().textContent]).toEqual([reason, 'Open article']);
+            await expectArticleClick(route, 'no_pdf');
+        }
+    });
+
+    it.each(['timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved',
+        'publisher_sign_in', 'page_unverified'] as const)(
+        'keeps an explicit retry for %s after reopening', async detail => {
+            const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail } });
+            expect(history.retry).toBe('suggest');
+            const live = rowPdfView({ recovery: {
+                paper: { ...paper, library: { waiting: false, outcome: 'no_pdf', detail } },
+                state: 'failed', actionable: true,
+            } });
+            onFetch.mockClear();
+            await render(live);
+            const reason = status().textContent;
+            expect(button().textContent).toBe('Try again');
+            const reopened = rowPdfView({ recovery, history });
+            await render(reopened);
+            expect([status().textContent, button().textContent]).toEqual([reason, 'Try again']);
+            expect(onFetch).not.toHaveBeenCalled();
+            await act(async () => button().click());
+            expect(onFetch).toHaveBeenCalledExactlyOnceWith(reopened);
+        },
+    );
+
+    it.each(['no_pdf_link', 'pdf_link_refused', 'other_article'])('allows a fresh search after a saved PDF was removed (%s)', async detail => {
+        const history = pdfHistoryEvidence(current, {
+            ...summary, saved_attachments: [{ attachment_key: 'old' }], last_library_attempt: { ...attempt, detail },
+        });
+        await render(rowPdfView({ recovery, history }));
+        expect(button().textContent).toBe('Find PDF');
+    });
+
+    it.each([
+        [attempt, 'Request timed out', 'Try again'],
+        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Find PDF'],
+    ] as const)('keeps retry guidance after removal (%o)', async (last, reason, action) => {
+        const history = pdfHistoryEvidence(current, {
+            ...summary, saved_attachments: [{ attachment_key: 'old' }], last_library_attempt: last,
+        });
+        await render(rowPdfView({ recovery, history }));
+        expect([status().textContent, button().textContent]).toEqual([reason, action]);
     });
 
     it('names a long new library in the tooltip, and waits for explicit user action', async () => {
@@ -274,6 +328,49 @@ describe('expanded rows after reopening', () => {
         expect(button().title).toContain(libraryName);
         await act(async () => button().click());
         expect(onFetch).toHaveBeenCalledExactlyOnceWith(view);
+    });
+
+    it.each([
+        { detail: 'not_set_up', route: 'direct' },
+        { last: { ...attempt, detail: 'other_article' }, route: 'direct' },
+        { last: { ...attempt, detail: 'other_article', library_config_id: 'old' }, route: 'library' },
+        { last: { ...attempt, detail: 'not_set_up', outcome: 'daily_limit' }, route: 'library' },
+        { last: { ...attempt, detail: 'pdf_link_refused' }, route: 'library' },
+        { last: attempt, route: 'library' },
+        { last: { ...attempt, detail: 'other_article' }, removed: true, route: 'library' },
+    ] as const)('keeps the daily limit and opens the appropriate article (%o)', async scenario => {
+        const { detail, last, route, removed } = { detail: undefined, last: undefined, removed: false, ...scenario };
+        const history = pdfHistoryEvidence(current, {
+            ...summary, last_library_attempt: last, saved_attachments: removed ? [{ attachment_key: 'old' }] : [],
+        });
+        const limited = { ...paper, needsPdf: false, library: { waiting: false, outcome: 'daily_limit' as const, detail } };
+        const view = rowPdfView({ recovery: { ...recovery, paper: limited, state: 'library_ended' }, history });
+        await render(view);
+        expect(status().textContent).toBe('Daily limit reached');
+        await expectArticleClick(route, 'daily_limit');
+    });
+
+    it('clears a failed library link when history supplies a direct route for the same limited paper', async () => {
+        const limited = { ...paper, needsPdf: false, library: { waiting: false, outcome: 'daily_limit' as const } };
+        const row = { ...recovery, state: 'library_ended' as const, paper: limited };
+        vi.stubGlobal('Zotero', {
+            Items: { getByLibraryAndKeyAsync: async () => ({ loadDataType: vi.fn() }) },
+            Beaver: { pdfRecovery: { library: { articleLink: async () => null } } },
+        });
+        await render(rowPdfView({ recovery: row }));
+        await act(async () => button().click());
+        expect(status().textContent).toBe('Couldn’t open article');
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail: 'other_article' } });
+        await render(rowPdfView({ recovery: row, history }));
+        expect(status().textContent).toBe('Daily limit reached');
+        await expectArticleClick('direct', 'daily_limit');
+    });
+
+    it('prefers a current check to a saved article route', async () => {
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail: 'other_article' } });
+        const checked = { ...paper, library: { waiting: false, outcome: 'needs_check' as const } };
+        await render(rowPdfView({ recovery: { ...recovery, paper: checked }, history }));
+        expect(container.textContent).toBe('Site check neededFind PDF');
     });
 
     it('lets a live sign-in, active download and a later save override a previous missing link', async () => {

@@ -472,7 +472,7 @@
 #pdf-selection .skip-item { padding-block: 8px; overflow-wrap: anywhere; }
 #pdf-selection .skip-item:last-child { padding-bottom: 14px; }
 #pdf-selection .busy-notice { order: 1; background: var(--bl-needs-bg); color: var(--bl-needs-fg); padding: 8px 26px; }
-#pdf-selection .busy-notice:empty, #beaver-library-deadline:empty, #beaver-library-busy:empty,
+#pdf-selection .busy-notice:empty, #beaver-library-deadline:empty,
 #pdf-selection #pdf-sign-in { display: none; }
 :root[data-selection="browser"][data-sign-in="true"] #pdf-selection h1:first-of-type { display: none; }
 :root[data-selection="browser"][data-sign-in="true"] #pdf-selection #pdf-sign-in {

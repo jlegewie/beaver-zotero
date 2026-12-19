@@ -353,7 +353,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
 }
 
 /** Local advice only. A manual retry is always possible, even after an exhausted search. */
-async function reviewDefaults(papers: Paper[], library: Access, generation: number | undefined) {
+async function reviewDefaults(papers: Paper[], library: Access, generation: number | undefined, usesFree?: (paper: Paper) => boolean) {
     const store = Zotero.Beaver.db?.pdfHistory;
     if (!store || !papers.length || generation === undefined) return;
     const rows = await store.read(papers, generation).catch(() => undefined);
@@ -366,7 +366,12 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
     for (const paper of papers) {
         const results = rows.get(`${paper.libraryId}-${paper.itemKey}`);
         if (!results?.length) continue;
-        const advice = localPdfHistoryEvidence({ key: null, canRetry: true, libraryConfigId, gateResolved }, results);
+        // A resolver or library miss doesn't rule out the card's interactive publisher check.
+        const publisherCopy = usesFree?.(paper);
+        const advice = localPdfHistoryEvidence({
+            key: null, canRetry: true, libraryConfigId: publisherCopy ? undefined : libraryConfigId,
+            gateResolved: !publisherCopy && gateResolved,
+        }, results);
         if (advice.removedSave) {
             paper.review = { checked: false, reason: 'Previously saved PDF is missing' };
         } else if (advice.retry === 'suggest') {
@@ -374,7 +379,7 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
                 : advice.cleared ? `Access through ${name} available again` : 'Previous search had a temporary problem';
             paper.review = { checked: true, reason };
         } else if (advice.previous?.outcome === 'no_pdf'
-            || (!connected && freeMiss(advice.failure?.reason))) {
+            || (!usesFree && !connected && freeMiss(advice.failure?.reason))) {
             paper.review = { checked: false, reason: 'No PDF found last time' };
         }
     }
@@ -382,7 +387,6 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
 
 export async function findMissing(scope: Selection, recovery: InstancePdfRecovery, library: Access, fetch: LibraryFetch) {
     await presentSelection(scope, library, {
-        defaults: (papers, generation) => reviewDefaults(papers, library, generation),
         remaining: () => library.connected() ? library.remainingToday() : null,
         async run(papers, view, signal, generation) {
             const version = library.connected() ? library.connectionVersion : undefined;
@@ -402,13 +406,13 @@ export async function findMissing(scope: Selection, recovery: InstancePdfRecover
 export async function presentSelection(scope: Selection, library: Access, options: {
     hasRoute?: boolean;
     usesFree?(paper: Paper): boolean;
-    defaults?(papers: Paper[], generation: number | undefined): Promise<void>;
+    retry?: boolean;
     remaining(): number | null;
     usesLibrary?(paper: Paper): boolean;
     run(papers: Paper[], view: SelectionView, signal: AbortSignal, generation: number | undefined): Promise<void>;
 }) {
     const panel = library.selection;
-    if (library.standard.focusIfOpen(true)) return;
+    if (library.standard.blocksSearch('command')) return;
     const controller = new AbortController();
     const { signal } = controller;
     const generation = Zotero.Beaver.account?.getGeneration();
@@ -428,96 +432,53 @@ export async function presentSelection(scope: Selection, library: Access, option
     const view = new SelectionView(doc, scope.label, () => panel.close(), () => {
         view.stopping();
         controller.abort();
-    }, async paper => {
-        if (!await revealResult(paper, generation)) return false;
-        if (!dismissed) {
-            // A reveal after Stop belongs to the finished report.
-            await panel.setPinned(false, signal.aborted ? undefined : signal);
-            if (!dismissed) watchFocus(view.doc);
-        }
-        return true;
-    }, () => library.name(), scope.intent);
+    }, paper => revealResult(paper, generation), () => library.name(), scope.intent);
     const connect = () => {
-        if (generation !== Zotero.Beaver.account?.getGeneration()) return;
-        const settings = library.openLibrarySettings();
-        const win = view.doc.defaultView;
-        if (!settings || !win) return;
-        // The always-on-top search would otherwise cover the institution form.
-        win.minimize?.();
-        const restore = (event: Event) => {
-            if ((event.target as Document)?.URL === 'about:blank') return;
-            settings.removeEventListener('unload', restore);
-            if (win.closed) return;
-            win.restore?.();
-            win.focus();
-        };
-        settings.addEventListener('unload', restore);
-        cleanup.push(() => settings.removeEventListener('unload', restore));
+        if (generation === Zotero.Beaver.account?.getGeneration()) library.openLibrarySettings();
     };
     view.retry = failed => {
         if (!view.open() || generation !== Zotero.Beaver.account?.getGeneration()) return;
         const retry = paperReferences(failed, scope.label);
-        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, defaults: undefined })
+        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, retry: true })
             .catch(() => Zotero.logError(Error('Could not retry the PDF search')));
     };
     const refresh = () => view.refreshReview?.();
     const stopWatching = Zotero.Beaver.runtime?.subscribe?.(LIBRARY_ACCESS_CHANGED_EVENT, refresh);
-    let watched: Window | null;
-    const watchFocus = (document: Document) => {
-        if (watched === document.defaultView) return;
-        watched = document.defaultView;
-        watched?.addEventListener('focus', refresh);
-    };
-    watchFocus(doc);
+    doc.defaultView?.addEventListener('focus', refresh);
     cleanup.push(() => {
         unsubscribe?.();
         stopWatching?.();
-        watched?.removeEventListener('focus', refresh);
+        doc.defaultView?.removeEventListener('focus', refresh);
     });
     const check = async () => {
         view.checking();
         const found = await discover(scope, generation, signal, options.hasRoute);
         if (signal.aborted) return;
-        const review = (restore?: ReadonlySet<Paper>) =>
-            view.review(found, options.remaining, () => void check(), start, {
-                usesInstitution: options.usesLibrary,
-                usesFree: options.usesFree,
-                connect,
-                vpn: () => library.kind() === 'vpn',
-            }, restore);
         const start = (papers: Paper[]) => {
             if (signal.aborted || !papers.length) return;
             view.working(papers);
-            const run = async () => {
-                const pinned = await panel.setPinned(true, signal);
-                if (dismissed || !view.open()) return;
-                if (!pinned && !signal.aborted) {
-                    watchFocus(view.doc);
-                    await review(new Set(papers));
-                    return;
-                }
-                if (signal.aborted) {
-                    for (const paper of papers) paper.outcome = cancelled;
-                    panel.clearPage();
-                    view.results(papers, 0);
-                    return;
-                }
-                view.connect = !library.connected() && library.kind() !== 'vpn' ? connect : undefined;
-                view.beginRetrieval();
-                await options.run(papers, view, signal, generation);
-            };
-            void run().catch(() => {
+            view.connect = !library.connected() && library.kind() !== 'vpn' ? connect : undefined;
+            void options.run(papers, view, signal, generation).catch(() => {
                 Zotero.logError(Error('Could not get selected PDFs'));
                 if (dismissed || !view.open()) return;
                 for (const paper of papers) paper.outcome ??= failed;
                 panel.clearPage();
                 view.results(papers, papers.filter(p => p.outcome === saved).length);
+            }).then(() => {
+                if (signal.aborted || !view.open()) return;
+                const timedOut = papers.some(p => p.outcome === 'Timed out' || p.outcome === 'Sign-in timed out');
+                panel.completed(papers.filter(p => p.outcome === saved).length, papers.length, timedOut);
             });
         };
         if (scope.intent === 'single' && found.papers.length === 1) start(found.papers);
         else {
-            await options.defaults?.(found.papers, generation);
-            if (!signal.aborted) await review();
+            if (!options.retry) await reviewDefaults(found.papers, library, generation, options.usesFree);
+            if (!signal.aborted) await view.review(found, options.remaining, () => void check(), start, {
+                usesInstitution: options.usesLibrary,
+                usesFree: options.usesFree,
+                connect,
+                vpn: () => library.kind() === 'vpn',
+            });
         }
     };
     await check();

@@ -197,7 +197,7 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite, embedde
     };
 
     if (embedded) show(url, firstSite);
-    focus();
+    else focus();
     return {
         signal: gone.signal,
         looksClear: () => !done && clearSince !== null && Date.now() - clearSince >= SETTLE_MS,

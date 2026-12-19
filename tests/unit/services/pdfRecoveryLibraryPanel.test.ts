@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHECK_ATTENTION_MS, countdown, lastText, libraryPanelView } from '../../../src/services/pdfRecovery/library/panelView';
+import { attentionMessage, CHECK_ATTENTION_MS, countdown, lastText, libraryPanelView } from '../../../src/services/pdfRecovery/library/panelView';
 import type { LibraryAccessSnapshot, LibraryActivity, LibraryResult } from '../../../src/services/pdfRecovery/library/types';
 
 const NOW = 1_000_000;
@@ -179,5 +179,23 @@ describe('libraryPanelView', () => {
         expect(lastText('no_pdf', 'not_article', 'Harvard Library')).toBe("Beaver couldn't get the PDF through Harvard Library.");
         expect(countdown(65_000)).toBe('1:05');
         expect(countdown(900)).toBe('1 s');
+    });
+});
+
+describe('PDF attention notifications', () => {
+    it.each(['sign_in', 'check'] as const)('waits for a persistent %s', step => {
+        const activity = { step, since: NOW };
+        expect(attentionMessage(activity, NOW + 7999, NOW)).toBeNull();
+        expect(attentionMessage(activity, NOW + 8000, NOW)).toBeTruthy();
+    });
+
+    it('immediately flags consent and gives a stalled navigation time after each response', () => {
+        expect(attentionMessage({ step: 'consent', since: NOW }, NOW, NOW)).toContain('Review');
+        const page = { step: 'opening' as const, since: NOW };
+        expect(attentionMessage(page, NOW + 50_000, NOW + 6000)).toBeNull();
+        expect(attentionMessage(page, NOW + 51_000, NOW + 6000)).toContain('longer');
+        for (const step of ['saving', 'downloading'] as const) {
+            expect(attentionMessage({ step, since: NOW }, NOW + 90_000, NOW)).toBeNull();
+        }
     });
 });
