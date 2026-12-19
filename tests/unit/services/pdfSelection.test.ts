@@ -39,6 +39,7 @@ const paper = (key: string, fields: Record<string, string> = {}) => ({
 const collection = (members: any[]) => ({ name: 'Reading', libraryID: 1, loadDataType: vi.fn(), getChildItems: () => members });
 const check = () => discover(selectedItems(items), 1, controller.signal);
 const buttons = () => Array.from(document.querySelectorAll('#pdf-selection button')) as HTMLButtonElement[];
+const paperBoxes = () => Array.from(document.querySelectorAll('.paper input')) as HTMLInputElement[];
 const run = (papers: Paper[], fetch = vi.fn()) => {
     view.working(papers);
     return retrieve(papers, fixture, library, fetch, view, controller.signal, 1, library.connected() ? 1 : undefined);
@@ -410,11 +411,12 @@ it('reports save failures separately from misses and sign-in failures', async ()
     expect(papers.map(p => p.outcome)).toEqual(['Could not save PDF', 'No PDF found', 'Sign-in needed']);
 });
 
+const failed = (reason: string, id = route, skipped = false, detail?: string) => ({
+    status: 'failed', failure_reason: reason, library_config_id: id, library_skipped: skipped, library_outcome: reason, library_detail: detail,
+    attempts: [{ access_method: 'library', library_config_id: id, outcome: reason, skipped, detail }],
+});
+
 it('uses only positive evidence for review defaults and honors manual overrides even at zero allowance', async () => {
-    const failed = (reason: string, id = route, skipped = false, detail?: string) => ({
-        status: 'failed', failure_reason: reason, library_config_id: id, library_skipped: skipped, library_outcome: reason, library_detail: detail,
-        attempts: [{ access_method: 'library', library_config_id: id, outcome: reason, skipped, detail }],
-    });
     const history = [
         [], [{ status: 'cancelled', attempts: [] }], [failed('no_pdf', 'old')], [failed('no_pdf')],
         [{ status: 'saved', attachment_key: 'GONE', attempts: [] }], [failed('needs_sign_in', route, true)],
@@ -427,7 +429,7 @@ it('uses only positive evidence for review defaults and honors manual overrides 
     library.dailyLimitReached = () => true;
     library.remainingToday = () => 0;
     await findMissing(selectedItems(items), fixture, library, vi.fn());
-    const boxes = Array.from(document.querySelectorAll('.paper input')) as HTMLInputElement[];
+    const boxes = paperBoxes();
     expect(boxes.map(box => box.checked)).toEqual([true, true, true, false, false, true, true, true, false]);
     expect(document.querySelector('footer strong')?.textContent).toBe('6 of 9 selected');
     expect(document.body.textContent).toContain('New access through Example University');
@@ -536,10 +538,18 @@ it('preserves a failed menu attempt through B across SQLite reopen for the impor
         await mock.save.mock.results[0].value;
         await db.closeDatabase();
         db = new MockDBConnection(path);
-        const rows = (await new BeaverDB(db).pdfHistory.read([a], 1)).get('1-A');
+        const reopened = new BeaverDB(db).pdfHistory;
+        const rows = (await reopened.read([a], 1)).get('1-A');
         expect(rows).toHaveLength(1);
         expect(triedLocally(rows, route)).toBe(true);
         expect(triedLocally(rows, 'another')).toBe(false);
+        mock.read.mockImplementation(reopened.read.bind(reopened));
+        const { service, refs } = cardFixture();
+        await getCardPdfs('card', refs, service, library);
+        expect(document.querySelector('footer strong')?.textContent).toBe('2 of 3 selected');
+        expect(document.querySelector('.paper')?.textContent).toContain('No PDF found last time');
+        expect(document.querySelector<HTMLInputElement>('.paper input')?.checked).toBe(false);
+        expect(service.job('card')).toBeNull();
         expect(mock.report).not.toHaveBeenCalled();
     } finally {
         await db.closeDatabase();
@@ -699,8 +709,123 @@ it('reviews the import batch before any job or reporting, then runs only checked
     expect(mock.download).not.toHaveBeenCalled();
 });
 
+it('suggests import retries from local history and runs only the final selection', async () => {
+    items.push(paper('D'), paper('E'));
+    const { service, refs, fetchLibrary } = cardFixture();
+    library.state = () => 'live';
+    mock.read.mockResolvedValue(new Map([
+        ['1-A', [failed('no_pdf')]],
+        ['1-B', [failed('no_pdf', route, false, 'timed_out')]],
+        ['1-C', [failed('no_pdf', 'other')]],
+        ['1-D', [failed('needs_sign_in', route, true)]],
+        ['1-E', [{ status: 'saved', attachment_key: 'GONE', attempts: [] }]],
+    ]));
+    await getCardPdfs('card', refs, service, library);
+    const boxes = paperBoxes();
+    expect(boxes.map(box => box.checked)).toEqual([false, true, true, true, false]);
+    expect(document.body.textContent).toContain('New access through University');
+    expect(document.body.textContent).toContain('Access through University available again');
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    boxes[0].click();
+    boxes[1].click();
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetchLibrary.mock.calls.map(([item]) => item.actionId)).toEqual(['import-A', 'import-C', 'import-D']);
+});
+
+it('keeps publisher copies selected after a library miss, including with a library fallback', async () => {
+    const { service, refs } = cardFixture();
+    const publisher = 'www.sciencedirect.com';
+    mock.read.mockResolvedValue(new Map(refs.map(ref => ['1-' + ref.itemKey, [failed('no_pdf')]])));
+    await getCardPdfs('card', [
+        { ...refs[0], siteHost: publisher },
+        refs[1],
+        { ...refs[2], siteHost: publisher, fallbacks: [{ siteHost: 'library' }] },
+    ], service, library);
+    expect(paperBoxes().map(box => box.checked)).toEqual([true, false, true]);
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+});
+
+it('keeps publisher checks available after a free miss and honors choices when an institution connects', async () => {
+    const { service, refs, deps, fetchLibrary } = cardFixture();
+    library.connected = () => false;
+    library.openLibrarySettings = vi.fn();
+    const host = 'www.sciencedirect.com';
+    const miss = { status: 'failed', failure_reason: 'no_pdf_found', attempts: [{ access_method: 'doi', outcome: 'not_found' }] };
+    mock.read.mockResolvedValue(new Map([['1-A', [miss]], ['1-B', [miss]]]));
+    (service as any).openUntil.set(host, Infinity);
+    vi.mocked(deps.fetch).mockResolvedValue({ status: 'failed', challenged: false });
+    await getCardPdfs('card', refs.slice(0, 2).map(ref => ({ ...ref, siteHost: host })), service, library);
+    expect(paperBoxes().map(box => box.checked)).toEqual([true, true]);
+    paperBoxes()[1].click();
+    buttons().find(b => b.textContent === 'Connect your institution')!.click();
+    expect(library.openLibrarySettings).toHaveBeenCalledOnce();
+    library.connected = () => true;
+    library.connectionVersion++;
+    window.dispatchEvent(new Event('focus'));
+    expect(paperBoxes().map(box => box.checked)).toEqual([true, false]);
+    expect(document.body.textContent).not.toContain('No PDF found last time');
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(fetchLibrary).toHaveBeenCalledOnce());
+    expect(deps.fetch).toHaveBeenCalledOnce();
+    expect(fetchLibrary.mock.calls[0][0].itemKey).toBe('A');
+});
+
+it('keeps manual choices by item and refreshes untouched defaults when Check again recovers a skipped paper', async () => {
+    items.push(paper('D'));
+    const { service, refs } = cardFixture();
+    const get = Zotero.Items.getByLibraryAndKeyAsync;
+    Zotero.Items.getByLibraryAndKeyAsync = vi.fn(get).mockRejectedValueOnce(Error('busy'));
+    const history = new Map<string, unknown[]>([['1-B', [failed('no_pdf')]]]);
+    mock.read.mockResolvedValue(history);
+    await getCardPdfs('card', refs, service, library);
+    expect(paperBoxes().map(box => box.checked)).toEqual([false, true, true]);
+    paperBoxes()[0].click();
+    paperBoxes()[1].click();
+    history.set('1-D', [{ status: 'saved', attachment_key: 'GONE', attempts: [] }]);
+    buttons().find(b => b.textContent === 'Check again')!.click();
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(4));
+    expect(document.body.textContent).toContain('Previously saved PDF is missing');
+    expect(paperBoxes().map(box => box.checked)).toEqual([true, true, false, false]);
+    expect(service.job('card')).toBeNull();
+});
+
+it('refreshes untouched menu choices on Check again after connecting, even when another box was toggled twice', async () => {
+    library.connected = () => false;
+    items[0].getAttachments = () => [0];
+    const miss = { status: 'failed', failure_reason: 'no_pdf_found', attempts: [{ access_method: 'doi', outcome: 'not_found' }] };
+    mock.read.mockResolvedValue(new Map([['1-B', [miss]], ['1-C', [miss]]]));
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(paperBoxes().map(box => box.checked)).toEqual([false, false]);
+    paperBoxes()[1].click();
+    paperBoxes()[1].click();
+    library.connected = () => true;
+    window.dispatchEvent(new Event('focus'));
+    expect(paperBoxes().map(box => box.checked)).toEqual([false, false]);
+    items[0].getAttachments = () => [];
+    buttons().find(b => b.textContent === 'Check again')!.click();
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(3));
+    expect(document.body.textContent).toContain('New access through Example University');
+    expect(paperBoxes().map(box => box.checked)).toEqual([true, true, false]);
+});
+
+it('applies Select all to every visible paper but leaves newly eligible papers to their defaults', async () => {
+    items[0].getAttachments = () => [0];
+    const history = new Map([['1-A', [failed('no_pdf')]], ['1-B', [failed('no_pdf')]]]);
+    mock.read.mockResolvedValue(history);
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(paperBoxes().map(box => box.checked)).toEqual([false, true]);
+    document.querySelector<HTMLInputElement>('aside input')!.click();
+    history.set('1-C', [failed('no_pdf')]);
+    items[0].getAttachments = () => [];
+    buttons().find(b => b.textContent === 'Check again')!.click();
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(3));
+    expect(paperBoxes().map(box => box.checked)).toEqual([false, true, true]);
+});
+
 it('keeps import batch intent when one paper remains, and cancelling review starts nothing', async () => {
     const { service, refs, checkUrl, finishFetch } = cardFixture();
+    mock.read.mockRejectedValue(new Error('offline'));
     items[1].deleted = true;
     items[2].deleted = true;
     await getCardPdfs('card', refs, service, library);
@@ -719,6 +844,7 @@ it('runs an explicit single card request directly and skips sign-in when the las
     await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Daily limit reached'));
     expect(fetchLibrary).not.toHaveBeenCalled();
     expect(deps.libraryLimited).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'import-A' }));
+    expect(mock.read).not.toHaveBeenCalled();
     expect(library.openWindow).not.toHaveBeenCalled();
 });
 
@@ -797,6 +923,7 @@ it('saves independent papers before sign-in and retries only the timed-out paper
     expect([...document.querySelectorAll('.paper strong')].map(node => node?.textContent)).toEqual(['Saved', 'Sign-in timed out']);
     buttons().find(b => b.textContent === 'Review retries (1)')!.click();
     await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected'));
+    expect(mock.read).toHaveBeenCalledOnce();
     expect(fetchLibrary).not.toHaveBeenCalled();
     library.state = () => 'live';
     buttons().at(-1)!.click();

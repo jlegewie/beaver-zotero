@@ -353,7 +353,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
 }
 
 /** Local advice only. A manual retry is always possible, even after an exhausted search. */
-async function reviewDefaults(papers: Paper[], library: Access, generation: number | undefined) {
+async function reviewDefaults(papers: Paper[], library: Access, generation: number | undefined, usesFree?: (paper: Paper) => boolean) {
     const store = Zotero.Beaver.db?.pdfHistory;
     if (!store || !papers.length || generation === undefined) return;
     const rows = await store.read(papers, generation).catch(() => undefined);
@@ -366,7 +366,12 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
     for (const paper of papers) {
         const results = rows.get(`${paper.libraryId}-${paper.itemKey}`);
         if (!results?.length) continue;
-        const advice = localPdfHistoryEvidence({ key: null, canRetry: true, libraryConfigId, gateResolved }, results);
+        // A resolver or library miss doesn't rule out the card's interactive publisher check.
+        const publisherCopy = usesFree?.(paper);
+        const advice = localPdfHistoryEvidence({
+            key: null, canRetry: true, libraryConfigId: publisherCopy ? undefined : libraryConfigId,
+            gateResolved: !publisherCopy && gateResolved,
+        }, results);
         if (advice.removedSave) {
             paper.review = { checked: false, reason: 'Previously saved PDF is missing' };
         } else if (advice.retry === 'suggest') {
@@ -374,7 +379,7 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
                 : advice.cleared ? `Access through ${name} available again` : 'Previous search had a temporary problem';
             paper.review = { checked: true, reason };
         } else if (advice.previous?.outcome === 'no_pdf'
-            || (!connected && freeMiss(advice.failure?.reason))) {
+            || (!usesFree && !connected && freeMiss(advice.failure?.reason))) {
             paper.review = { checked: false, reason: 'No PDF found last time' };
         }
     }
@@ -382,7 +387,6 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
 
 export async function findMissing(scope: Selection, recovery: InstancePdfRecovery, library: Access, fetch: LibraryFetch) {
     await presentSelection(scope, library, {
-        defaults: (papers, generation) => reviewDefaults(papers, library, generation),
         remaining: () => library.connected() ? library.remainingToday() : null,
         async run(papers, view, signal, generation) {
             const version = library.connected() ? library.connectionVersion : undefined;
@@ -402,7 +406,7 @@ export async function findMissing(scope: Selection, recovery: InstancePdfRecover
 export async function presentSelection(scope: Selection, library: Access, options: {
     hasRoute?: boolean;
     usesFree?(paper: Paper): boolean;
-    defaults?(papers: Paper[], generation: number | undefined): Promise<void>;
+    retry?: boolean;
     remaining(): number | null;
     usesLibrary?(paper: Paper): boolean;
     run(papers: Paper[], view: SelectionView, signal: AbortSignal, generation: number | undefined): Promise<void>;
@@ -457,7 +461,7 @@ export async function presentSelection(scope: Selection, library: Access, option
     view.retry = failed => {
         if (!view.open() || generation !== Zotero.Beaver.account?.getGeneration()) return;
         const retry = paperReferences(failed, scope.label);
-        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, defaults: undefined })
+        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, retry: true })
             .catch(() => Zotero.logError(Error('Could not retry the PDF search')));
     };
     const refresh = () => view.refreshReview?.();
@@ -516,7 +520,7 @@ export async function presentSelection(scope: Selection, library: Access, option
         };
         if (scope.intent === 'single' && found.papers.length === 1) start(found.papers);
         else {
-            await options.defaults?.(found.papers, generation);
+            if (!options.retry) await reviewDefaults(found.papers, library, generation, options.usesFree);
             if (!signal.aborted) await review();
         }
     };

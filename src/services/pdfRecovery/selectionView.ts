@@ -27,6 +27,8 @@ export class SelectionView {
     private readonly footer: HTMLElement;
     private readonly progress: HTMLElement;
     private readonly segments = new Map<Paper, HTMLElement>();
+    // Only explicit choices override fresh defaults when Check again rebuilds the list.
+    private readonly choices = new Map<string, boolean>();
     private current?: Paper;
     private readonly count: HTMLElement;
     refreshReview?: () => void;
@@ -265,6 +267,7 @@ export class SelectionView {
         }
         this.title.textContent = `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF`;
         const boxes: HTMLInputElement[] = [];
+        const keys = papers.map(paper => `${paper.libraryId}-${paper.itemKey}`);
         const all = this.node('input');
         all.type = 'checkbox';
         const label = this.node('label', 'Select all');
@@ -293,7 +296,10 @@ export class SelectionView {
             all.indeterminate = n > 0 && n < size;
         };
         all.addEventListener('change', () => {
-            for (const box of boxes) box.checked = all.checked;
+            boxes.forEach((box, i) => {
+                box.checked = all.checked;
+                this.choices.set(keys[i], box.checked);
+            });
             update();
         });
         // Keep the window responsive while adding a long list.
@@ -304,8 +310,11 @@ export class SelectionView {
             }
             const box = this.node('input');
             box.type = 'checkbox';
-            box.checked = restore?.has(paper) ?? paper.review?.checked ?? true;
-            box.addEventListener('change', update);
+            box.checked = restore?.has(paper) ?? this.choices.get(keys[i]) ?? paper.review?.checked ?? true;
+            box.addEventListener('change', () => {
+                this.choices.set(keys[i], box.checked);
+                update();
+            });
             boxes.push(box);
             this.body.append(this.row(paper, box));
         }
