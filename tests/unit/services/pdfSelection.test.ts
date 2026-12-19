@@ -73,8 +73,8 @@ beforeEach(() => {
     library = {
         name: () => 'Example University', settings: { activeId: route }, state: () => 'unknown', connected: () => true, kind: () => 'saml', remainingToday: () => 1, dailyLimitReached: () => false,
         connectionVersion: 1, useSelectionPanel: (run: any) => run(),
-        selection: { setPinned: vi.fn().mockResolvedValue(true), clearPage: vi.fn(), close: vi.fn(), focusIfOpen: vi.fn(), present: () => document },
-        standard: { focusIfOpen: vi.fn() },
+        selection: { completed: vi.fn(), clearPage: vi.fn(), close: vi.fn(), present: () => document },
+        standard: { blocksSearch: vi.fn() },
         openWindow: vi.fn(() => ({ window: { keepOpen: vi.fn(), close: vi.fn(), signal: controller.signal } })),
     };
     fixture = { runSelection: (run: any) => run() };
@@ -167,7 +167,7 @@ it('reviews a collection with one candidate and a mixed selection, lets the user
 });
 
 it('skips confirmation for one explicit paper and focuses a competing job without taking it over', async () => {
-    library.standard.focusIfOpen.mockReturnValueOnce(true);
+    library.standard.blocksSearch.mockReturnValueOnce(true);
     await findMissing(selectedItems(items), fixture, library, vi.fn());
     expect(mock.download).not.toHaveBeenCalled();
     mock.download.mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
@@ -920,6 +920,7 @@ it('saves independent papers before sign-in and retries only the timed-out paper
     buttons().at(-1)!.click();
     await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
     expect(deps.fetch).toHaveBeenCalledBefore(library.signInHere);
+    expect(library.selection.completed).toHaveBeenCalledWith(1, 2, true);
     expect([...document.querySelectorAll('.paper strong')].map(node => node?.textContent)).toEqual(['Saved', 'Sign-in timed out']);
     buttons().find(b => b.textContent === 'Review retries (1)')!.click();
     await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected'));
@@ -1005,7 +1006,7 @@ it('keeps a stopped single paper visible, reveals its parent and rechecks before
     expect(document.querySelector('.paper b')?.textContent).toBe('A');
     buttons().find(b => b.textContent === 'Show in Zotero')!.click();
     await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(42));
-    expect(library.selection.setPinned).toHaveBeenLastCalledWith(false, undefined);
+    expect(library.selection.completed).not.toHaveBeenCalled();
     files = [pdf('ALREADY')];
     items[0].getAttachments = () => [0];
     buttons().find(b => b.textContent === 'Try again')!.click();
@@ -1235,7 +1236,6 @@ it.each([['Example University', 'Example University'], [null, 'Your institution'
         let name = configured;
         const session = new SelectionView(document, 'Selected items', vi.fn(), vi.fn(), undefined, () => name);
         session.working(papers);
-        session.beginRetrieval();
         name = 'Different University';
         session.waiting(0, 0, session.waitingForAccess);
         expect(document.querySelector('h1')?.textContent).toBe(`Waiting for ${configured ?? 'your institution'}…`);
@@ -1249,41 +1249,13 @@ it.each([['Example University', 'Example University'], [null, 'Your institution'
         expect(document.body.textContent).not.toContain('Different University');
     });
 
-it('stops before the PDF window is ready without starting a card job or any requests', async () => {
+it('uses the route at confirmation and excludes a disappeared card item from retries', async () => {
     const { service, refs, fetchLibrary, checkUrl } = cardFixture();
-    library.selection.setPinned.mockImplementationOnce((_pinned: boolean, signal: AbortSignal) =>
-        new Promise(resolve => signal.addEventListener('abort', () => resolve(false))));
-    await getCardPdfs('card', refs, service, library);
-    buttons().at(-1)!.click();
-    buttons().find(b => b.textContent === 'Stop')!.click();
-    await vi.waitFor(() => expect(document.querySelector('footer')?.textContent).toBe('Review retries (3)Done'));
-    expect(document.querySelectorAll('.outcome strong')).toHaveLength(3);
-    expect(document.querySelector('.outcome strong')?.textContent).toBe('Stopped');
-    expect(service.job('card')).toBeNull();
-    expect(checkUrl).not.toHaveBeenCalled();
-    expect(fetchLibrary).not.toHaveBeenCalled();
-    expect(mock.save).not.toHaveBeenCalled();
-});
-
-it('does not start retrieval or claim a search failed if the PDF window cannot be pinned', async () => {
-    library.selection.setPinned.mockResolvedValue(false);
-    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
-    await vi.waitFor(() => expect(document.querySelector('.busy-notice')?.textContent).toContain('Could not open'));
-    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
-    expect(mock.download).not.toHaveBeenCalled();
-    expect(mock.save).not.toHaveBeenCalled();
-});
-
-it('uses the route in effect after re-pinning and excludes a disappeared card item from retries', async () => {
-    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
-    library.selection.setPinned.mockImplementation(async () => {
-        library.name = () => 'New University';
-        library.connectionVersion++;
-        return true;
-    });
     checkUrl.mockResolvedValueOnce(null);
     fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'K', downloaded: true });
     await getCardPdfs('card', refs, service, library);
+    library.name = () => 'New University';
+    library.connectionVersion++;
     buttons().at(-1)!.click();
     await vi.waitFor(() => expect(document.querySelector('footer')?.textContent).toBe('Done'));
     expect(document.querySelector('.outcome small')?.textContent).toBe('New University');
@@ -1317,23 +1289,6 @@ it.each(['vpn', null])('reports the route actually taken after a queued card swi
         expect(document.querySelector('.outcome strong')?.textContent).toBe('University unavailable');
         expect(document.querySelector('footer button')?.textContent).toBe('Try again');
     }
-});
-
-it('keeps the confirmed checklist after a window failure and starts only the chosen papers on the next click', async () => {
-    const { service, refs, fetchLibrary } = cardFixture();
-    library.selection.setPinned.mockResolvedValueOnce(false);
-    await getCardPdfs('card', refs, service, library);
-    document.querySelectorAll<HTMLInputElement>('.paper input')[1].click();
-    buttons().at(-1)!.click();
-    await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('2 of 3 selected'));
-    expect(service.job('card')).toBeNull();
-    expect(progress()).toEqual([]);
-    expect(document.querySelector('[data-running]')).toBeNull();
-    expect(document.querySelector('.busy-notice')?.textContent).toContain('Could not open');
-    buttons().at(-1)!.click();
-    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
-    expect(fetchLibrary.mock.calls.map(([item]) => item.itemKey)).toEqual(['A', 'C']);
-    expect(document.querySelector('.busy-notice')?.textContent).toBe('');
 });
 
 it('offers retries only for temporary item lookups, excluding missing links and deleted items', async () => {

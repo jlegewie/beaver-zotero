@@ -214,12 +214,7 @@ export class SelectionView {
     }
 
     async review({ papers, skipped, skippedItems, canRetry }: Discovery, remaining: () => number | null, retry: () => void,
-        start: (chosen: Paper[]) => void, access: ReviewAccess = {}, restore?: ReadonlySet<Paper>) {
-        if (restore) {
-            this.endProgress();
-            this.footer.replaceChildren();
-            this.notice.textContent = 'Could not open the PDF window. Your selection is unchanged. Try again.';
-        }
+        start: (chosen: Paper[]) => void, access: ReviewAccess = {}) {
         const size = papers.length;
         const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
@@ -310,7 +305,7 @@ export class SelectionView {
             }
             const box = this.node('input');
             box.type = 'checkbox';
-            box.checked = restore?.has(paper) ?? this.choices.get(keys[i]) ?? paper.review?.checked ?? true;
+            box.checked = this.choices.get(keys[i]) ?? paper.review?.checked ?? true;
             box.addEventListener('change', () => {
                 this.choices.set(keys[i], box.checked);
                 update();
@@ -325,12 +320,8 @@ export class SelectionView {
         all.focus();
     }
 
-    // Capture the name when retrieval takes its route, after any window change.
-    beginRetrieval() {
-        this.institution = this.institutionName()?.trim() || LIBRARY_FALLBACK_NAME;
-    }
-
     working(papers: Paper[]) {
+        this.institution = this.institutionName()?.trim() || LIBRARY_FALLBACK_NAME;
         this.refreshReview = undefined;
         this.notice.textContent = '';
         this.detail.className = 'current-paper';
@@ -403,7 +394,7 @@ export class SelectionView {
         if (this.stop) this.stop.disabled = true;
     }
 
-    private endProgress() {
+    results(papers: Paper[], saved: number) {
         this.panel();
         this.progress.hidden = true;
         this.progress.replaceChildren();
@@ -412,10 +403,7 @@ export class SelectionView {
         this.detail.className = '';
         this.root.removeAttribute('data-running');
         this.notice.textContent = '';
-    }
 
-    results(papers: Paper[], saved: number) {
-        this.endProgress();
         const single = papers.length === 1;
         const counts = new Map<string, number>();
         for (const { outcome } of papers) {

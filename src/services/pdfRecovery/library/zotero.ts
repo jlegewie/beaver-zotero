@@ -161,7 +161,7 @@ export function createLibraryAccess() {
         standard, selection, openLibrarySettings,
         /** Only the owner of the library queue can direct sign-in to its own window. */
         useSelectionPanel: (run: () => Promise<void>, signal?: AbortSignal) => access.exclusive(async () => {
-            if (signal?.aborted || standard.focusIfOpen()) return;
+            if (signal?.aborted || standard.blocksSearch('queue')) return;
             panel = selection;
             try {
                 await run();

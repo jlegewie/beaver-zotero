@@ -16,8 +16,16 @@ vi.mock('../../../src/utils/systemTimers', () => ({
         clearTimeout: (id: number) => cleared.add(id),
     })),
 }));
-vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageResponses: vi.fn(() => () => {}) }));
+vi.mock('../../../src/services/pdfRecovery/pageResponses', async importOriginal => ({
+    ...await importOriginal<typeof import('../../../src/services/pdfRecovery/pageResponses')>(),
+    watchPageResponses: vi.fn(() => () => {}),
+}));
 
+vi.mock('../../../src/utils/prefs', () => ({ getPref: vi.fn(() => true) }));
+vi.mock('../../../src/services/systemNotifications', () => ({ showSystemAlert: vi.fn(), closeSystemAlert: vi.fn() }));
+
+import { getPref } from '../../../src/utils/prefs';
+import { showSystemAlert, closeSystemAlert } from '../../../src/services/systemNotifications';
 import { getSystemTimers } from '../../../src/utils/systemTimers';
 import { watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
 import { LIBRARY_TEST_URL } from '../../../src/services/pdfRecovery/library/access';
@@ -45,12 +53,12 @@ function fakeWindow() {
         closed: false,
         screen: {},
         document: {
-            title: '',
+            title: '', hasFocus: () => false,
             documentElement: node(),
             getElementById: (id: string) => (nodes[id] ??= { ...node(), replaceWith: (other: any) => { nodes[id] = other; } }),
             createElementNS: () => node(),
             createXULElement: () => (win.browser = {
-                setAttribute: vi.fn(), remove: vi.fn(),
+                setAttribute: vi.fn(), removeAttribute: vi.fn(), remove: vi.fn(),
                 browsingContext: {},
                 currentURI: null as any,
                 securityUI: { state: 0 },
@@ -91,13 +99,14 @@ describe('LibraryPanel', () => {
         (globalThis as any).Zotero = saved.Zotero;
     });
 
+    const snapshotFor = (session: LibrarySession = { total: 1, results: [], signedIn: false }, kind: 'saml' | 'ezproxy' = 'saml'): LibraryAccessSnapshot => ({
+        connected: true, name: 'Example Library', kind, state: 'live', waiting: [], running: null, outcomes: {}, details: {},
+        dailyLimitReached: false, connectOutcome: null, activity: null, session,
+    });
     const panel = (session: LibrarySession = { total: 1, results: [], signedIn: false }, kind: 'saml' | 'ezproxy' = 'ezproxy') => new LibraryPanel({
         userContextId: 4_000_001,
         userAgent: () => 'UA',
-        snapshot: () => ({
-            connected: true, name: 'Example Library', kind, state: 'live', waiting: [], running: null, outcomes: {}, details: {},
-            dailyLimitReached: false, connectOutcome: null, activity: null, session,
-        }),
+        snapshot: () => snapshotFor(session, kind),
         resetSession: vi.fn(),
         // A proxied page shows as its publisher's.
         displayHost: (host: string) => (host === 'www-wiley-com.ezproxy.example.edu' ? 'www.wiley.com' : host),
@@ -134,101 +143,113 @@ describe('LibraryPanel', () => {
         expect(await host.hold({ timeoutMs: 10_000 }).browser()).toBe(win.browser);
     });
 
-    it('releases a report at the same coordinates, then pins a fresh isolated browser before work', async () => {
+    it('uses a normal window and never refocuses it for a persistent check', async () => {
         const host = panel();
-        const dismiss = vi.fn();
-        const opened = host.present(dismiss);
+        const opened = host.present(vi.fn());
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        const hold = host.hold({ timeoutMs: 60_000 });
+        const activate = Zotero.Utilities.Internal.activate;
+        expect((Services.ww.openWindow as any).mock.calls[0][3]).not.toContain('alwaysontop');
+        const snapshot = {
+            ...snapshotFor(), name: 'Private Library',
+            activity: { title: 'Private paper', step: 'check' as const, since: Date.now() - 9000, host: 'site.example' },
+        };
+        host.render(snapshot);
+        host.render(snapshot);
+        expect(activate).toHaveBeenCalledOnce();
+        expect(showSystemAlert).toHaveBeenCalledOnce();
+        const [name, title, body, click] = vi.mocked(showSystemAlert).mock.calls[0];
+        expect(title + body).not.toContain('Private');
+        expect(body).toContain('browser check');
+        win.fire('focus', '');
+        expect(closeSystemAlert).toHaveBeenCalledWith(name);
+        host.render(snapshot);
+        expect(showSystemAlert).toHaveBeenCalledOnce();
+        host.render({ ...snapshot, activity: { ...snapshot.activity, step: 'consent' } });
+        expect(showSystemAlert).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(showSystemAlert).mock.calls[1][2]).toContain('Review');
+        click('alertclickcallback');
+        expect(activate).toHaveBeenCalledOnce();
+        hold.close();
+    });
+
+    it('notifies on a translated publisher check and stops when a file replaces it', async () => {
+        vi.useFakeTimers();
+        const host = panel();
+        const opened = host.present(vi.fn());
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        const stop = vi.fn();
+        vi.mocked(watchPageResponses).mockReturnValueOnce(stop);
+        const page = host.openPublisher();
+        const [browser, respond] = vi.mocked(watchPageResponses).mock.calls[1];
+        expect(browser).toBe(page.browser);
+        const url = 'https://publisher.example/article';
+        page.browser.currentURI = { spec: url };
+        page.browser.contentTitle = 'Einen Moment bitte…';
+        const response = { url, status: 403, file: false, challenged: true, cookies: { sent: [], set: [] } };
+        respond(response, {}, false);
+        vi.advanceTimersByTime(8000);
+        host.render();
+        expect(showSystemAlert).toHaveBeenCalledOnce();
+        page.browser.contentTitle = 'Just a moment';
+        respond({ ...response, challenged: false, file: true, status: 200 }, {}, false);
+        host.render();
+        expect(closeSystemAlert).toHaveBeenCalledOnce();
+        page.close();
+        expect(stop).toHaveBeenCalledOnce();
+    });
+
+    it('restores the same minimized results window once and ignores callbacks after replacement', async () => {
+        const host = panel();
+        const opened = host.present(vi.fn());
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         await opened;
         host.clearPage();
-        const section = { scrollTop: 57 };
-        const root = win.document.getElementById('pdf-selection');
-        root.querySelector = () => section;
-        Object.assign(win, { innerWidth: 612, innerHeight: 427, screenX: 125, screenY: 55 });
-        const loose = fakeWindow();
-        const pinned = fakeWindow();
-        const open = (globalThis as any).Services.ww.openWindow;
-        open.mockReturnValueOnce(loose).mockReturnValueOnce(pinned);
-        const reveal = host.setPinned(false);
-        expect(open.mock.calls[1][3]).toContain('width=612,height=427,left=125,top=55');
-        expect(open.mock.calls[1][3]).not.toContain('alwaysontop');
-        loose.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
-        await reveal;
-        expect(loose.document.getElementById('pdf-selection')).toBe(root);
-        expect(section.scrollTop).toBe(57);
-        expect(win.closed).toBe(true);
-        expect(loose.browser).toBeUndefined();
-        await host.setPinned(false);
-        expect(open).toHaveBeenCalledTimes(2);
-        const start = host.setPinned(true);
-        expect(open.mock.calls[2][3]).toContain('alwaysontop');
-        pinned.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
-        await start;
-        expect(pinned.browser.setAttribute).toHaveBeenCalledWith('usercontextid', '4000001');
-        expect(loose.closed).toBe(true);
-        expect(dismiss).not.toHaveBeenCalled();
-        host.close();
-        expect(dismiss).toHaveBeenCalledOnce();
+        win.restore = vi.fn();
+        win.STATE_MINIMIZED = win.windowState = 2;
+        host.completed(2, 3, true);
+        const [, title, body, click] = vi.mocked(showSystemAlert).mock.calls[0];
+        expect(title).toBe('PDF search finished');
+        expect(body).toContain('2 of 3');
+        expect(body).toContain('try again');
+        click('alertclickcallback');
+        click('alertclickcallback');
+        expect(win.restore).toHaveBeenCalledOnce();
+        expect(Services.ww.openWindow).toHaveBeenCalledOnce();
+        host.completed(1, 1, false);
+        const stale = vi.mocked(showSystemAlert).mock.calls[1][3];
+        await host.present(vi.fn());
+        vi.mocked(win.restore).mockClear();
+        stale('alertclickcallback');
+        expect(win.restore).not.toHaveBeenCalled();
     });
 
-    it('stops a stalled pin immediately, ignores a late load and lets the next search open', async () => {
-        const host = panel();
-        const opened = host.present(vi.fn());
-        const url = 'chrome://beaver/content/libraryWindow.xhtml';
-        win.fire('load', url);
-        await opened;
-        win.document.getElementById('pdf-selection').querySelector = () => ({ scrollTop: 0 });
-        const loose = fakeWindow();
-        const stalled = fakeWindow();
-        const open = (globalThis as any).Services.ww.openWindow;
-        open.mockReturnValueOnce(loose).mockReturnValueOnce(stalled);
-        const reveal = host.setPinned(false);
-        loose.fire('load', url);
-        await reveal;
-
-        const controller = new AbortController();
-        const pin = host.setPinned(true, controller.signal);
-        const timer = timeouts.length;
-        controller.abort();
-        await expect(pin).resolves.toBe(false);
-        expect(cleared.has(timer)).toBe(true);
-        expect(stalled.closed).toBe(true);
-        stalled.fire('load', url);
-        expect(stalled.browser).toBeUndefined();
-        expect(loose.closed).toBe(false);
-        expect(await host.present(vi.fn())).toBe(loose.document);
-    });
-
-    it('closes a pending replacement if the report is dismissed before load', async () => {
-        const host = panel();
-        const dismiss = vi.fn();
-        const opened = host.present(dismiss);
-        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
-        await opened;
-        const loose = fakeWindow();
-        (globalThis as any).Services.ww.openWindow.mockReturnValueOnce(loose);
-        const reveal = host.setPinned(false);
-        win.fire('unload', 'chrome://beaver/content/libraryWindow.xhtml');
-        await expect(reveal).resolves.toBe(false);
-        expect(loose.closed).toBe(true);
-        expect(dismiss).toHaveBeenCalledOnce();
-    });
-
-    it('keeps the original report usable if its replacement never loads', async () => {
+    it('respects focus, disabled notifications and disabled completion alerts', async () => {
         const host = panel();
         const opened = host.present(vi.fn());
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         await opened;
-        const loose = fakeWindow();
-        (globalThis as any).Services.ww.openWindow.mockReturnValueOnce(loose);
-        const reveal = host.setPinned(false);
-        loose.fire('unload', 'about:blank');
-        expect(cleared.has(timeouts.length)).toBe(false);
-        expect(delays.at(-1)).toBeGreaterThan(5000);
-        timeouts.at(-1)!();
-        expect(await reveal).toBe(false);
-        expect(loose.closed).toBe(true);
-        expect(await host.present(vi.fn())).toBe(win.document);
+        win.document.hasFocus = () => true;
+        host.completed(1, 1, false);
+        win.document.hasFocus = () => false;
+        win.getAttention = vi.fn();
+        const hold = host.hold({ timeoutMs: 60_000 });
+        const snapshot = { ...snapshotFor(), activity: {
+            title: 'Paper', step: 'sign_in' as const, since: Date.now() - 9000, host: 'site.example',
+        } };
+        vi.mocked(getPref).mockReturnValueOnce(false);
+        host.render(snapshot);
+        host.render(snapshot);
+        expect(win.getAttention).toHaveBeenCalledOnce();
+        hold.close();
+        vi.mocked(getPref).mockReturnValueOnce(false);
+        host.completed(1, 1, false);
+        vi.mocked(getPref).mockReturnValueOnce(true).mockReturnValueOnce(false);
+        host.completed(1, 1, false);
+        expect(showSystemAlert).not.toHaveBeenCalled();
+        expect(win.getAttention).toHaveBeenCalledOnce();
     });
 
     it('sets the window up once its own document loads, not ending the hold when the blank one unloads', async () => {
@@ -304,10 +325,13 @@ describe('LibraryPanel', () => {
         const hold = library.hold({ timeoutMs: 60_000 });
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         await hold.browser();
-        expect(library.focusIfOpen()).toBe(true);
+        expect(library.blocksSearch('queue')).toBe(true);
+        expect(Zotero.Utilities.Internal.activate).toHaveBeenCalledOnce();
+        expect(library.blocksSearch('command')).toBe(true);
+        expect(Zotero.Utilities.Internal.activate).toHaveBeenCalledTimes(2);
         expect(win.close).not.toHaveBeenCalled();
         hold.close();
-        expect(library.focusIfOpen()).toBe(false);
+        expect(library.blocksSearch('queue')).toBe(false);
         expect(win.close).toHaveBeenCalledOnce();
     });
 
