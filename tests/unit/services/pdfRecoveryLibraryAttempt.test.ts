@@ -1267,6 +1267,85 @@ describe('library attempt classifying the page it settled on', () => {
         expect(browser.load).not.toHaveBeenCalledWith('about:blank');
     });
 
+    it.each([
+        ['article', true], ['article', false], ['pdf', true],
+    ] as const)('counts redirects faster than a poll after a ScienceDirect %s check (attended: %s)', async (stage, attended) => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const path = stage === 'article' ? article : 'https://pdf.sciencedirectassets.com/file';
+        const browser = { ...browserOn(article, ''), attended };
+        let checking = stage === 'article';
+        let redirectAt = clock + 10_000;
+        const start = clock;
+        browser.html = async () => !checking ? PDF_HTML : clock < start + 10_000 ? CHECK_HTML : '<p>Redirecting</p>';
+        openPdfLink.mockImplementation(() => {
+            checking = true;
+            browser.element.currentURI.spec = path;
+            respond(path);
+        });
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            const end = clock + ms;
+            while (redirectAt <= end) {
+                clock = redirectAt;
+                browser.element.currentURI.spec = `${path}?redirect=${clock}`;
+                respond(browser.element.currentURI.spec);
+                redirectAt += 150;
+            }
+            clock = end;
+        });
+        const signal = { get aborted() { return clock - start > 30_000; } } as AbortSignal;
+        const steps: string[] = [];
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal, onStep: step => steps.push(step) });
+        expect(steps).toContain('check');
+        expect(result).toMatchObject({ reason: 'sign_in_failed' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
+    });
+
+    it('does not renew a ScienceDirect reload exemption while a redirect still shows the old check title', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, PDF_HTML), attended: true };
+        const start = clock;
+        checkUntil = start + 5_000;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            // A redirect does not commit a new document. The next poll still sees the old title.
+            if (clock === start + 4_500) respond(article, 302);
+            if (clock === start + 5_000) {
+                for (const query of ['a', 'b', 'a', 'b']) respond(article + '?' + query, 302);
+                browser.element.currentURI.spec = article + '?a';
+                respond(browser.element.currentURI.spec);
+            }
+        });
+        const result = await runLibraryAttempt(browser as any, options());
+        expect(result).toMatchObject({ reason: 'sign_in_failed' });
+        expect(openPdfLink).not.toHaveBeenCalled();
+    });
+
+    it('reads a cleared ScienceDirect article after an intermediate redirect near the check deadline', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/S123';
+        const browser = { ...browserOn(article, ''), attended: true };
+        const start = clock;
+        let cleared = false;
+        browser.html = async () => cleared ? PDF_HTML : CHECK_HTML;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async ms => {
+            clock += ms;
+            if (cleared || clock - start < 62_000) return;
+            cleared = true;
+            respond('https://www.sciencedirect.com/handoff', 302);
+            browser.element.currentURI.spec = article + '?cleared=1';
+            respond(browser.element.currentURI.spec);
+        });
+        openPdfLink.mockImplementation((_element, url) => {
+            for (const listener of fileListeners) listener(new Uint8Array([1]), url);
+        });
+        const signal = { get aborted() { return clock - start > 90_000; } } as AbortSignal;
+        const result = await runLibraryAttempt(browser as any, { ...options(), signal });
+        expect(result).toMatchObject({ status: 'pdf' });
+        expect(browser.load).not.toHaveBeenCalledWith('about:blank');
+    });
+
     it('goes on to the article once such a check clears by itself in time', async () => {
         const browser = await browserClearingAt(clock + 6_000, false);
         expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' }))
