@@ -5,6 +5,7 @@
  */
 
 import { atom } from 'jotai';
+import { lookupItem, lookupFile } from '../utils/draftSources';
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
@@ -29,6 +30,8 @@ import {
     currentMessageItemsAtom,
     currentMessagePillsAtom,
     currentMessageViewsAtom,
+    currentMessageQuotesAtom,
+    samePassage,
     readComposerDraft,
     readerActionContextAtom,
 } from './messageComposition';
@@ -49,19 +52,12 @@ export function toUnsentDraft(draft: ComposerDraft): UnsentDraft {
         collections: [...draft.collections],
         automaticCollections: [...draft.automaticCollections],
         views: [...draft.views],
+        quotes: draft.quotes,
         files: [...draft.files],
         readerAction: readerAction
-            ? { item: itemRef(readerAction.item), selection: readerAction.selection, location: readerAction.location }
+            ? { item: itemRef(readerAction.item), quoteId: readerAction.quoteId, location: readerAction.location }
             : null,
     };
-}
-
-async function lookupItem(ref: UnsentItemRef): Promise<Zotero.Item | null> {
-    try {
-        return (await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.key)) || null;
-    } catch {
-        return null;
-    }
 }
 
 export const UNSENT_NOTICE_PREFIX = 'unsent-message:';
@@ -81,14 +77,6 @@ export function isUnsentNoticeOf(noticeId: string, kept: { threadId: string | nu
     return kept.threadId !== null || kept.windowId === null || kept.windowId === windowId;
 }
 
-async function lookupFile(extKey: string): Promise<ExternalFileRecord | null> {
-    try {
-        return (await Zotero.Beaver?.db?.getExternalFileByKey(extKey)) ?? null;
-    } catch {
-        return null;
-    }
-}
-
 /** A draft with its Zotero items and external files resolved; deleted ones are left out. */
 export interface HydratedDraft {
     draft: UnsentDraft;
@@ -97,9 +85,12 @@ export interface HydratedDraft {
 }
 
 export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
+    const sources = draft.items.map(lookupItem);
+    const reader = draft.readerAction?.item;
+    const index = reader ? draft.items.findIndex(ref => itemKey(ref) === itemKey(reader)) : -1;
     const [items, readerItem, files] = await Promise.all([
-        Promise.all(draft.items.map(lookupItem)),
-        draft.readerAction ? lookupItem(draft.readerAction.item) : Promise.resolve(null),
+        Promise.all(sources),
+        reader ? sources[index] ?? lookupItem(reader) : null,
         Promise.all((draft.fileKeys ?? []).map(lookupFile)),
     ]);
     const found = files.filter((file): file is ExternalFileRecord => !!file);
@@ -159,6 +150,14 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
         set(currentMessageCollectionsAtom, [...collections, ...draft.collections.filter((collection) => !keys.has(JSON.stringify(collection)))]);
     }
 
+    if (draft.quotes?.length) {
+        const quotes = [...get(currentMessageQuotesAtom)];
+        for (const quote of draft.quotes) {
+            if (!quotes.some(q => samePassage(q, quote))) quotes.push(quote);
+        }
+        set(currentMessageQuotesAtom, quotes);
+    }
+
     const views = get(currentMessageViewsAtom);
     const viewKeys = new Set(views.map((view) => JSON.stringify(view)));
     const addedViews = draft.views.filter((view) => !viewKeys.has(JSON.stringify(view)));
@@ -173,7 +172,7 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
     if (readerAction && readerItem && !get(readerActionContextAtom)) {
         set(readerActionContextAtom, {
             item: readerItem,
-            selection: readerAction.selection as never,
+            quoteId: readerAction.quoteId,
             ...(readerAction.location ? { location: readerAction.location as never } : {}),
         });
     }
@@ -223,6 +222,10 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
 
 /** The message box text currently followed (`followMessageBox`). */
 let followed: { stop: () => void; keep: () => void } | null = null;
+
+export function isFollowingMessageBox(): boolean {
+    return followed !== null;
+}
 
 /** Stop following the message box (the user sends what it holds). */
 export function stopFollowingMessageBox(): void {

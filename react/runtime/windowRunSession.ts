@@ -22,6 +22,7 @@ import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
 import type { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
 import { shownSessionIdAtom } from '../atoms/runActivity';
+import { parkComposer } from '../atoms/chatDrafts';
 import { keepFollowedMessageBox } from '../atoms/unsentMessages';
 import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
@@ -101,6 +102,7 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
 
 function detachWindowRunSession(): void {
     if (!attached) return;
+    void parkComposer(store.get);
     keepFollowedMessageBox();
     projection?.detach();
     projection = null;

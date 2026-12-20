@@ -40,7 +40,7 @@ const getAccessibleModelLabel = (model: ModelConfig | null, isRecommended = fals
  * Component for displaying a model menu item
  */
 const ModelMenuItemContent: React.FC<{
-    model: any;
+    model: ModelConfig;
     isSelected: boolean;
     showCreditCosts?: boolean;
     showRecommended?: boolean;
@@ -56,7 +56,7 @@ const ModelMenuItemContent: React.FC<{
             {(showCreditCosts || showRecommended) && (
                 <div className="text-xs font-color-tertiary items-center">
                     {showCreditCosts ? (
-                        <div className="text-xs">{creditCost} credit${creditCost !== 1 ? 's' : ''}</div>
+                        <div className="text-xs">{creditCost} {creditCost === 1 ? 'credit' : 'credits'} per question</div>
                     ) : showRecommended ? (
                         <div className="text-xs">Recommended</div>
                     ) : null}

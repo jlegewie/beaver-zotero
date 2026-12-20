@@ -1,3 +1,4 @@
+import { balancedRows, editShortcuts } from '@beaver/agent-ui/chat/homeShortcuts';
 import { describe, it, expect } from 'vitest';
 import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
 import type { ActionGroup } from '../../../react/utils/actionVisibility';
@@ -5,7 +6,6 @@ import type { PlusToolsAccess } from '../../../react/utils/plusToolsAccess';
 import {
     DEFAULT_HOME_ACTION_IDS,
     MAX_HOME_ACTIONS,
-    balancedRows,
     homeActionUnavailableReason,
     missingSelectionReason,
     parseHomeActionIds,
@@ -146,5 +146,28 @@ describe('balancedRows', () => {
 
     it('keeps the order', () => {
         expect(balancedRows(['a', 'b', 'c', 'd', 'e'], 3)).toEqual([['a', 'b', 'c'], ['d', 'e']]);
+    });
+});
+
+describe('home shortcut edits', () => {
+    const defaults = ['a', 'b'];
+    const apply = (ids: readonly string[], edit: Parameters<typeof editShortcuts>[1]) =>
+        editShortcuts(ids, edit, defaults, 2);
+
+    it('supports intentional empty, duplicate-safe adds, a hard cap and explicit reset', () => {
+        const empty = apply(['a'], { type: 'remove', id: 'a' });
+        expect(empty).toEqual([]);
+        const added = apply(empty, { type: 'add', id: 'c' });
+        expect(added).toEqual(['c']);
+        expect(apply(added, { type: 'add', id: 'c' })).toEqual(added);
+        expect(apply(defaults, { type: 'add', id: 'c' })).toEqual(defaults);
+        expect(apply(added, { type: 'reset' })).toEqual(defaults);
+    });
+
+    it('moves by ID against the current order without mutating it or moving a stale neighbor', () => {
+        const ids = Object.freeze(['b', 'a']);
+        expect(apply(ids, { type: 'move', id: 'a', offset: -1 })).toEqual(['a', 'b']);
+        expect(apply(ids, { type: 'move', id: 'a', offset: 1 })).toEqual(ids);
+        expect(apply(ids, { type: 'move', id: 'missing', offset: 1 })).toEqual(ids);
     });
 });

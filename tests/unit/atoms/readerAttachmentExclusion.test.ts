@@ -168,15 +168,15 @@ it('discards a pending reader selection on exclusion and reads fresh context whe
     const { useReaderTabSelection } = await import('../../../react/hooks/useReaderTabSelection');
     const { getCurrentReader, getSelectedTextAsTextSelection, addSelectionChangeListener } = await import('../../../react/utils/readerUtils');
     const { getAsync } = stubZotero(SEARCHABLE_LIBRARY_ID);
+    Zotero.Libraries = { userLibraryID: 1 } as any;
     const item = await getAsync();
     let finish!: () => void;
-    getAsync.mockResolvedValueOnce(item).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(item); }));
+    getAsync.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(item); }));
     vi.mocked(getCurrentReader).mockReturnValue({
-        itemID: READER_ITEM_ID, _internalReader: { _primaryView: { _iframeWindow: window } },
+        itemID: READER_ITEM_ID, type: 'pdf', _internalReader: { _primaryView: { _iframeWindow: window } },
     } as any);
     vi.mocked(getSelectedTextAsTextSelection)
-        .mockReturnValueOnce({ text: 'old', pageIndex: 1 } as any)
-        .mockReturnValueOnce({ text: 'fresh', pageIndex: 3 } as any);
+        .mockReturnValueOnce({ text: 'fresh', page: 3 });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = createRoot(document.createElement('div'));
     function Harness() {
@@ -185,7 +185,7 @@ it('discards a pending reader selection on exclusion and reads fresh context whe
     }
     try {
         await act(async () => root.render(createElement(Provider, { store: readerStore }, createElement(Harness))));
-        expect(getSelectedTextAsTextSelection).toHaveBeenCalledOnce();
+        expect(getSelectedTextAsTextSelection).not.toHaveBeenCalled();
         await act(async () => readerStore.set(searchableLibraryIdsTestAtom, []));
         await act(async () => finish());
         expect(readerStore.get(currentReaderAttachmentAtom)).toBeNull();
@@ -194,7 +194,8 @@ it('discards a pending reader selection on exclusion and reads fresh context whe
 
         await act(async () => readerStore.set(searchableLibraryIdsTestAtom, [SEARCHABLE_LIBRARY_ID]));
         expect(readerStore.get(currentReaderAttachmentAtom)).toBe(item);
-        expect(readerStore.get(readerTextSelectionAtom)).toMatchObject({ text: 'fresh', pageIndex: 3 });
+        expect(getSelectedTextAsTextSelection).toHaveBeenCalledOnce();
+        expect(readerStore.get(readerTextSelectionAtom)).toMatchObject({ text: 'fresh', page: 3 });
         expect(addSelectionChangeListener).toHaveBeenCalledOnce();
     } finally {
         act(() => root.unmount());
@@ -428,7 +429,8 @@ vi.mock('../../../react/runtime/windowRuntime', async () => {
 });
 
 const validateTableMock = vi.hoisted(() => vi.fn());
-vi.mock('../../../react/types/attachments/converters', () => ({
+vi.mock('../../../react/types/attachments/converters', async importOriginal => ({
+    ...await importOriginal<typeof import('../../../react/types/attachments/converters')>(),
     toValidatedMessageAttachment: validateTableMock,
 }));
 

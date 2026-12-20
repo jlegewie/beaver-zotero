@@ -4,6 +4,7 @@ import { PopupMessage, PopupMessageType } from '../types/popupMessage';
 import { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { getPref } from '../../src/utils/prefs';
 import { isUsingBeaverCreditsAtom } from './models';
+import { floatingPopupMessagesAtom } from './floatingPopup';
 import type { ActionsListFilter } from '@beaver/agent-core/types/actions';
 
 const isSidebarVisibleBaseAtom = atom(false);
@@ -198,7 +199,16 @@ export const isAtBottomAtom = atom(true);
 // Popup Messages
 export const popupMessagesAtom = atom<PopupMessage[]>([]);
 
-export const hasPopupMessagesAtom = atom(get => get(popupMessagesAtom).length > 0);
+const isAlert = (message: PopupMessage) => message.type === 'warning' || message.type === 'error';
+
+/** Keep the one-time draft hint queued while a warning or error needs attention. */
+export const panelPopupMessagesAtom = atom(get => {
+    const messages = get(popupMessagesAtom);
+    if (!messages.some(isAlert) && !get(floatingPopupMessagesAtom).some(isAlert)) return messages;
+    return messages.filter(message => message.tipId !== 'chat-drafts');
+});
+
+export const hasPopupMessagesAtom = atom(get => get(panelPopupMessagesAtom).length > 0);
 
 // Remove popup messages by type
 export const removePopupMessagesByTypeAtom = atom(

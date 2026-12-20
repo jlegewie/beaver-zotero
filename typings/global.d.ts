@@ -127,6 +127,7 @@ declare namespace Zotero {
 
         const db: {
             readonly pdfHistory: import('../src/services/pdfHistoryStore').PdfHistoryStore;
+            readonly chatDrafts: import('../src/services/threads/chatDrafts').ChatDraftStore;
             /**
              * Initialize the database by creating tables if they don't exist.
              * Should be called once after constructing the class.

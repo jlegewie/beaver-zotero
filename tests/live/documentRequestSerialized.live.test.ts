@@ -33,6 +33,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resolve } from 'node:path';
+import { statSync } from 'node:fs';
 
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import {
@@ -193,9 +194,12 @@ describe('serialized document request — cache round-trip', () => {
 
         // Cold miss → serialized extraction dispatches the worker once.
         await workerStats({ reset: true });
-        const cold = expectPreparedResult(
-            await fetchDocumentSerialized(SMALL_PDF, { mode: 'structured' }, EXTRACT_OPTS),
-        );
+        const coldResponse = await fetchDocumentSerialized(SMALL_PDF, { mode: 'structured' }, EXTRACT_OPTS);
+        const cold = expectPreparedResult(coldResponse);
+        expect(coldResponse.wire?.timings).toMatchObject({
+            source: 'extracted', worker_slot: expect.any(String), route_wait_ms: expect.any(Number),
+            resident_document: expect.stringMatching(/^(reused|miss|unused)$/),
+        });
         const coldStats = await workerStats();
         expect(coldStats.stats.dispatchCounts.extractSerialized ?? 0).toBeGreaterThanOrEqual(1);
 
@@ -203,6 +207,8 @@ describe('serialized document request — cache round-trip', () => {
         const record = await getCacheMetadata(SMALL_PDF.library_id, SMALL_PDF.zotero_key);
         expect(record?.pageCount).toBe(SMALL_PDF_PAGE_COUNT);
         expect(record?.errorCode).toBeNull();
+        expect(coldResponse.wire?.source_size_bytes).toBeGreaterThan(0);
+        expect(coldResponse.wire?.source_size_bytes).toBe(record?.sourceSizeBytes);
         const payload = await getCachePayload(SMALL_PDF.library_id, SMALL_PDF.zotero_key, 'structured');
         expect(payload?.payloadKind).toBe('structured');
         expect(payload?.contentKind).toBe('pdf');
@@ -210,9 +216,10 @@ describe('serialized document request — cache round-trip', () => {
 
         // Warm hit → cached bytes, no new worker dispatch, identical content.
         await workerStats({ reset: true });
-        const warm = expectPreparedResult(
-            await fetchDocumentSerialized(SMALL_PDF, { mode: 'structured' }, EXTRACT_OPTS),
-        );
+        const warmResponse = await fetchDocumentSerialized(SMALL_PDF, { mode: 'structured' }, EXTRACT_OPTS);
+        const warm = expectPreparedResult(warmResponse);
+        expect(warmResponse.wire?.source_size_bytes).toBe(coldResponse.wire?.source_size_bytes);
+        expect(warmResponse.wire?.timings).not.toHaveProperty('resident_document');
         const warmStats = await workerStats();
         expect(warmStats.stats.dispatchCounts.extractSerialized ?? 0).toBe(0);
         expectSamePages(warm, cold);
@@ -330,6 +337,9 @@ describe('serialized document request — EPUB and error responses', () => {
         const res = await fetchDocumentSerialized(ENCRYPTED_PDF, { mode: 'markdown' }, EXTRACT_OPTS);
         expect(res.prepared).toBe(false);
         expect(res.response?.error_code).toBe('encrypted');
+        expect(res.response).toMatchObject({
+            source_size_bytes: expect.any(Number), timings: { file_read_ms: expect.any(Number) },
+        });
     });
 
     it('returns a plain error response for a scanned (no-text) PDF', async () => {
@@ -392,6 +402,7 @@ describe('serialized document request — external files', () => {
         );
         const result = expectPreparedResult(res);
         expect(res.wire?.external_file_key).toBe(attach.record.extKey);
+        expect(res.wire?.source_size_bytes).toBe(statSync(FIXTURE_PDF).size);
         expect(res.wire?.content_kind).toBe('pdf');
         expect(result.content_kind).toBe('pdf');
         expect(result.document.pageCount).toBeGreaterThan(0);

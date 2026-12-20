@@ -852,6 +852,17 @@ describe("instance account ownership", () => {
         event("INITIAL_SESSION", null);
         expect(listener).toHaveBeenCalledOnce();
     });
+    it("owns one sync identity observer across starts and removes it on disposal", async () => {
+        const identity = account.zoteroSyncIdentity;
+        expect(identity).toBeDefined();
+        const dispose = vi.spyOn(identity!, "dispose");
+        account.start();
+        expect(account.zoteroSyncIdentity).toBe(identity);
+        await account.dispose();
+        await account.dispose();
+        expect(dispose).toHaveBeenCalledOnce();
+        expect(account.zoteroSyncIdentity).toBeUndefined();
+    });
     it("disposes once and ignores late refresh completions", async () => {
         await load();
         const pending = deferred<any>();

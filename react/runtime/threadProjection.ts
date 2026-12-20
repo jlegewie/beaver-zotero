@@ -10,9 +10,13 @@ import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepositor
 import { currentMessageContentAtom } from "../atoms/messageComposition";
 import { addPopupMessageAtom, closeOtherChatNoticesAtom } from "../utils/popupMessageUtils";
 import { MESSAGE_BACK_NOTICE_ID, takeUnsentMessageAtom } from "../atoms/unsentMessages";
+import { userIdAtom } from "../atoms/auth";
+import { DRAFTS_CHANGED } from "../../src/services/threads/chatDrafts";
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { shownSessionIdAtom } from "../atoms/runActivity";
 import {
+    draftStorageErrorAtom,
+    storedChatDraftsAtom,
     threadEntitiesAtom,
     threadViewsAtom,
     pinsPendingAtom,
@@ -50,6 +54,13 @@ export const threadHistoryStaleAtom = atom((get) => {
 
 export function attachThreadProjection(runtime: WindowRuntime): void {
     const instance = Zotero.Beaver;
+    const refreshDrafts = () => {
+        store.set(storedChatDraftsAtom, instance.db?.chatDrafts?.list(store.get(userIdAtom)) ?? []);
+        store.set(draftStorageErrorAtom, instance.db?.chatDrafts?.storageError ?? null);
+    };
+    instance.runtime.subscribeWindow(runtime, DRAFTS_CHANGED, refreshDrafts);
+    const removeDrafts = store.sub(userIdAtom, refreshDrafts);
+    refreshDrafts();
     const removeCache = instance.threads.subscribe((snapshot) => {
         if (runtime.status === "closing") return;
         store.set(threadEntitiesAtom, snapshot.entities);
@@ -93,6 +104,7 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
         });
     });
     instance.runtime.addWindowCleanup(runtime, () => {
+        removeDrafts();
         removeCache();
         removePresence();
         removeView();

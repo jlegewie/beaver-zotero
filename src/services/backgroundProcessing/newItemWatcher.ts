@@ -1,4 +1,5 @@
 import type { AttachmentChange } from './reconciler';
+import { isZoteroSyncRunning } from '../syncPause';
 
 let moduleNotifierId: string | null = null;
 
@@ -32,8 +33,10 @@ export class NewItemWatcher {
                             : this.pending.get(id)?.event === 'add' ? 'add'
                                 : downloaded || event === 'trash' ? 'modify' : event as AttachmentChange['event'],
                         id,
+                        // Changes during a sync come from the server. One that
+                        // waits for Beaver's sync hold has fetched nothing yet.
                         backfill: this.pending.get(id)?.backfill === true
-                            || Zotero.Sync?.Runner?.syncInProgress === true,
+                            || isZoteroSyncRunning(),
                         extra: extraData?.[id],
                     });
                 }

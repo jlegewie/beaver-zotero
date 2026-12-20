@@ -3,8 +3,10 @@
  * the refresh token must keep the saved session.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { authSnapshot } from '@beaver/agent-core/transport/authTelemetry';
 import { GoTrueClient } from '@supabase/auth-js';
 import {
+    allowStalledRefreshRetry,
     guardTokenRefreshFetch,
     isAuthServerRejection,
     isTokenRefreshRequest,
@@ -49,6 +51,55 @@ describe('guardTokenRefreshFetch', () => {
     ])('turns %s on a refresh into a network failure', async (_label, make) => {
         const guarded = guardTokenRefreshFetch(vi.fn(async () => make()) as any);
         await expect(guarded(REFRESH_URL, { method: 'POST' })).rejects.toBeInstanceOf(TypeError);
+    });
+
+    it('includes a stalled response body in the original ten-second deadline', async () => {
+        vi.useFakeTimers();
+        try {
+            const base = vi.fn<typeof fetch>(async () => {
+                await new Promise(resolve => setTimeout(resolve, 7_000));
+                return new Response(new ReadableStream());
+            });
+            const pending = guardTokenRefreshFetch(base)(REFRESH_URL);
+            const rejected = expect(pending).rejects.toBeInstanceOf(TypeError);
+            await vi.advanceTimersByTimeAsync(9_999);
+            expect(authSnapshot({ stage: 'get_session' }, 'timeout')).toMatchObject({
+                auth_activity: 'refresh_body', refresh_in_flight_ms: 9_999, last_refresh_http_status: 200,
+            });
+            const signal = base.mock.calls[0][1]?.signal;
+            expect(signal?.aborted).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            await rejected;
+            expect(signal?.aborted).toBe(true);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['caller', 'shutdown'])('propagates %s cancellation even with both signals present', async source => {
+        const caller = new AbortController();
+        const lifetime = new AbortController();
+        const base = vi.fn<typeof fetch>(() => new Promise(() => {}));
+        const guarded = guardTokenRefreshFetch(base, lifetime.signal);
+        const pending = guarded(REFRESH_URL, { signal: caller.signal });
+        const cancel = source === 'caller' ? caller : lifetime;
+        cancel.abort();
+        await expect(pending).rejects.toBeInstanceOf(TypeError);
+        expect(base.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        await expect(guarded(REFRESH_URL, { signal: caller.signal })).rejects.toBeInstanceOf(TypeError);
+        expect(base).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps shutdown cancellation and caller signals on requests without a refresh deadline', async () => {
+        const lifetime = new AbortController();
+        const caller = new AbortController();
+        const base = vi.fn<typeof fetch>().mockResolvedValue(json(200, {}));
+        const guarded = guardTokenRefreshFetch(base, lifetime.signal);
+        await guarded(`${AUTH_URL}/user`);
+        await guarded('https://project.supabase.co/rest/v1/profiles', { signal: caller.signal });
+        expect(base.mock.calls[0][1]?.signal).toBe(lifetime.signal);
+        expect(base.mock.calls[1][1]?.signal).toBe(caller.signal);
     });
 
     it('passes through successes, rejections and every other request unchanged', async () => {
@@ -126,6 +177,10 @@ describe('refresh failures through auth-js', () => {
         expect(data.session).toBeNull();
         expect(error?.name).toBe('AuthRetryableFetchError');
         expect(values.has(STORAGE_KEY)).toBe(true);
+        const requests = base.mock.calls.length;
+        allowStalledRefreshRetry(client);
+        expect((await client.getSession()).error?.name).toBe('AuthRetryableFetchError');
+        expect(base).toHaveBeenCalledTimes(requests);
     });
 
     it('still signs out when the auth server rejects the refresh token', async () => {

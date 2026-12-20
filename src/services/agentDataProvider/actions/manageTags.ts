@@ -30,6 +30,7 @@ import { findLibraryTag, removeTagFromLibrary } from '../../../utils/zoteroTags'
 import { checkAborted, TimeoutContext } from '../timeout';
 import { getDeferredToolPreference, validateLibraryAccess } from '../utils';
 import { actionError, resolveActionWriteLibrary, toExecuteResponse } from './actionExecution';
+import { rethrowWithDatabaseError, throwIfZoteroDatabaseError, validateWithDatabaseErrors } from './zoteroDatabaseError';
 import { TABLE_TAG } from '../../artifacts/tableItemIdentity';
 
 /**
@@ -226,7 +227,9 @@ function formatSuggestions(suggestions: string[]): string {
 }
 
 
-export async function validateManageTagsAction(
+export const validateManageTagsAction = validateWithDatabaseErrors(validateManageTags);
+
+async function validateManageTags(
     request: ActionValidateRequest
 ): Promise<WSAgentActionValidateResponse> {
     const { action, name: rawName, new_name: rawNewName, library_id: rawLibraryId, library_ref, library_name } = request.action_data as {
@@ -310,6 +313,7 @@ export async function validateManageTagsAction(
     try {
         resolution = await resolveTagByName(name, libraryID);
     } catch (e) {
+        throwIfZoteroDatabaseError(e);
         logger(`validateManageTagsAction: resolveTagByName threw: ${e}`, 1);
         return {
             type: 'agent_action_validate_response',
@@ -386,6 +390,7 @@ export async function validateManageTagsAction(
         try {
             isMerge = (await findLibraryTag(libraryID, newName)).inLibrary;
         } catch (e) {
+            throwIfZoteroDatabaseError(e);
             logger(`validateManageTagsAction: target tag lookup failed: ${e}`, 1);
             return {
                 type: 'agent_action_validate_response',
@@ -595,5 +600,5 @@ export async function executeManageTagsAction(
     ctx: TimeoutContext,
 ): Promise<WSAgentActionExecuteResponse> {
     return toExecuteResponse(request.request_id, 'executeManageTagsAction',
-        () => applyManageTags(request.action_data as ManageTagsProposedData, ctx));
+        () => applyManageTags(request.action_data as ManageTagsProposedData, ctx).catch(rethrowWithDatabaseError));
 }

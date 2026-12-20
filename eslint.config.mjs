@@ -429,7 +429,6 @@ export default tseslint.config(
             "react/components/agentRuns/GenericAgentActionView.tsx",
             "react/components/agentRuns/AgentRunFooter.tsx",
             "react/components/agentRuns/UserRequestView.tsx",
-            "react/components/agentRuns/slashCommandRendering.tsx",
             "react/components/agentRuns/requestChips/**/*.{ts,tsx}",
             "react/components/messages/NoteDisplay.tsx",
             // The markdown body renderer and the pure item-link grammar it

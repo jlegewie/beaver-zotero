@@ -290,9 +290,24 @@ describe("fill stage card", () => {
             "4 answers from title and abstract only",
             "1 cell skipped: edited by you",
             "2 cells skipped: row removed during the fill",
+            "6.5 credits charged separately from chat",
         ]);
         expect(formatFillLines({ ...outcomes.fill_record, run: "none" })).toEqual([]);
         expect(formatFillLines(record)).toEqual([]);
+    });
+
+    it("shows actual standalone charges, never a planned amount or a guessed historical charge", async () => {
+        const { formatFillLines } = await import("../../../react/components/agentRuns/toolResultViews/TableResultView");
+        const lines = (status: string | undefined, charged?: number) => formatFillLines({
+            ...outcomes.fill_record,
+            fill: { ...outcomes.fill_record.fill, status, credits_planned: 8, credits_charged: charged },
+        }).join(" ");
+        expect(lines("done", 0)).toContain("No table fill charge");
+        expect(lines("done", 1)).toContain("1 credit charged separately from chat");
+        expect(lines("done", 1)).not.toContain("8 credits");
+        for (const past of [lines(undefined, 1), lines("running", 1), lines("done"), lines("done", -1)]) {
+            expect(past).not.toContain("charge");
+        }
     });
 
     it("says why a fill job stopped early, and that a fill still running goes on in the background", async () => {

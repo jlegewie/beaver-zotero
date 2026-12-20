@@ -130,7 +130,7 @@ beforeEach(() => {
         DB: {
             executeTransaction: vi.fn(async (fn: () => unknown) => fn()),
             queryAsync: vi.fn(async (sql: string, params: any[], { onRow }: { onRow: (row: any) => void }) => {
-                const emit = (name: string) => onRow({ getResultByIndex: () => name });
+                const emit = (...values: unknown[]) => onRow({ getResultByIndex: (index: number) => values[index] });
                 if (sql.startsWith('SELECT name FROM tags')) {
                     const all = new Set(items.flatMap((entry) => entry.state.tags));
                     for (const name of all) emit(name);
@@ -138,7 +138,16 @@ beforeEach(() => {
                 }
                 const [libraryID, ...names] = params;
                 const present = libraryTagNames(libraryID);
-                for (const name of names) if (present.has(name)) emit(name);
+                for (const name of new Set<string>(names)) {
+                    if (!present.has(name)) continue;
+                    if (!sql.includes('GROUP BY')) {
+                        emit(name);
+                        continue;
+                    }
+                    // Fake items carry only manual tags.
+                    const carriers = items.filter((entry) => entry.libraryID === libraryID && entry.state.tags.includes(name));
+                    emit(name, carriers.length, 1);
+                }
             }),
         },
     });
@@ -185,8 +194,59 @@ describe('validate edit_item_tags', () => {
             { tag: 'Air Pollution', library_ref: `g${GROUP_ID}` },
             { tag: 'to-read', library_ref: `g${GROUP_ID}` },
         ]));
-        expect(preview.similar_tags).toEqual([{ tag: 'Air Pollution', library_ref: `g${GROUP_ID}`, existing: ['air pollution'] }]);
+        expect(preview.similar_tags).toEqual([{
+            tag: 'Air Pollution',
+            library_ref: `g${GROUP_ID}`,
+            existing: ['air pollution'],
+            existing_details: [{ name: 'air pollution', items: 1, automatic: false }],
+        }]);
         expect(preview.collections).toBeUndefined();
+    });
+
+    it.each([12, 40, 41])('previews all %i spelling conflicts but reports only ten after apply', async (count) => {
+        const tags = Array.from({ length: count }, (_, i) => `topic ${i}`);
+        item(USER, 'AAAA1111');
+        item(USER, 'BBBB2222', { tags: tags.flatMap(tag => [
+            tag.toUpperCase(), tag.replace(' ', '-'), tag.replace(' ', '_'), tag.replace('topic', 'Topic'),
+        ]) });
+        const data = { items: [{ item_id: 'u-AAAA1111', add_tags: tags }] };
+
+        const validation = await validateItemChangesAction('edit_item_tags', request(data));
+        const preview = validation.item_edit_preview?.similar_tags ?? [];
+        expect(preview.map(entry => entry.tag)).toEqual(tags);
+        for (const entry of preview) {
+            expect(entry.existing).toHaveLength(3);
+            expect(entry.existing_details?.map(detail => detail.name)).toEqual(entry.existing);
+        }
+
+        const result = await applyItemChanges('edit_item_tags', data, context());
+        expect(result).toMatchObject({ similar_existing_tags: preview.slice(0, 10) });
+    });
+
+    it.each([
+        { scenario: 'another library', library: GROUP, present: true, suppressed: false },
+        { scenario: 'a no-op removal', library: USER, present: false, suppressed: false },
+        { scenario: 'a replacement in the same library', library: USER, present: true, suppressed: true },
+    ])('checks actual replacements at preview and apply for $scenario', async ({ library, present, suppressed }) => {
+        item(USER, 'AAAA1111');
+        item(library, 'BBBB2222', { tags: present ? ['Ethics'] : [] });
+        if (!suppressed) item(USER, 'CCCC3333', { tags: ['Ethics'] });
+        const data = { items: [
+            { item_id: 'u-AAAA1111', add_tags: ['ethics'] },
+            { item_id: library === GROUP ? 'g12345-BBBB2222' : 'u-BBBB2222', remove_tags: ['Ethics'] },
+        ] };
+        const expected = suppressed ? undefined : [{
+            tag: 'ethics', library_ref: 'u', existing: ['Ethics'],
+            existing_details: [{ name: 'Ethics', items: 1, automatic: false }],
+        }];
+
+        const validation = await validateItemChangesAction('edit_item_tags', request(data));
+        expect(validation.valid).toBe(true);
+        expect(validation.item_edit_preview?.similar_tags).toEqual(expected);
+
+        const result = await applyItemChanges('edit_item_tags', data, context());
+        expect(result).toMatchObject({ items_modified: present ? 2 : 1 });
+        expect('similar_existing_tags' in result ? result.similar_existing_tags : undefined).toEqual(expected);
     });
 
     it('rejects an annotation with a pointer to edit_annotations', async () => {
@@ -363,7 +423,12 @@ describe('apply edit_item_tags', () => {
             tags_removed: ['inbox'],
             // to-read already exists in the personal library (on CCCC3333).
             tags_created: [{ tag: 'Air Pollution', library_ref: `g${GROUP_ID}` }],
-            similar_existing_tags: [{ tag: 'Air Pollution', library_ref: `g${GROUP_ID}`, existing: ['air pollution'] }],
+            similar_existing_tags: [{
+                tag: 'Air Pollution',
+                library_ref: `g${GROUP_ID}`,
+                existing: ['air pollution'],
+                existing_details: [{ name: 'air pollution', items: 1, automatic: false }],
+            }],
             unchanged_items: ['u-CCCC3333'],
             skipped_items: ['u-GONE0001'],
             current_state: {

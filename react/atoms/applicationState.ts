@@ -22,7 +22,7 @@ import {
     IndexingStatus,
     SpecialCollectionType,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import { currentReaderAttachmentAtom, readerTextSelectionAtom, stagedReaderActionContextAtom } from './messageComposition';
+import { currentReaderAttachmentAtom, stagedReaderActionContextAtom } from './messageComposition';
 import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 import type { TableState } from '@beaver/agent-core/types/attachments/apiTypes';
 import { selectedTableTabItemID } from '../../src/ui/tableTabContextPane';
@@ -97,20 +97,8 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
     const contentKind = staged?.location?.contentKind ?? (reader?.type === 'pdf' || reader?.type === 'epub' || reader?.type === 'snapshot'
         ? reader.type
         : undefined);
-    let currentTextSelection = staged ? staged.selection : get(readerTextSelectionAtom);
-
-    // `current_page` is the viewport page; a selection reports its own page.
-    let currentPage = staged
-        ? staged.location?.currentPage ?? staged.selection?.page ?? null
-        : reader ? getCurrentPage(reader) : null;
-    if (contentKind === 'epub') {
-        if (!staged) currentPage = getEpubReaderPage(reader);
-        if (currentTextSelection) {
-            // EPUB selection locations are section-based; keep page context at
-            // the reader level.
-            currentTextSelection = { text: currentTextSelection.text };
-        }
-    }
+    const currentPage = staged ? staged.location?.currentPage ?? null
+        : !reader ? null : contentKind === 'epub' ? getEpubReaderPage(reader) : getCurrentPage(reader);
 
     return {
         library_id: readerAttachment.libraryID,
@@ -118,7 +106,6 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
         library_ref: libraryRefForLibraryID(readerAttachment.libraryID) ?? undefined,
         current_page: currentPage,
         ...(contentKind && { content_kind: contentKind }),
-        ...(currentTextSelection && { text_selection: currentTextSelection })
     } as ReaderState;
 }
 

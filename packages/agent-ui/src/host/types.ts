@@ -5,7 +5,7 @@ import type { Citation, PartLocation } from '@beaver/agent-core/types/citations'
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import type { ToolCallPart, AgentRun, AgentRunStatus, MessageSearchFilters } from '@beaver/agent-core/agents/types';
-import type { MessageAttachment, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { MessageAttachment, QuoteAttachment, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { MenuPosition, SearchMenuCloseReason } from '../primitives/SearchMenu';
 import type { MenuItem } from '../primitives/ContextMenu';
 import type { AddSourcesMenuHandle, AddSourcesQuerySource } from '../composer/useAddSourcesMenu';
@@ -179,6 +179,8 @@ export interface NavigationHost {
     activateCitation(activation: CitationActivation): void | Promise<void>;
     /** Open a library item's best attachment (PDF/etc.) or note in the host viewer. */
     openSource(ref: ZoteroItemReference): void | Promise<void>;
+    /** Open a quote's source and reveal the captured range when available. */
+    openQuote?(quote: QuoteAttachment): void | Promise<void>;
     /** Open the referenced annotation in the reader, scrolled to its location. */
     openAnnotation(ref: ZoteroItemReference): void | Promise<void>;
     /** Open the reader at a find_in_attachments match and highlight it. */
@@ -787,6 +789,8 @@ export interface ComponentsHost {
      * package's generic document icon.
      */
     itemTypeIcon(props: { itemType: string; className?: string }): ReactNode;
+    /** Native remove glyph for editable chips. Defaults to the shared close icon. */
+    chipRemoveIcon?(): ReactNode;
     /**
      * Render the icon for the reveal-in-library action, i.e. the glyph for
      * {@link NavigationHost.revealInLibrary}. Split from the shared icon set

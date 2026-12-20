@@ -6,13 +6,10 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ContentKind } from '@beaver/agent-core/types/zotero';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { ANNOTATION_ICON_BY_TYPE, ANNOTATION_TEXT_BY_TYPE } from '../../../utils/annotationDisplay';
-import type { ValidAnnotationType, ExternalFileContentKind, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
-import { ChipWithPopup, type ChipPopupContent, type ChipPopupSubtitle } from '@beaver/agent-ui/chat/ChipPopup';
+import type { QuoteAttachment, ValidAnnotationType, ExternalFileContentKind, ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { ChipPopupContent, ChipPopupSubtitle } from '@beaver/agent-ui/chat/ChipPopup';
 import { collectionMenuItems } from '@beaver/agent-ui/chat/useItemContextMenu';
-import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
-import { useRemoveContextMenu } from '../../../hooks/useRemoveContextMenu';
-import { ChipButton } from './ChipButton';
-import { ChipRemovableIcon } from './ChipRemovableIcon';
+import { ChipShell, PaperChip, QuoteChip as QuoteChipView, type ChipRemoveConfig } from '@beaver/agent-ui/chat/AttachmentChip';
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 
 const MAX_CHIP_TEXT_LENGTH = 30;
@@ -73,17 +70,7 @@ const tableChipIcon = (
     </span>
 );
 
-const MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH = 160;
-
-/**
- * Makes a chip removable. Passed only while the parent message is being
- * edited; omitted, the chip is the read-only history affordance.
- */
-export interface ChipRemoveConfig {
-    onRemove: () => void;
-    /** Omitted when there is nothing else to remove. */
-    onRemoveAll?: () => void;
-}
+const MAX_PASSAGE_PREVIEW_LENGTH = 160;
 
 function attachmentIconName(contentKind?: ContentKind | ExternalFileContentKind | null): string {
     switch (contentKind) {
@@ -101,75 +88,40 @@ function attachmentIconName(contentKind?: ContentKind | ExternalFileContentKind 
     }
 }
 
-/**
- * Shared chip body. `remove` adds the hover "x" and the Remove context menu;
- * `itemRef` adds the host's item menu (show in library, open, show file) and
- * `menuItems` fixed entries for objects that are not items.
- */
-function ChipShell({
-    icon,
-    label,
-    trailing,
-    popup,
-    onClick,
-    remove,
-    itemRef,
-    menuItems,
-    invalid = false,
-}: {
-    icon: React.ReactNode;
-    label: string;
-    trailing?: React.ReactNode;
-    popup?: ChipPopupContent | null;
-    onClick?: () => void;
-    remove?: ChipRemoveConfig;
-    itemRef?: ZoteroItemReference;
-    menuItems?: MenuItem[];
-    /** Marks a source that cannot be used: red outline and label. */
-    invalid?: boolean;
-}) {
-    const { isRemoveMenuOpen, contextMenuHandlers, removeHandlers, removeMenu } = useRemoveContextMenu({
-        onRemove: () => remove?.onRemove(),
-        onRemoveAll: remove?.onRemoveAll,
-        canEdit: Boolean(remove),
-        itemRef,
-        extraMenuItems: menuItems,
-    });
-
-    const button = (
-        <ChipButton onClick={onClick} className={invalid ? 'border-red' : ''} {...contextMenuHandlers}>
-            {remove ? (
-                <ChipRemovableIcon
-                    normalIcon={icon}
-                    removeHandlers={removeHandlers}
-                    removeMenuOpen={isRemoveMenuOpen}
-                />
-            ) : (
-                icon
-            )}
-            <span className={`truncate${invalid ? ' font-color-red' : ''}`} dir="auto">{label}</span>
-            {trailing}
-        </ChipButton>
-    );
-
-    return (
-        <>
-            {popup ? (
-                <ChipWithPopup popup={popup} suppressed={isRemoveMenuOpen}>
-                    {button}
-                </ChipWithPopup>
-            ) : (
-                button
-            )}
-            {removeMenu}
-        </>
-    );
-}
-
 /** The trailing glyph that marks a chip as a search filter rather than an attachment. */
 const filterGlyph = (
     <CSSIcon name="filter" className="icon-16 scale-60 mt-015 -ml-1" style={{ fill: 'var(--fill-tertiary)' }} />
 );
+
+/** Live passages become durable quotes when clicked or submitted. */
+export function QuoteChip({ quote, onAttach, remove }: {
+    quote: QuoteAttachment;
+    onAttach?: () => void;
+    remove?: ChipRemoveConfig;
+}) {
+    const parent = quote.parent_item;
+    // Prefer the file's own label over the placeholder for an unnamed parent.
+    const source = parent?.display_name?.trim().replace(/^Unknown Author(?: \d{4})?$/, '')
+        || parent?.title?.trim() || quote.attachment?.title?.trim() || quote.attachment?.filename?.trim()
+        || (quote.content_kind === 'snapshot' ? 'Snapshot' : quote.content_kind.toUpperCase());
+    const navigation = getHost().navigation;
+    return (
+        <QuoteChipView
+            text={quote.text}
+            source={source}
+            page={quote.page_label || quote.page}
+            onAttach={onAttach}
+            open={navigation && {
+                label: quote.position ? 'Show quote in document' : 'Open source document',
+                onClick: () => {
+                    if (navigation.openQuote) void navigation.openQuote(quote);
+                    else void navigation.openSource(quote.source);
+                },
+            }}
+            remove={remove}
+        />
+    );
+}
 
 export function ItemChip({
     label,
@@ -189,22 +141,17 @@ export function ItemChip({
     remove?: ChipRemoveConfig;
 }) {
     const iconName = isAttachment ? attachmentIconName(contentKind) : itemType || 'document';
-    const displayName = label || (isAttachment ? 'Attachment' : 'Item');
+    const navigation = getHost().navigation;
     return (
-        <ChipShell
-            icon={
-                <span className="scale-80">
-                    <CSSItemTypeIcon itemType={iconName} />
-                </span>
-            }
-            label={truncateText(displayName, MAX_CHIP_TEXT_LENGTH)}
-            popup={{
-                icon: <CSSItemTypeIcon itemType={iconName} className="scale-90" />,
-                title: displayName,
-                subtitle,
-                action: { icon: LibraryIcon, label: 'Reveal in library' },
+        <PaperChip
+            label={label || (isAttachment ? 'Attachment' : 'Item')}
+            iconName={iconName}
+            subtitle={subtitle}
+            action={navigation && {
+                icon: LibraryIcon,
+                label: 'Reveal in library',
+                onClick: () => navigation.revealInLibrary(itemRef),
             }}
-            onClick={() => getHost().navigation?.revealInLibrary(itemRef)}
             remove={remove}
             itemRef={itemRef}
         />
@@ -249,7 +196,7 @@ export function buildAnnotationChipPopup({
 }): ChipPopupContent {
     const icon = ANNOTATION_ICON_BY_TYPE[annotationType] || ZOTERO_ICONS.ANNOTATION;
     const typeLabel = ANNOTATION_TEXT_BY_TYPE[annotationType] || 'Annotation';
-    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_ANNOTATION_TOOLTIP_TEXT_LENGTH) : '';
+    const tooltipText = title ? truncateText(title.replace(/\s+/g, ' ').trim(), MAX_PASSAGE_PREVIEW_LENGTH) : '';
     return {
         icon: <ZoteroIcon icon={icon} size={16} style={color ? { color } : undefined} />,
         title: typeLabel,

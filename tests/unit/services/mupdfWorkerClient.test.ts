@@ -2337,7 +2337,7 @@ describe('MuPDFWorkerClient call timing', () => {
         const first = client.extractSerialized(new Uint8Array([1]), extractArgs, undefined, firstTiming);
         worker.replyToLast({ ok: true, result: serialized, startedAt: 1_100, opMs: 40 });
         await first;
-        expect(firstTiming).toEqual({ workerState: 'first_extract', clientQueueMs: 0, startMs: 0, queueMs: 0, opMs: 40 });
+        expect(firstTiming).toEqual({ residentDocument: 'unused', workerState: 'first_extract', clientQueueMs: 0, startMs: 0, queueMs: 0, opMs: 40 });
 
         // A failed op still reports its times.
         const failedTiming: WorkerCallTiming = {};
@@ -2345,6 +2345,40 @@ describe('MuPDFWorkerClient call timing', () => {
         worker.replyToLast({ ok: false, error: { name: 'Error', message: 'boom' }, startedAt: 1_105, opMs: 3 });
         await expect(failed).rejects.toThrow('boom');
         expect(failedTiming).toMatchObject({ workerState: 'warm', queueMs: 5, opMs: 3 });
+    });
+
+    it.each(['reused', 'miss'] as const)('tracks resident extraction per call before the final reply (%s)', async (outcome) => {
+        const client = getMuPDFWorkerClient();
+        const bytes = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+        const count = client.getPageCount(bytes);
+        const worker = MockWorker.instances[0];
+        await vi.advanceTimersByTimeAsync(0);
+        worker.replyToLast({ ok: true, result: { count: 1 }, residentKey: 'k' });
+        await count;
+
+        const timing: WorkerCallTiming = {};
+        const pending = client.extractSerialized(bytes, extractArgs, undefined, timing);
+        await vi.advanceTimersByTimeAsync(0);
+        const { id, reportStart } = worker.opCall(1)[0];
+        expect(reportStart).toBe(true);
+        expect(timing.active?.phase).toBe('worker_queue');
+        expect(timing.residentDocument).toBeUndefined();
+        if (outcome === 'miss') {
+            worker.onmessage?.({ data: { kind: 'opStarted', id, startedAt: 1002, resident: false } });
+            await vi.advanceTimersByTimeAsync(7);
+            worker.replyToLast({ ok: false, error: { name: 'DocumentNotResidentError' } });
+            expect(worker.opCall(2)[0].args.pdfData).toBe(bytes);
+            expect(worker.opCall(2)[0].reportStart).toBe(true);
+        }
+        worker.onmessage?.({ data: { kind: 'opStarted', id, startedAt: 1010, resident: outcome === 'reused' } });
+        expect(client.inFlight).toBe(1);
+        // A miss waited 2 ms on the first post and 3 on the second.
+        expect(timing).toMatchObject({ residentDocument: outcome, active: { phase: 'running', since: 1010 }, queueMs: outcome === 'miss' ? 5 : 10 });
+        worker.replyToLast({ ok: true, result: serialized, startedAt: 1010, opMs: 40 });
+        await pending;
+        expect(timing.active).toBeUndefined();
+        expect(timing.queueMs).toBe(outcome === 'miss' ? 5 : 10);
+        expect(timing.residentDocument).toBe(outcome);
     });
 
     it('reports the wait in the work queue behind an earlier op', async () => {

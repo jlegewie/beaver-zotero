@@ -18,7 +18,7 @@ vi.mock('@beaver/agent-ui/chat/Citation', () => ({
 
 import { FIND_HIT_ATTR, FIND_HIT_CLASS, FindQueryProvider } from '@beaver/agent-ui/chat/findContext';
 import MarkdownRenderer from '../../../react/components/messages/MarkdownRenderer';
-import { renderContentWithSlashPills } from '../../../react/components/agentRuns/slashCommandRendering';
+import { renderContentWithSlashPills } from '@beaver/agent-ui/chat/slashCommandRendering';
 import type { PromptAction } from '@beaver/agent-core/agents/types';
 
 const CONTENT = 'The **quick** brown fox\n\njumps over the quick dog';

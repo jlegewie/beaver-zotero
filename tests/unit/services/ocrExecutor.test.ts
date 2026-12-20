@@ -48,6 +48,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 const libraryScope = vi.hoisted(() => ({ initialized: true, searchableIds: [1] }));
 import { DocumentExtractExecutor } from '../../../src/services/backgroundQueue/documentExtractExecutor';
+import { logger } from '@beaver/agent-core/platform/logger';
 import { OcrExecutor } from '../../../src/services/backgroundQueue/ocrExecutor';
 import { ocrApiClient } from '../../../src/services/ocr/ocrApiClient';
 import {
@@ -307,6 +308,110 @@ describe('OcrExecutor', () => {
         expect(ctx.runOnMuPDFWorker).toHaveBeenCalledOnce();
         expect(dbStub.clearDocumentProcessingFailure).toHaveBeenCalledWith('hash123', 'ocr', OCR_ENGINE_VERSION);
         expect(outcome).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+    });
+
+    describe('interactive batch results', () => {
+        const read = { ...record, payload: { on_read: true, request_context: 'interactive' } };
+        const url = 'https://gcs/result?signature=PRIVATE_TEST_MARKER';
+        let generation: number;
+
+        beforeEach(async () => {
+            vi.useFakeTimers();
+            generation = 1;
+            Object.assign(Zotero.Beaver, {
+                hasOcrAccess: false, hasOcrEntitlement: true, ocrConsented: true,
+                account: { getGeneration: () => generation, getSnapshot: () => ({ session: { user: { id: 'test' } } }) },
+            });
+            api.requestOcr.mockResolvedValue({ status: 'queued', job_id: 'job' });
+            api.status.mockResolvedValue({ status: 'completed', get_url: 'https://gcs/fresh' });
+            fakePoller.poll.mockResolvedValue({ kind: 'completed', getUrl: url });
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'defer', reason: 'ocr_polling' });
+            await executor.drainTracks();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('reuses once without a status call or logging the signed URL', async () => {
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+            expect(api.status).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(mockedGet).toHaveBeenCalledWith(url, expect.objectContaining({ retries: 0 }));
+            const logs = vi.mocked(logger).mock.calls.map(([message]) => message).join('\n');
+            expect(logs).toContain('"reused":true');
+            expect(logs).not.toContain('PRIVATE_TEST_MARKER');
+            expect(JSON.stringify(dbStub.releaseBackgroundJob.mock.calls)).not.toContain(url);
+        });
+
+        it('keeps the live poll result when the same row is claimed again before completion', async () => {
+            await executor.suspend();
+            let complete!: () => void;
+            fakePoller.poll.mockClear().mockReturnValueOnce(new Promise(resolve => {
+                complete = () => resolve({ kind: 'completed', getUrl: url });
+            }));
+            api.status.mockResolvedValueOnce({ status: 'queued' });
+            expect((await executor.execute(read, makeCtx())).kind).toBe('defer');
+            expect((await executor.execute(read, makeCtx())).kind).toBe('defer');
+            expect(fakePoller.poll).toHaveBeenCalledOnce();
+            complete();
+            await executor.drainTracks();
+            expect((await executor.execute(read, makeCtx())).kind).toBe('complete');
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet).toHaveBeenCalledWith(url, expect.objectContaining({ retries: 0 }));
+        });
+
+        it('refreshes a rejected URL through authenticated status only once', async () => {
+            mockedGet.mockRejectedValueOnce(new Error('expired'));
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual([url, 'https://gcs/fresh']);
+            expect(api.requestOcr).toHaveBeenCalledOnce();
+        });
+
+        it('uses authenticated status when the result URL expires', async () => {
+            await vi.advanceTimersByTimeAsync(30_001);
+            await executor.execute(read, makeCtx());
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/fresh']);
+        });
+
+        it('releases the row after an account change without using its URL or job ID', async () => {
+            generation++;
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+            expect(mockedGet).not.toHaveBeenCalled();
+            expect(api.status).not.toHaveBeenCalled();
+        });
+
+        it('drops the signed URL and its expiry timer on suspension', async () => {
+            await executor.suspend();
+            expect(vi.getTimerCount()).toBe(0);
+            api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/new' });
+            await executor.execute(read, makeCtx());
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/new']);
+        });
+
+        it('rejects a changed file before reusing a signed result', async () => {
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(1, 'AAAAAAAA');
+            vi.mocked(Zotero.Items.getByLibraryAndKeyAsync).mockResolvedValue({ ...item, attachmentHash: 'changed' } as any);
+            dbStub.getAttachmentProcessingState.mockResolvedValue({
+                fileHash: 'changed', extractStatus: 'done', ocrStatus: 'needed',
+            });
+            api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/other' });
+            await executor.execute(read, makeCtx());
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/other']);
+            expect(api.status).not.toHaveBeenCalled();
+        });
+
+        it('does not refresh after revocation during download', async () => {
+            mockedGet.mockImplementationOnce(async () => {
+                (Zotero.Beaver as any).ocrConsented = false;
+                throw new Error('expired');
+            });
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+            expect(api.status).not.toHaveBeenCalled();
+            expect(mockedReextract).not.toHaveBeenCalled();
+        });
     });
 
     it('uploads, confirms, defers (slot-free), then finishes on re-claim (pending)', async () => {

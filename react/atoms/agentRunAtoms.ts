@@ -12,7 +12,7 @@ import { atom, Getter, Setter } from 'jotai';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
-import { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import { MAX_QUOTE_TEXT_BYTES, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { ZoteroCollection } from '@beaver/agent-core/types/zotero';
 import { isAnnotationAttachment, isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
 import { AgentRun, BeaverAgentPrompt, MessageSearchFilters, PromptAction, PromptOrigin, ToolRequest } from '@beaver/agent-core/agents/types';
@@ -40,6 +40,7 @@ import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { completeCreditsFirstRunAtom } from './firstRun';
 import {
     readComposerDraft,
+    liveQuoteAtom,
     createDefaultMessageFilters,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom, currentMessageViewsAtom,
@@ -182,6 +183,8 @@ export function captureSend(get: Getter, message: string, fromComposer?: boolean
     const port = getSessionPort();
     const inputs = readSendInputs(get, ownsBox);
     // The draft that goes back excludes the items the send excludes.
+    const live = ownsBox ? get(liveQuoteAtom) : null;
+    if (live) composer.quotes = [...composer.quotes, live];
     const rejected = rejectedItemsOf(inputs);
     const kept = rejected.length ? { ...composer, items: composer.items.filter((item) => !rejected.includes(item)) } : composer;
     return {
@@ -205,6 +208,7 @@ function messageOnly(composer: ComposerDraft, message: string): ComposerDraft {
         pills: [],
         pendingPills: [],
         readerAction: null,
+        quotes: [],
         items: [],
         collections: [],
         views: [],
@@ -274,6 +278,19 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (get(messagesOnTheirWayAtom).has(chat)) {
         logger('sendWSMessageAtom: Blocked - a message of this chat is already on its way', 1);
         return false;
+    }
+    // Match the server's per-message UTF-8 budget. Keep the complete draft,
+    // including the current selection, so the user chooses what to shorten.
+    if (ticket.draft.quotes.length) {
+        const encoder = new TextEncoder();
+        const bytes = ticket.draft.quotes.reduce((sum, quote) => sum + encoder.encode(quote.text).length, 0);
+        if (bytes > MAX_QUOTE_TEXT_BYTES) {
+            set(addPopupMessageAtom, {
+                type: 'warning', title: 'Quoted text exceeds 64,000 bytes',
+                text: 'Shorten the selection or remove a quote before sending.', expire: true,
+            });
+            return false;
+        }
     }
     set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, ticket));
     // Restored text in the box goes with an owning message; otherwise the box stays followed.
@@ -548,6 +565,17 @@ const sendWSMessage = async (
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
         attachments = await processImageAnnotations(attachments);
         assertSendGoesOn(ticket);
+
+        // The ticket freezes the exact passages shown at Send, including live text.
+        const quotes = ticket.draft.quotes;
+        if (quotes.some(q => !isTargetInLibraries(q.source, searchableLibraryIds))) {
+            composerSet(addPopupMessageAtom, {
+                type: 'error', title: 'Quote unavailable',
+                text: 'Remove quotes from unavailable or excluded libraries before sending.', expire: true,
+            });
+            return;
+        }
+        attachments.push(...quotes);
 
         // Add collection attachments if set
         const messageCollections = inputs.collections

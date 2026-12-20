@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { backgroundProcessingStatusAtom, type BackgroundProcessingStatus } from '../../../react/atoms/backgroundProcessing';
 import { cloudConsentAtom, hasSearchIndexAccessAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
 import BackgroundProcessingSection from '../../../react/components/preferences/BackgroundProcessingSection';
+import { OCR_CONSENT_DISCLOSURE } from '../../../react/components/cloudFeatures/cloudFeatures';
 
 const { refresh, prefs, prepareCache, access } = vi.hoisted(() => ({
     refresh: vi.fn().mockResolvedValue(undefined),
@@ -733,7 +734,7 @@ it('offers "Read scanned PDFs" to accounts that may OCR and saves the answer on 
         expect(container.textContent).not.toContain('Read scanned PDFs');
         await act(async () => store.set(ocrOnReadStateAtom as any, 'needs_consent'));
         expect(container.textContent).toContain('Read scanned PDFs');
-        expect(container.textContent).toContain('When Beaver reads a scanned PDF, it uploads the file');
+        expect(container.textContent).toContain(OCR_CONSENT_DISCLOSURE);
         expect(container.textContent).toContain('Works for scans of up to 500 pages.');
         expect(container.textContent).toContain('Powered by Datalab');
         const toggle = container.querySelector('input[aria-label="Read scanned PDFs"]') as HTMLInputElement;

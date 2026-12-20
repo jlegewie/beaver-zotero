@@ -206,10 +206,11 @@ describe('OcrStatusPoller while a read waits for OCR', () => {
         (globalThis as any).Zotero.Beaver = undefined;
     });
 
-    it('keeps polling every OCR_POLL_INTERACTIVE_MS while a read waits', async () => {
+    it('accelerates short reads, then returns to two seconds and backs off after the wait', async () => {
         const poller = new OcrStatusPoller();
         api.statusBatch.mockResolvedValue({ jobs: [{ job_id: 'a', status: 'queued' }] });
-        (globalThis as any).Zotero.Beaver = { ocrCompletions: { hasWaiters: () => true } };
+        let waiting = true;
+        (globalThis as any).Zotero.Beaver = { ocrCompletions: { hasWaiters: () => waiting } };
         void poller.poll('a', { deadline: FAR, signal: signal() }).catch(() => undefined);
         await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
         expect(api.statusBatch).toHaveBeenCalledTimes(1);
@@ -217,6 +218,17 @@ describe('OcrStatusPoller while a read waits for OCR', () => {
             await vi.advanceTimersByTimeAsync(OCR_POLL_INTERACTIVE_MS);
             expect(api.statusBatch).toHaveBeenCalledTimes(tick);
         }
+        await vi.advanceTimersByTimeAsync(3_000); // 12.5 seconds
+        expect(api.statusBatch).toHaveBeenCalledTimes(8);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(api.statusBatch).toHaveBeenCalledTimes(8);
+        waiting = false;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(9);
+        await vi.advanceTimersByTimeAsync(OCR_POLL_MAX_MS - 1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(9);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(10);
     });
 
     it('brings a backed-off poll forward when a read starts waiting', async () => {

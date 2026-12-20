@@ -9,8 +9,6 @@ import { OrganizeItemsPreview } from './OrganizeItemsPreview';
 import { ItemEditsActionPreview } from './ItemEditsActionPreview';
 import { CreateItemsPreview } from './CreateItemsPreview';
 import { ImportItemsPreview } from './ImportItemsPreview';
-import { ConfirmExtractionPreview } from './ConfirmExtractionPreview';
-import { ConfirmExternalSearchPreview } from './ConfirmExternalSearchPreview';
 import { EditNotePreview } from '../../../components/agentRuns/EditNotePreview';
 import { CreateNotePreview } from './CreateNotePreview';
 import { ManageTagsPreview } from './ManageTagsPreview';
@@ -302,27 +300,26 @@ export const ActionPreview: React.FC<{
         );
     }
 
-    if (toolName === 'confirm_extraction' || previewData.actionType === 'confirm_extraction') {
+    // Older servers asked per tool. A stored proposal is neither a current quote nor a receipt.
+    const extraction = toolName === 'confirm_extraction' || previewData.actionType === 'confirm_extraction';
+    if (extraction || toolName === 'confirm_external_search' || previewData.actionType === 'confirm_external_search') {
+        const { attachment_count: count, label, total_credits: total, extra_credits: extra } = previewData.actionData;
+        const operation = extraction
+            ? (count > 0 ? `extraction from ${count} file${count === 1 ? '' : 's'}` : 'extraction')
+            : 'literature search';
+        const declined = status === 'rejected' || status === 'undone';
+        const decision = status === 'applied' ? 'Approved' : declined ? 'Declined' : 'Requested';
+        const hasTotal = Number.isFinite(total) && total > 0;
+        const quoted = hasTotal ? total : extra;
         return (
-            <ConfirmExtractionPreview
-                attachmentCount={previewData.actionData.attachment_count ?? 0}
-                extraCredits={previewData.actionData.extra_credits ?? 0}
-                totalCredits={previewData.actionData.total_credits ?? 0}
-                includedFree={previewData.actionData.included_free ?? 0}
-                label={previewData.actionData.label}
-                status={status}
-            />
-        );
-    }
-
-    if (toolName === 'confirm_external_search' || previewData.actionType === 'confirm_external_search') {
-        return (
-            <ConfirmExternalSearchPreview
-                extraCredits={previewData.actionData.extra_credits ?? 0}
-                totalCredits={previewData.actionData.total_credits ?? 0}
-                label={previewData.actionData.label}
-                status={status}
-            />
+            <div className={`confirm-extraction-preview overflow-hidden ${declined ? 'opacity-60' : ''}`}>
+                <div className="px-3 py-3 text-sm font-color-secondary">
+                    {decision} {operation}{label ? ` — ${label}` : ''}.
+                    {status === 'awaiting' && Number.isFinite(quoted) && quoted > 0 && (
+                        <> Earlier pricing applies. Up to <strong>{quoted} credit{quoted === 1 ? '' : 's'}</strong> {hasTotal ? 'in total' : 'extra'}.</>
+                    )}
+                </div>
+            </div>
         );
     }
 

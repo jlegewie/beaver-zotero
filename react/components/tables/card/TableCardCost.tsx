@@ -5,6 +5,7 @@ import { balanceAfterCommitted, type TableFillPricing } from '@beaver/agent-core
 import { costBreakdown, costNotice, costReceipt } from '@beaver/agent-core/run-state/tableCardDraft';
 import {
     balanceShortfall,
+    FILL_CHARGE_NOTE,
     creditsActionLabel,
     creditsText,
     type AffordablePart,
@@ -290,6 +291,7 @@ export const TableCardReceipt: React.FC<TableCardReceiptProps> = ({ cost, upperB
                     aria-label="How this is priced"
                     style={position ? { bottom: position.bottom, right: position.right } : { visibility: 'hidden' }}
                 >
+                    <strong>{upperBound ? 'Estimated fill total' : 'Total for all items'} · {whole.credits}</strong>
                     <div className="table-card-pricing-rows">
                         {costBreakdown(cost, prices).map((row) => (
                             <React.Fragment key={row.label}>
@@ -300,7 +302,8 @@ export const TableCardReceipt: React.FC<TableCardReceiptProps> = ({ cost, upperB
                         ))}
                     </div>
                     <p className="table-card-pricing-note">
-                        {upperBound ? 'An estimate. Charged per item as it is filled.' : 'Charged per item as it is filled.'}
+                        {part && <>Filling {papers} costs {credits}. </>}
+                        {FILL_CHARGE_NOTE}
                     </p>
                 </div>
             )}

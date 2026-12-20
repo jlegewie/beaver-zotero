@@ -1,4 +1,5 @@
 import type { MergeItemsProposedData, MergeItemsResultData } from '../../protocol/duplicates';
+import type { ItemEditPreviewSimilarTag } from '../../protocol/agentProtocol';
 import type {
     AnnotationProposedData,
     AnnotationResultData
@@ -233,7 +234,7 @@ export interface OrganizeItemsResultData {
      * Tags this write created that differ from tags already in their library
      * only in case, spacing, hyphens or a plural ending. Advisory.
      */
-    similar_existing_tags?: Array<{ tag: string; library_ref: string | null; existing: string[] }>;
+    similar_existing_tags?: ItemEditPreviewSimilarTag[];
     /**
      * Added tags that did not exist in their library before this write; an
      * empty list means every added tag already existed. Absent when no tag was
@@ -303,7 +304,7 @@ export interface EditItemTagsResultData extends ItemEditsResultBase {
     tags_removed?: string[];
     /** Added tags new to their library; [] when every added tag existed; absent when none was added or the lookup failed. */
     tags_created?: Array<{ tag: string; library_ref: string | null }>;
-    similar_existing_tags?: Array<{ tag: string; library_ref: string | null; existing: string[] }>;
+    similar_existing_tags?: ItemEditPreviewSimilarTag[];
     /** Execute-time tags of every touched item: the undo source. */
     current_state?: Record<string, { tags: string[] }>;
 }

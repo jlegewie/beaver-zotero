@@ -47,6 +47,7 @@ export class PdfRequestWorker implements WorkerClientRunner {
     private resolvedSlot: PDFWorkerSlotName | null = null;
     private skip: OverflowSkipReason | null = null;
     private waitedMs = 0;
+    private routingSince?: number;
     private outstanding = 0;
     private closed = false;
 
@@ -64,7 +65,11 @@ export class PdfRequestWorker implements WorkerClientRunner {
 
     /** Time spent waiting for a worker before the first op, ms. */
     get routeWaitMs(): number {
-        return this.waitedMs;
+        return this.waitedMs + (this.routingSince === undefined ? 0 : Date.now() - this.routingSince);
+    }
+
+    get waitingForRoute(): boolean {
+        return this.routingSince !== undefined;
     }
 
     /**
@@ -111,9 +116,13 @@ export class PdfRequestWorker implements WorkerClientRunner {
             : undefined;
         let route: InteractiveWorkerRoute | null = null;
         if (router) {
-            const startedAt = Date.now();
-            route = await router.acquire({ signal, affinityKey: this.opts.affinityKey });
-            this.waitedMs += Date.now() - startedAt;
+            this.routingSince = Date.now();
+            try {
+                route = await router.acquire({ signal, affinityKey: this.opts.affinityKey });
+            } finally {
+                this.waitedMs += Date.now() - this.routingSince;
+                this.routingSince = undefined;
+            }
         }
         const slot = route?.slot ?? this.opts.workerName;
         let client: MuPDFWorkerClient;

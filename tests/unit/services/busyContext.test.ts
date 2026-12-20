@@ -124,12 +124,31 @@ describe('getBusyContext write queue', () => {
         });
     });
 
+    it.each([
+        [true, { busy_sync: 0, sync_waiting_on_hold: 1 }],
+        [false, { busy_sync: 1, sync_waiting_on_hold: 0 }],
+    ])('reports a Zotero sync waiting for Beaver\'s hold (%s) apart from a running one', (waiting, expected) => {
+        const runner = (Zotero as any).Sync.Runner;
+        (Zotero as any).Sync.Runner = { syncInProgress: true };
+        (Zotero as any).Beaver.syncPause = {
+            isSyncPaused: () => true,
+            isSyncWaitingOnHold: () => waiting,
+            getState: () => ({ paused: true, owners: [], zoteroHoldTaken: true, syncWaitingOnHold: waiting }),
+        };
+        try {
+            expect(getBusyContext()).toMatchObject({ sync_paused: 1, ...expected });
+        } finally {
+            (Zotero as any).Sync.Runner = runner;
+        }
+    });
+
     it('reads zero when the queue is idle or the services are missing', () => {
         expect(getBusyContext()).toMatchObject({
             mutation_active: 0,
             mutation_active_ms: 0,
             mutation_pending: 0,
             sync_paused: 0,
+            sync_waiting_on_hold: 0,
         });
     });
 });

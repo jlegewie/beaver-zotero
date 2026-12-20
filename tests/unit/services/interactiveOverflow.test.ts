@@ -80,6 +80,27 @@ describe('InteractiveOverflow routing', () => {
         });
     });
 
+    it('serves waiting reads ahead of OCR and removes an aborted OCR waiter', async () => {
+        const hot = await overflow.acquire();
+        const busy = await overflow.acquire();
+        const controller = new AbortController();
+        const op = vi.fn(async () => 'ok');
+        const cancelled = overflow.runOcr(op, controller.signal);
+        const waiting = overflow.runOcr(op, new AbortController().signal);
+        const read = overflow.acquire();
+        controller.abort();
+        await expect(cancelled).rejects.toMatchObject({ name: 'WorkerAbortError' });
+        busy.release();
+        const next = await read;
+        expect(next.slot).toBe('background');
+        expect(op).not.toHaveBeenCalled();
+        next.release();
+        await expect(waiting).resolves.toBe('ok');
+        expect(op).toHaveBeenCalledOnce();
+        expect(lane.isFree).toBe(true);
+        hot.release();
+    });
+
     it('uses hot while the hot worker is idle', async () => {
         const route = await overflow.acquire();
 

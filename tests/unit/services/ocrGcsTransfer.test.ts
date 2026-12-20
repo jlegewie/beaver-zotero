@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@beaver/agent-core/platform/logger';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
@@ -33,6 +34,14 @@ describe('putBytesToSignedUrl', () => {
         expect(url).toBe('https://gcs/put');
         expect(init.method).toBe('PUT');
         expect(init.headers['Content-Type']).toBe('application/pdf');
+    });
+
+    it('times a rejected fetch without logging the URL or error', async () => {
+        fetchMock.mockRejectedValue(new Error('PRIVATE_FAILURE'));
+        await expect(putBytesToSignedUrl('https://gcs/PRIVATE_URL', new Uint8Array([1]), { retries: 0 }))
+            .rejects.toBeInstanceOf(SignedUrlTransferError);
+        expect(logger).toHaveBeenCalledWith(expect.stringMatching(/^OcrTiming put .*"fetchMs":\d+,"ok":false/), 3);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('PRIVATE');
     });
 
     it('throws a SignedUrlTransferError on a non-ok response', async () => {

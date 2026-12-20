@@ -285,6 +285,8 @@ export interface ContinuationOffer {
 export interface WSRunCompleteEvent extends WSBaseEvent {
     event: 'run_complete';
     run_id: string;
+    /** Authenticated Beaver owner of the run, when supplied by the server. */
+    user_id?: string;
     usage: RunUsage | null;
     cost: number | null;
     citations: import('../types/citations').Citation[] | null;
@@ -299,9 +301,7 @@ export interface WSRunCompleteEvent extends WSBaseEvent {
      */
     continuation?: ContinuationOffer | null;
     /**
-     * @deprecated Always false. Runs are no longer paused at a turn threshold;
-     * a long run is metered and confirmed through the credit limit. Still on
-     * the wire for clients released before that change.
+     * @deprecated Always false. Retained for clients that support a turn threshold.
      */
     soft_cap_triggered?: boolean;
     /**
@@ -337,6 +337,8 @@ export interface WSParkRefusedEvent extends WSBaseEvent {
 export interface WSRunCitationsEvent extends WSBaseEvent {
     event: 'run_citations';
     run_id: string;
+    /** Authenticated Beaver owner of the run, when supplied by the server. */
+    user_id?: string;
     citations: import('../types/citations').Citation[];
     /** Site icons by host, named by web page citations' `icon_host`. */
     site_icons?: Record<string, string> | null;
@@ -1229,13 +1231,7 @@ export interface ServedAttachmentDiagnostics {
     annotations_count: number;
 }
 
-/** Response to whole-document extraction request */
-/**
- * Where a document request spent its time in the plugin, in whole
- * milliseconds. Sent on PDF success responses so backend traces can split a
- * fetch's latency between the plugin and the rest of the round trip. Stages
- * that did not run are absent.
- */
+/** PDF request timings in whole milliseconds. Failures carry only observed stages. */
 export interface WSDocumentTimings {
     /** From receiving the request to building the response. */
     total_ms: number;
@@ -1245,7 +1241,15 @@ export interface WSDocumentTimings {
      * request's extraction of the same document, or a cache entry written
      * meanwhile).
      */
-    source: 'cache' | 'extracted' | 'shared';
+    source?: 'cache' | 'extracted' | 'shared';
+    /** Stage active when the request deadline expired. */
+    timeout_phase?: 'resolve' | 'cache_lookup' | 'file_read' | 'page_count' | 'worker_route'
+        | 'client_queue' | 'worker_start' | 'worker_queue' | 'extract' | 'ocr_wait'
+        | 'cache_write' | 'diagnostics_wait';
+    /** Extraction used a resident PDF, resent bytes on a miss, or sent bytes directly. */
+    resident_document?: 'reused' | 'miss' | 'unused';
+    /** Portion of client_queue_ms spent acquiring a worker. */
+    route_wait_ms?: number;
     /** Resolving the attachment's file (local path, size, remote availability). */
     resolve_ms?: number;
     /** Document-cache lookups before extracting. */
@@ -1355,7 +1359,9 @@ export interface WSZoteroDocumentResponse {
     ocr_reason?: OcrReason | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
-    /** Where the request spent its time in the plugin (PDF success responses). */
+    /** Original PDF length in bytes, when known. */
+    source_size_bytes?: number;
+    /** Where the PDF request spent its time, including partial failure timings. */
     timings?: WSDocumentTimings | null;
     file_download?: WSFileDownloadReport | null;
 }
@@ -2644,9 +2650,20 @@ export interface ItemEditPreviewNewTag {
     library_ref: string | null;
 }
 
+/** How an existing spelling reported next to a new tag is used in its library. */
+export interface ExistingTagDetail {
+    name: string;
+    /** Distinct items in the library that carry the spelling, of any tag type. */
+    items: number;
+    /** True when no item has the spelling as a manual tag, only as an automatic (imported) one. */
+    automatic: boolean;
+}
+
 /** A new tag that differs from an existing tag of its library only in form. */
 export interface ItemEditPreviewSimilarTag extends ItemEditPreviewNewTag {
     existing: string[];
+    /** One entry per name in `existing`, in the same order. Omitted if any reported name lacks usage data. */
+    existing_details?: ExistingTagDetail[];
 }
 
 /**
@@ -2899,16 +2916,9 @@ export interface WSBatchApprovalRequest extends WSBaseEvent {
      * that predates the field.
      */
     cost_warning?: string;
-    /**
-     * Short line about the confirmation limit approving raises, shown beside
-     * the title; empty when the run has no credit ledger or the user switched
-     * confirmations off, and the chip is then hidden.
-     */
+    /** Server-provided maximum for the question, shown verbatim beside the batch title when present. */
     credit_chip: string;
-    /**
-     * The sentence the chip abbreviates, shown on hover; empty under the same
-     * conditions as the chip.
-     */
+    /** Explanation of what the maximum covers, shown on hover. */
     credit_tooltip: string;
     /** Coverage mode the card preselects */
     default_mode: BatchApprovalMode;
@@ -3229,14 +3239,17 @@ export type ExtractSchemaVersionsWire = Partial<
 /**
  * Wire shape (snake_case) identifying a Zotero install. `local_user_key` is always
  * present and unique per install — the discriminator when one Beaver account has
- * several installs connected. The rest are best-effort context/labels (`user_id`/
- * `account_name` are absent when Zotero sync is off).
+ * several installs connected. The rest are best-effort context and labels.
  *
  * `index_scope_refs` carries the install's searchable index scope — search-
  * index scope refs for libraries not excluded in Beaver Preferences.
  */
 export interface ZoteroInstanceWire {
     local_user_key: string;
+    /** True only for a confirmed signed-in sync identity, independent of automatic syncing. */
+    sync_enabled?: boolean;
+    /** Stored Zotero user ID for canonical item URIs. May persist after logout.
+     * Only use for citation provenance when `sync_enabled` is explicitly true. */
     user_id?: string;
     account_name?: string;
     device_name?: string;
@@ -3804,10 +3817,7 @@ export interface ChargingPermissions {
      */
     credit_confirm_threshold: number | null;
     /**
-     * Whether to pause a long-running run at a turn threshold, read only by a
-     * backend that predates the long-running surcharge. Omitted by this build:
-     * such a backend defaults to pausing, which is the safe direction. A
-     * current backend meters run length instead and ignores this.
+     * Legacy turn threshold. Omitted so older servers keep their default pause.
      */
     pause_long_running_agent?: boolean;
 }

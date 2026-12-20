@@ -157,7 +157,8 @@ describe('AgentService auth handshake envelope', () => {
             local_user_key: '28tUI2tp',
             account_name: 'greg.hoch',
             device_name: 'Joschas-MacBook-Pro-3',
-            data_dir: 'Zotero',
+            sync_enabled: true,
+            user_id: '42',
         };
         const auth = await captureAuthMessage(service, () =>
             service.connect(

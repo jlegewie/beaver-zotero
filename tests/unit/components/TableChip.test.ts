@@ -13,7 +13,7 @@ vi.mock('../../../react/components/icons/icons', () => ({ Icon: () => null, CSSI
 vi.mock('../../../react/components/icons/ZoteroIcon', () => ({ ZoteroIcon: () => null, ZOTERO_ICONS: {} }));
 vi.mock('../../../react/utils/annotationDisplay', () => ({ ANNOTATION_ICON_BY_TYPE: {}, ANNOTATION_TEXT_BY_TYPE: {} }));
 vi.mock('@beaver/agent-ui/chat/useItemContextMenu', () => ({ collectionMenuItems: () => [] }));
-vi.mock('../../../react/hooks/useRemoveContextMenu', () => ({ useRemoveContextMenu: () => ({ isRemoveMenuOpen: false, contextMenuHandlers: {}, removeHandlers: {}, removeMenu: null }) }));
+vi.mock('@beaver/agent-ui/chat/useRemoveContextMenu', () => ({ useRemoveContextMenu: () => ({ isRemoveMenuOpen: false, contextMenuHandlers: {}, removeHandlers: {}, removeMenu: null }) }));
 // The hover card renders its status into an attribute so the test can read it without hovering.
 vi.mock('@beaver/agent-ui/chat/ChipPopup', () => ({
     ChipWithPopup: ({ children, popup }: any) => React.createElement('span', {
@@ -21,7 +21,7 @@ vi.mock('@beaver/agent-ui/chat/ChipPopup', () => ({
         'data-popup-action': popup.action?.label ?? '',
     }, children),
 }));
-vi.mock('../../../react/components/agentRuns/requestChips/ChipButton', () => ({ ChipButton: ({ children, ...props }: any) => React.createElement('button', props, children) }));
+vi.mock('@beaver/agent-ui/chat/ChipButton', () => ({ ChipButton: ({ children, ...props }: any) => React.createElement('button', props, children) }));
 import { TableChip } from '../../../react/components/agentRuns/requestChips/RequestChipPrimitives';
 
 function render(props: React.ComponentProps<typeof TableChip>) {

@@ -18,7 +18,7 @@ import { filterTablesByTitle, useHistoryKind, useHistoryListMode, useTablesForIt
 import HistoryKindToggle from '../tableList/HistoryKindToggle';
 import HistoryListBody from '../history/HistoryListBody';
 import ThreadFilterMenu from '../ui/menus/ThreadFilterMenu';
-import { ChipButton } from '../agentRuns/requestChips/ChipButton';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
 import { CSSIcon, CSSItemTypeIcon } from '../icons/zotero';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
 import type { ThreadItemFilter } from '../../atoms/ui';

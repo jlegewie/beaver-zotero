@@ -8,6 +8,7 @@
  * Bundle-neutral: plain `fetch`, no Supabase / React imports.
  */
 
+import { logOcrTiming } from './ocrTimings';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 const DEFAULT_RETRIES = 2;
@@ -68,13 +69,22 @@ export async function putBytesToSignedUrl(
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         if (isAbort(options.signal)) throw new SignedUrlTransferError('aborted');
         try {
-            const response = await fetch(signedUrl, {
-                method: 'PUT',
-                // Blob keeps the request body type unambiguous and avoids SAB views.
-                body: new Blob([toArrayBuffer(bytes)], { type: contentType }),
-                headers: { 'Content-Type': contentType },
-                signal: options.signal,
-            });
+            const copyAt = Date.now();
+            const body = new Blob([toArrayBuffer(bytes)], { type: contentType });
+            const sendAt = Date.now();
+            let response: Response | undefined;
+            try {
+                response = await fetch(signedUrl, {
+                    method: 'PUT',
+                    body,
+                    headers: { 'Content-Type': contentType },
+                    signal: options.signal,
+                });
+            } finally {
+                logOcrTiming('put', {
+                    attempt: attempt + 1, copyMs: sendAt - copyAt, fetchMs: Date.now() - sendAt, ok: response?.ok ?? false,
+                });
+            }
             if (!response.ok) {
                 throw new SignedUrlTransferError(
                     `signed PUT failed: ${response.status} ${response.statusText}`,

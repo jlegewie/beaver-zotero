@@ -1,4 +1,5 @@
 import { handleDuplicatesRequest } from './duplicates/discovery';
+import { handlePrepareCitationRequest, citationFailure } from './agentDataProvider/handlePrepareCitationRequest';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
@@ -94,21 +95,10 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
         runStopped: context?.runStopped,
     });
 
-    return {
-        artifact_request: {
-            handle: (event, context) => {
-                const operation = options.operationContext?.();
-                return handleArtifactRequest(event, {
-                    ...context,
-                    owner: operation?.owner ?? context?.owner,
-                });
-            },
-            errorResponse: (event) => artifactFailure(event),
-        },
-        job_wait_request: {
-            handle: (event, context) => handleJobWaitRequest(event, context),
-            errorResponse: (event) => jobWaitFailure(event),
-        },
+    // The connected-app opt-in covers library reads. Pick the handlers once
+    // from the socket's origin, never from a client-supplied feature or run ID.
+    const connected = options.source === 'provider';
+    const reads: AgentDataProviderMap = {
         ocr_wait_request: {
             handle: (event, context) => handleOcrWaitRequest(event, context),
             errorResponse: (event) => ocrWaitResponse(event, 'running'),
@@ -377,6 +367,24 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
                 error: String(err),
             }),
         },
+    };
+
+    const localOnly: AgentDataProviderMap = {
+        // Opening a table can repair its history and save tags on the item.
+        artifact_request: {
+            handle: (event, context) => {
+                const operation = options.operationContext?.();
+                return handleArtifactRequest(event, {
+                    ...context,
+                    owner: operation?.owner ?? context?.owner,
+                });
+            },
+            errorResponse: (event) => artifactFailure(event, connected ? 'unsupported_op' : undefined),
+        },
+        job_wait_request: {
+            handle: (event, context) => handleJobWaitRequest(event, context),
+            errorResponse: (event) => jobWaitFailure(event),
+        },
         agent_action_validate: {
             handle: event => handleAgentActionValidateRequest({ ...event, operation: options.operationContext?.() }),
             errorResponse: (event, err) => ({
@@ -396,9 +404,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
                 if (operation?.runId && event.run_id && operation.runId !== event.run_id) {
                     throw Object.assign(new Error('Request belongs to another run'), { code: 'operation_cancelled' });
                 }
-                // Only local chats hold sync across requests. Originless writes
-                // use the plugin-owned queue token, whose release survives closing
-                // the renderer that currently hosts this transport.
+                // Only local chats hold sync across requests.
                 if (operation?.owner && operation.runId) {
                     pauseSyncForMutatingRun(`chat:${operation.owner}:${operation.runId}`);
                 }
@@ -420,6 +426,35 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
     };
+    if (!connected) return { ...reads, ...localOnly };
+
+    // These two reads also accept files attached to a local chat outside Zotero.
+    for (const name of ['zotero_document_request', 'zotero_view_images_request']) {
+        const entry = reads[name];
+        const read = entry.handle;
+        entry.handle = async (event, context) => event.external_file_key != null
+            ? {
+                ...entry.errorResponse(event, 'Connected apps can only read library attachments.'),
+                error_code: 'not_found',
+            }
+            : read(event, context);
+    }
+    // Return the expected terminal frame even to an older relay. Omitting the
+    // handlers would leave pending requests waiting for a timeout.
+    const provider: AgentDataProviderMap = Object.assign(Object.create(null), reads);
+    if (process.env.NODE_ENV === 'development' && (!process.env.BUILD_ENV || process.env.BUILD_ENV === 'development')) {
+        provider.prepare_citation_request = {
+            handle: handlePrepareCitationRequest,
+            errorResponse: event => citationFailure(event),
+        };
+    }
+    for (const [name, { errorResponse }] of Object.entries(localOnly)) {
+        provider[name] = {
+            handle: async event => errorResponse(event, 'Connected apps have read-only library access.'),
+            errorResponse,
+        };
+    }
+    return provider;
 }
 
 /**

@@ -97,3 +97,12 @@ export type { FindMatchRange, FindQuery, FindQueryProviderProps } from './findCo
 export { FindHighlight, highlightText } from './highlightText';
 
 export { rehypeFindHighlight } from './rehypeFindHighlight';
+
+export { ChipButton } from './ChipButton';
+export { ChipRemovableIcon } from './ChipRemovableIcon';
+export { useRemoveContextMenu } from './useRemoveContextMenu';
+export { ChipShell, PaperChip, QuoteChip, type ChipRemoveConfig } from './AttachmentChip';
+export { renderContentWithSlashPills, hasProseFindMatch } from './slashCommandRendering';
+export { HomeActionButtons, type HomeButton } from './HomeActionButtons';
+export { HomeShortcutEditor } from './HomeShortcutEditor';
+export { balancedRows, editShortcuts, type HomeShortcut, type ShortcutEdit } from './homeShortcuts';

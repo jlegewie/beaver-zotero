@@ -334,6 +334,29 @@ describe('an edit_metadata applied over the socket', () => {
         expect(response).toMatchObject({ success: false, error_code: 'edit_failed' });
         expect(response.result_data).toBeUndefined();
     });
+
+    it.each([
+        ['Error(s) encountered during statement execution: disk I/O error [QUERY: UPDATE itemDataValues] [PARAMS: Proposed]', 'zotero_database_error', 'disk I/O error'],
+        ['database is locked', 'save_failed', 'Failed to save item: Error: database is locked'],
+    ])('reports the save failure %s and restores the item', async (message, error_code, error) => {
+        const fields: Record<string, string> = { title: 'Original' };
+        const item = makeDocumentItem(fields);
+        item.saveTx.mockRejectedValueOnce(new Error(message));
+        resolveItemReference.mockResolvedValue({ status: 'found', item });
+
+        const response = await execute([{ field: 'title', new_value: 'Proposed' }]);
+
+        expect(response).toMatchObject({ success: false, error_code, error });
+        expect(item.setField).toHaveBeenLastCalledWith('title', 'Original');
+    });
+
+    it('reports a database failure while resolving the item', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('Error: database disk image is malformed [QUERY: SELECT itemID]'));
+
+        expect(await execute([{ field: 'title', new_value: 'Proposed' }])).toMatchObject({
+            success: false, error_code: 'zotero_database_error', error: 'database disk image is malformed',
+        });
+    });
 });
 
 describe('validating an edit_metadata over the socket', () => {
@@ -386,5 +409,20 @@ describe('validating an edit_metadata over the socket', () => {
 
         expect(response.valid).toBe(true);
         expect(response.current_value).toEqual({ title: 'Full Text PDF' });
+    });
+
+    it('reports a database failure while resolving the item without SQL', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('disk I/O error [QUERY: SELECT itemID] [PARAMS: ATTA2345]'));
+
+        expect(await validate()).toEqual({
+            type: 'agent_action_validate_response', request_id: 'r1', valid: false,
+            error: 'disk I/O error', error_code: 'zotero_database_error', preference: 'always_ask',
+        });
+    });
+
+    it('leaves other lookup failures to the request handler', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('database is locked'));
+
+        await expect(validate()).rejects.toThrow('database is locked');
     });
 });

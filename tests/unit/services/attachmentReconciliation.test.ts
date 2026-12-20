@@ -307,6 +307,19 @@ describe('attachment change reconciliation', () => {
         expect((await db.peekBackgroundJobs())[0].payload?.request_context).toBe('backfill');
     });
 
+    it.each([
+        [true, 'interactive'],
+        [false, 'backfill'],
+    ])('treats an attachment added during a sync that waits for Beaver\'s hold (%s) as %s', async (waiting, context) => {
+        mocks.kind = 'pdf';
+        (Zotero as any).Sync = { Runner: { syncInProgress: true } };
+        (Zotero.Beaver as any).syncPause = { isSyncWaitingOnHold: () => waiting };
+        observer.notify('add', 'item', [7]);
+        await (watcher as any).flush();
+        await (reconciler as any).run(false);
+        expect((await db.peekBackgroundJobs())[0].payload?.request_context).toBe(context);
+    });
+
     it('groups separately emitted attachment adds as backfill before processing the batch', async () => {
         mocks.kind = 'pdf';
         await connection.queryAsync("INSERT INTO items VALUES (8, 1, 'SECOND00')");

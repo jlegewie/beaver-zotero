@@ -32,7 +32,7 @@ import { isStreamingAtom } from '@beaver/agent-core/run-state/atoms';
 import { actionsAtom, buildEditedPromptActionsAtom } from '../../atoms/actions';
 import { clearPromptEditDraftAtom, promptEditDraftsAtom, setPromptEditDraftAtom } from '../../atoms/promptEdits';
 import { ensurePromptActionTokens, promptActionsToDescriptors, type SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
-import { hasProseFindMatch, renderContentWithSlashPills } from './slashCommandRendering';
+import { hasProseFindMatch, renderContentWithSlashPills } from '@beaver/agent-ui/chat/slashCommandRendering';
 import { useFindQuery } from '@beaver/agent-ui/chat/findContext';
 import { highlightText } from '@beaver/agent-ui/chat/highlightText';
 import { LexicalEditorInput, LexicalEditorInputHandle } from '@beaver/agent-ui/composer/LexicalEditorInput';

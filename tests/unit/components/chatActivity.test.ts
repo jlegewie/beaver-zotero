@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
     standalone: false,
     dispatch: vi.fn(),
     historyKindAtom: { name: 'historyKind' },
-    setters: new Map<unknown, ReturnType<typeof vi.fn>>(),
+    set: vi.fn(),
     sendAtCapacityAtom: { name: 'sendAtCapacity' },
     isThreadListViewAtom: { name: 'isThreadListView' },
     windowNavCollapsedAtom: { name: 'windowNavCollapsed' },
@@ -28,10 +28,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('jotai', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     useAtomValue: (atom: unknown) => (atom === mocks.historyUpdatesAtom ? mocks.updates : atom === mocks.sendAtCapacityAtom ? mocks.atCapacity : null),
-    useSetAtom: (atom: unknown) => {
-        if (!mocks.setters.has(atom)) mocks.setters.set(atom, vi.fn());
-        return mocks.setters.get(atom);
-    },
+    useSetAtom: (atom: any) => () => atom.write(undefined, mocks.set),
 }));
 vi.mock('../../../react/hooks/useChatAttention', () => ({
     useChatAttention: () => ({ needsInput: [], responding: [], counts: mocks.counts, attentionIds: ['a', 'b'] }),
@@ -43,12 +40,16 @@ vi.mock('../../../react/atoms/runActivity', async (importOriginal) => ({
 }));
 vi.mock('../../../react/atoms/historyKind', () => ({ historyKindAtom: mocks.historyKindAtom }));
 vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: mocks.dispatch } }));
-vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.isThreadListViewAtom }));
+vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.isThreadListViewAtom, threadListFilterAtom: {} }));
 vi.mock('../../../react/atoms/windowLayout', () => ({ windowNavCollapsedAtom: mocks.windowNavCollapsedAtom }));
 vi.mock('../../../react/runtime/windowRuntime', () => ({
     tryGetWindowRuntime: () => ({ kind: mocks.standalone ? 'standalone' : 'main' }),
 }));
-vi.mock('../../../react/components/icons/icons', () => ({ Icon: () => null, AlertIcon: () => null }));
+vi.mock('../../../react/components/icons/icons', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    Icon: () => null,
+    AlertIcon: () => null,
+}));
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({
     default: ({ children, content, secondaryContent }: any) =>
         React.createElement('span', { 'data-tooltip': content, 'data-secondary': secondaryContent ?? '' }, children),
@@ -76,7 +77,7 @@ beforeEach(() => {
     mocks.atCapacity = null;
     mocks.updates = {};
     mocks.standalone = false;
-    mocks.setters.clear();
+    mocks.set.mockClear();
     mocks.dispatch.mockClear();
 });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); });
@@ -151,8 +152,8 @@ describe('the composer at the limit', () => {
         render(React.createElement(CapacityBar));
         expect(container.textContent).toContain('4 chats are responding. You can send when one finishes.');
         act(() => container.querySelector('button')!.click());
-        expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
-        expect(mocks.setters.get(mocks.isThreadListViewAtom)).toHaveBeenCalledWith(true);
+        expect(mocks.set).toHaveBeenCalledWith(mocks.historyKindAtom, 'chats');
+        expect(mocks.set).toHaveBeenCalledWith(mocks.isThreadListViewAtom, true);
     });
 
     it('only says why in the quick prompt, which cannot open the history without starting its message over', () => {
@@ -168,8 +169,8 @@ describe('the composer at the limit', () => {
         render(React.createElement(CapacityBar));
         expect(container.textContent).toContain('Another chat is responding. You can send when it finishes.');
         act(() => container.querySelector('button')!.click());
-        expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
+        expect(mocks.set).toHaveBeenCalledWith(mocks.historyKindAtom, 'chats');
         expect(mocks.dispatch).toHaveBeenCalledWith('showAllChats', {});
-        expect(mocks.setters.get(mocks.windowNavCollapsedAtom)).toHaveBeenCalledWith(false);
+        expect(mocks.set).toHaveBeenCalledWith(mocks.windowNavCollapsedAtom, false);
     });
 });

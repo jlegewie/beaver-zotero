@@ -20,6 +20,7 @@ import {
     MAX_ETAG_CACHE_ENTRY_BYTES,
 } from '@beaver/agent-core/transport/apiService';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
+import { logger } from '@beaver/agent-core/platform/logger';
 import { getRuntimeAdapter, setRuntimeAdapter } from '@beaver/agent-core/platform/runtime';
 import {
     decodeBase64ToInt8,
@@ -174,6 +175,36 @@ describe('ApiService ETag conditional GET cache', () => {
         const second = await service.get<{ items: { id: number }[] }>('/api/v1/threads/starred', { etagCache: true });
         expect(fetchMock.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
         expect(second).toEqual({ items: [{ id: 1 }] });
+    });
+
+    it('keeps malformed responses out of logs, errors and the ETag cache', async () => {
+        vi.mocked(logger).mockClear();
+        fetchMock
+            .mockResolvedValueOnce(new Response('private-thread-title', { headers: { ETag: '"bad"' } }))
+            .mockResolvedValueOnce(new Response('[]'));
+        const load = () => service.get('/api/v1/threads/starred', { etagCache: true });
+
+        await expect(load()).rejects.toMatchObject({ name: 'SyntaxError', message: 'Invalid API response' });
+        expect(logger).toHaveBeenCalledWith('GET: JSON parse error', 2);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private-thread-title');
+
+        await expect(load()).resolves.toEqual([]);
+        expect(fetchMock.mock.calls[1][1].headers['If-None-Match']).toBeUndefined();
+    });
+
+    it('logs HTTP status without exposing JSON or plain-text error bodies', async () => {
+        vi.mocked(logger).mockClear();
+        const detail = { code: 'invalid_title', message: 'private-thread-title' };
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status: 422 }))
+            .mockResolvedValueOnce(new Response('private-thread-title', { status: 500 }));
+        const load = () => service.get('/api/v1/threads/starred', { etagCache: true });
+
+        await expect(load()).rejects.toMatchObject({ status: 422, ...detail });
+        await expect(load()).rejects.toMatchObject({ name: 'ServerError' });
+        expect(logger).toHaveBeenCalledWith('API error 422', 2);
+        expect(logger).toHaveBeenCalledWith('API error 500', 2);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private-thread-title');
     });
 
     it('does not reuse ETag entries across account generations', async () => {

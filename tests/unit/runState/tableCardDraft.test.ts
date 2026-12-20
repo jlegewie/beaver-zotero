@@ -665,7 +665,7 @@ describe('table card draft', () => {
         it('lists the papers by how they are read, each with its rate, for the pricing popover', () => {
             expect(costBreakdown({ rows: 3, documents: 1, title_abstract: 1, no_input: 1, credits: 0.25 }, PRICES)).toEqual([
                 { label: 'Full text', papers: '1 item', rate: '0.2 each' },
-                { label: 'Abstract only', papers: '1 item', rate: '0.05 each' },
+                { label: 'Title and abstract only', papers: '1 item', rate: '0.05 each' },
                 { label: 'Skipped', papers: '1 item', rate: 'free' },
             ]);
             // Only the groups the table has; no rate until the prices are known.

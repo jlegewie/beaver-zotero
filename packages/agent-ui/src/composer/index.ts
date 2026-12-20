@@ -63,3 +63,5 @@ export type {
     CommandTokenSegment,
     SlashContentSegment,
 } from './slashCommands';
+
+export { ComposerControls, AddSourcesButton, SendButton, StopButton } from './ComposerControls';

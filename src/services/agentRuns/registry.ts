@@ -477,6 +477,14 @@ export class InstanceAgentRuns {
         this.viewers.set(windowId, viewer);
     }
 
+    /** Closing the sidebar keeps its chat open until the window switches chats or closes. */
+    hasOtherView(threadId: string, windowId: string): boolean {
+        for (const [id, session] of this.views) {
+            if (id !== windowId && this.sessions.get(session)?.session.store.get(currentThreadIdAtom) === threadId) return true;
+        }
+        return false;
+    }
+
     /** Ready chat windows, most recently used first. A closed sidebar still owns its draft. */
     chatSurfaces(): ChatSurface[] {
         const surfaces: ChatSurface[] = [];
@@ -1147,7 +1155,10 @@ export class InstanceAgentRuns {
             }
             // The server named a new chat: every window lists it from now on,
             // and the session takes the name the list may already have.
-            if (named) Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
+            if (named) {
+                Zotero.Beaver?.db?.chatDrafts?.nameChat(session.id, threadId!);
+                Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
+            }
         }
         this.followSyncPause(entry);
         // A fill that ended while its run could not take the result.

@@ -346,10 +346,8 @@ function resolveViews(
  * the current Zotero selection — a headless new thread is genuinely empty.
  */
 export async function handleTestNewThreadHttpRequest(request: any) {
-    await store.set(newThreadAtom, {
-        skipAutoPopulate: request?.autoPopulate === true ? false : true,
-    });
-    return { ok: true, ...currentIds() };
+    const navigation = await store.set(newThreadAtom, { window: null, skipAutoPopulate: request?.autoPopulate !== true });
+    return { ok: navigation !== undefined, ...currentIds() };
 }
 
 /**
@@ -380,7 +378,9 @@ export async function handleTestChatSendHttpRequest(request: any) {
     }
 
     if (request?.newThread === true) {
-        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        if (await store.set(newThreadAtom, { window: null, skipAutoPopulate: true }) === undefined) {
+            return { ok: false, error: 'New chat canceled', ...currentIds() };
+        }
     } else {
         // Continue a specific existing thread: load it first if it isn't already the
         // current one. Without this, the send targets whatever thread happens to be
@@ -392,7 +392,8 @@ export async function handleTestChatSendHttpRequest(request: any) {
             if (!userId) {
                 return { ok: false, error: 'No user_id to load requested threadId (not logged in?)' };
             }
-            await store.set(loadThreadAtom, { user_id: userId, threadId, skipInstanceMismatchConfirm: true });
+            const loaded = await store.set(loadThreadAtom, { window: null, user_id: userId, threadId, skipInstanceMismatchConfirm: true });
+            if (!loaded) return { ok: false, error: 'Chat switch canceled', ...currentIds() };
         }
     }
 
@@ -496,6 +497,7 @@ export async function handleTestLoadThreadHttpRequest(request: any) {
         return { ok: false, error: 'No user_id (not logged in?)' };
     }
     const loaded = await store.set(loadThreadAtom, {
+        window: null,
         user_id: userId,
         threadId,
         threadName: request?.threadName,

@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
-import { useStore } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
+import DraftGroup from './DraftGroup';
+import { chatDraftsAtom } from '../../atoms/threadList';
 import { currentThreadIdAtom, type ThreadData } from '../../atoms/threads';
 import type { ThreadHistory } from '../../hooks/useThreadHistory';
 import type { TableListEntry } from '../../../src/services/artifacts/tableLibrary';
@@ -77,6 +79,19 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     onTableOpened,
 }) => {
     const store = useStore();
+    const drafts = useAtomValue(chatDraftsAtom);
+    const query = history.searchQuery.trim();
+    const [matches, setMatches] = useState<Set<string>>();
+    const user = drafts[0]?.userId;
+    useEffect(() => {
+        setMatches(undefined);
+        if (!query || !user || filterLabel || !mode.showChats) return;
+        let current = true;
+        void Zotero.Beaver.db.chatDrafts.search(user, query).then(ids => {
+            if (current) setMatches(ids);
+        }).catch(error => Zotero.logError(error));
+        return () => { current = false; };
+    }, [query, user, drafts, filterLabel, mode.showChats]);
     const style = STYLES[variant];
     const { combined, showChats, showTables } = mode;
     const renameField = useRenameField();
@@ -160,19 +175,21 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     }
 
     const { isLoading, activeQuery, view, pinnedThreads, groups } = history;
-    const typedQuery = history.searchQuery.trim();
+    const showChatDrafts = filterLabel === null && showChats;
+    const firstMessages = showChatDrafts ? drafts.filter(({ id, threadId, preview }) =>
+        threadId === null && (!query || matches?.has(id) || preview.toLowerCase().includes(query.toLowerCase()))) : [];
     // Pinned chats come from every known chat, not only this view's page.
     const hasRows = groups.length > 0 || pinnedThreads.length > 0;
     // Tables match as the user types; chats once the search settles. Until
     // then no chat result is "not found".
     const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');
-    const showEmpty = !isLoading && !hasRows && !view.error && !tablesPending && chatsSettled;
+    const showEmpty = !isLoading && !firstMessages.length && !hasRows && !view.error && !tablesPending && chatsSettled;
     const noChatsLabel = combined && showTables
-        ? (typedQuery ? 'No matching chats or tables' : `No chats or tables related to ${filterLabel}`)
+        ? (query ? 'No matching chats or tables' : `No chats or tables related to ${filterLabel}`)
         : activeQuery ? 'No matching chats' : filterLabel ? `No chats about ${filterLabel}` : null;
     // With tables listed, the chats' own empty result is one quiet line.
-    const noChatsBesideTables = typedQuery ? 'No matching chats' : `No chats related to ${filterLabel}`;
-    const noTablesLabel = typedQuery ? 'No matching tables' : `No tables related to ${filterLabel}`;
+    const noChatsBesideTables = query ? 'No matching chats' : `No chats related to ${filterLabel}`;
+    const noTablesLabel = query ? 'No matching tables' : `No tables related to ${filterLabel}`;
     const showAllLink = hiddenChats && (
         <>
             {' · '}
@@ -190,6 +207,10 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
 
     return (
         <>
+            {showChatDrafts && (
+                <DraftGroup drafts={firstMessages} searching={!!query} density={style.density} onOpened={onChatOpened}
+                    groupClass={style.group} labelClass={style.label} />
+            )}
             {tablesListed && group(kindHeading('tables'), 'Matching tables', tableRows(tableMatches, history.searchQuery))}
             {tablesPending && group(kindHeading('tables'), 'Finding tables', spinner(14))}
             {combined && showTables && !showChats && !tablesListed && tableSource && empty(noTablesLabel)}

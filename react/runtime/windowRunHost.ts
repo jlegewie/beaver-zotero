@@ -32,7 +32,7 @@ import { promptEditDraftsAtom } from '../atoms/promptEdits';
 import { profileSyncStatusAtom, searchableLibraryIdsAtom, syncWithZoteroAtom } from '../atoms/profile';
 import { triggerProfileRefresh } from '../hooks/useProfileSync';
 import { recordFeatureCreditGrantAtom } from '../atoms/featureCreditRuns';
-import { backendHighTokenUsageRunsAtom } from '../atoms/messageUIState';
+import { backendHighTokenUsageRunsAtom } from '../atoms/longThreadTip';
 import { maybeShowCitationTipAtom } from '../atoms/citationTip';
 import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
