@@ -55,6 +55,8 @@ export interface RequestOptions {
 }
 
 export interface PostOptions extends RequestOptions {
+    /** A non-idempotent submission must never be replayed on redirects or a 401. */
+    singleAttempt?: boolean;
     /** Bind both the initial token and any refreshed token to the originating account. */
     expectedAccountId?: string;
     /** Withhold even malformed response bodies from diagnostics. */
@@ -311,6 +313,7 @@ export class ApiService {
                 options?.assertDispatch?.();
                 return await fetch(`${this.baseUrl}${endpoint}`, {
                     method,
+                    ...(options?.singleAttempt ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
                     headers: { ...headers, ...options?.headers },
                     // `ArrayBufferLike`-backed views do not satisfy the DOM's
                     // `BodyInit`; the bytes a caller hands `postRaw` are always
@@ -342,7 +345,7 @@ export class ApiService {
 
         let response = await makeRequest(headers);
         throwIfDeadlineExpired();
-        if (response.status === 401) {
+        if (response.status === 401 && !options?.singleAttempt) {
             logger(`${method}: Received 401 for ${endpoint}. Refreshing session and retrying once.`, 2);
             const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`, options?.expectedAccountId);
             throwIfDeadlineExpired();
@@ -562,6 +565,7 @@ export class ApiService {
     async post<T>(endpoint: string, body: any, options?: PostOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             const response = await this.request(endpoint, 'POST', body, deadline, {
+                singleAttempt: options?.singleAttempt,
                 privateErrors: options?.privateErrors,
                 assertDispatch: options?.assertDispatch,
                 expectedAccountId: options?.expectedAccountId,

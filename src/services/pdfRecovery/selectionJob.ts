@@ -253,7 +253,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
         view.complete(paper, outcome === saved, outcome === attached);
         if (outcome === saved) count++;
         if (outcome === attached) waiting.get(paper)?.alreadyAttached();
-        waiting.get(paper)?.finish(outcome === cancelled || outcome === libraryNotTried);
+        paper.evidence = waiting.get(paper)?.finishForReview(outcome === cancelled || outcome === libraryNotTried);
         waiting.delete(paper);
     };
     const atLimit = (paper: Paper, history: PdfFetchHistory) => {

@@ -2,6 +2,7 @@ import { LIBRARY_FALLBACK_NAME, pdfRequestLimitExplanation } from './library/typ
 import { attached, type Discovery, type Paper, type PaperTarget } from './selection';
 import type { LibraryPage, PageChange } from './libraryDiscovery';
 import { systemDelay } from '../../utils/systemTimers';
+import { MAX_REPORT_NOTE, noteIssue, previewReport } from './problemReport';
 
 interface ReviewAccess {
     changePage?(action: PageChange): void;
@@ -459,6 +460,114 @@ export class SelectionView {
         if (this.stop) this.stop.disabled = true;
     }
 
+    private async report(papers: Paper[], entry: HTMLButtonElement) {
+        const previous = this.title.textContent;
+        const scroll = this.body.scrollTop;
+        const body = this.node('section');
+        const footer = this.node('footer');
+        const detail = this.node('p');
+        this.body.replaceWith(body);
+        this.footer.replaceWith(footer);
+        this.detail.replaceWith(detail);
+        const restore = () => {
+            body.replaceWith(this.body);
+            footer.replaceWith(this.footer);
+            detail.replaceWith(this.detail);
+            this.title.textContent = previous;
+            this.body.scrollTop = scroll;
+            if (entry.disabled) this.footer.querySelector<HTMLButtonElement>('button.primary')?.focus();
+            else entry.focus();
+        };
+        const back = this.button('Back', restore);
+        this.title.textContent = 'Report a problem';
+        detail.textContent = 'Loading recent PDF searches…';
+        footer.append(back);
+        back.focus();
+        const report = await previewReport(papers).catch(() => 'Couldn’t load the report details.');
+        if (!body.isConnected || !this.open()) return;
+        if (typeof report === 'string') {
+            detail.textContent = report;
+            return;
+        }
+
+        const { retrievals } = report;
+        const n = retrievals.length;
+        const scope = n < papers.length ? `${n} of ${papers.length} items`
+            : n === 1 ? 'this item' : `all ${n} items`;
+        const searches = retrievals.reduce((total, item) => total + (item.previous?.length ?? 0), n);
+        const history = searches > n ? 'recent PDF search history' : 'this PDF search';
+        detail.textContent = `Beaver support receives your note and ${history} for ${scope}. This can include DOIs, publishers, institutions, access methods, timing and results. Reports are linked to your account and deleted after 30 days.`;
+
+        const note = this.node('textarea');
+        note.id = 'pdf-report-note';
+        note.rows = 3;
+        note.maxLength = MAX_REPORT_NOTE;
+        note.spellcheck = false;
+        note.autocomplete = 'off';
+        note.placeholder = 'What happened? (optional)';
+        note.setAttribute('aria-label', note.placeholder);
+        const hint = this.node('small');
+        hint.id = 'pdf-report-hint';
+        hint.setAttribute('role', 'status');
+        note.setAttribute('aria-describedby', hint.id);
+        const details = this.node('details');
+        const earlier = searches > n ? ` (${searches - n} earlier)` : '';
+        const count = searches === 1 ? '' : ` · ${searches} searches${earlier}`;
+        const summary = this.node('summary', `Report details${count}${report.historyOmitted ? ' · Some older searches were omitted' : ''}`);
+        const data = this.node('pre');
+        details.append(summary);
+        if (n < papers.length) details.append(this.node('small', 'Items without search details are omitted.'));
+        if (report.historyUnavailable) details.append(this.node('small', 'Some earlier search details were unavailable.'));
+        if (retrievals.some(item => item.truncated || item.previous?.some(run => run.truncated))) {
+            details.append(this.node('small', 'Some source attempts were omitted.'));
+        }
+        details.append(data);
+        body.className = 'pdf-report';
+        body.append(note, hint, details);
+        const send = this.button('Send report', async () => {
+            if (send.disabled || !send.isConnected || noteIssue(note.value)) return;
+            send.disabled = true;
+            note.disabled = true;
+            send.textContent = 'Sending…';
+            footer.replaceChildren(send);
+            const active = () => this.open() && send.isConnected;
+            const status = await report.send(note.value, active);
+            if (!active()) return;
+            if (status === 'blocked') {
+                detail.textContent = 'Report not sent. Check that you’re signed in and still have access to all items.';
+                detail.setAttribute('role', 'alert');
+                footer.replaceChildren(back);
+                back.focus();
+                return;
+            }
+            entry.disabled = true;
+            entry.textContent = status === 'sent' ? 'Report sent'
+                : status === 'rejected' ? 'Report not sent' : 'Delivery unconfirmed';
+            this.title.textContent = entry.textContent;
+            detail.textContent = status === 'sent'
+                ? 'Thank you for helping us improve PDF searches.'
+                : status === 'rejected' ? 'Beaver couldn’t accept this report. For help, email contact@beaverapp.ai.'
+                : 'We couldn’t confirm delivery. Beaver won’t resend this report. For help, email contact@beaverapp.ai.';
+            body.replaceChildren();
+            const done = this.button('Back to results', restore, true);
+            footer.replaceChildren(done);
+            done.focus();
+        }, true);
+        details.addEventListener('toggle', () => {
+            if (!details.open) return;
+            if (!data.textContent) data.textContent = JSON.stringify({ retrievals }, null, 2);
+            details.scrollIntoView?.({ block: 'start' });
+        });
+        note.addEventListener('input', () => {
+            const issue = noteIssue(note.value);
+            hint.textContent = issue ?? '';
+            note.setAttribute('aria-invalid', String(!!issue));
+            send.disabled = !!issue;
+        });
+        footer.append(send);
+        note.focus();
+    }
+
     results(papers: Paper[], saved: number) {
         this.panel();
         this.progress.hidden = true;
@@ -507,10 +616,11 @@ export class SelectionView {
         this.body.replaceChildren();
         this.body.tabIndex = 0;
         const stopped = single ? [] : papers.filter(p => p.outcome === 'Stopped');
-        for (const paper of papers) if (paper.outcome === 'Saved') this.body.append(this.row(paper));
-        for (const paper of papers) {
-            if (paper.outcome !== 'Saved' && (single || paper.outcome !== 'Stopped')) this.body.append(this.row(paper));
-        }
+        const shown = [
+            ...papers.filter(p => p.outcome === 'Saved'),
+            ...papers.filter(p => p.outcome !== 'Saved' && (single || p.outcome !== 'Stopped')),
+        ];
+        for (const paper of shown) this.body.append(this.row(paper));
         if (stopped.length) {
             const group = this.node('details');
             group.append(this.node('summary', `${stopped.length} stopped`));
@@ -523,7 +633,9 @@ export class SelectionView {
         const retry = this.retry;
         const eligible = papers.filter(p => p.outcome && retryable.has(p.outcome));
         const retryLabel = this.intent === 'single' ? 'Try again' : `Review retries (${eligible.length})`;
-        this.footer.replaceChildren();
+        const report = this.button('Report a problem', () => this.report([...shown, ...stopped], report));
+        report.className = 'reveal report-problem';
+        this.footer.replaceChildren(...(papers.some(paper => paper.evidence) ? [report] : []));
         if (this.more) {
             const more = this.button('Review more papers', this.more);
             more.className = 'more-papers';

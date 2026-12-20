@@ -13,6 +13,9 @@ import { findMissing, libraryResult, retrieve } from '../../../src/services/pdfR
 import * as checks from '../../../src/services/pdfRecovery/checkWindow';
 import { getCardPdfs } from '../../../src/services/pdfRecovery/cardSelection';
 import { InstancePdfRecovery, type PdfRecoveryDeps } from '../../../src/services/pdfRecovery/service';
+import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
+import { PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
+import { noteIssue, previewReport } from '../../../src/services/pdfRecovery/problemReport';
 import { SelectionView } from '../../../src/services/pdfRecovery/selectionView';
 
 const mock = vi.hoisted(() => ({ download: vi.fn(), report: vi.fn(), resolved: vi.fn(), save: vi.fn(), read: vi.fn(), hasHistory: vi.fn(), busy: vi.fn() }));
@@ -57,7 +60,7 @@ beforeEach(() => {
     vi.stubGlobal('Zotero', {
         Users: { getLocalUserKey: () => 'profile', getCurrentUserID: () => 1 },
         Beaver: { db: { pdfHistory: { save: mock.save, read: mock.read, hasHistory: mock.hasHistory } }, runtime: { publish: vi.fn() },
-            account: { userId: 'test', getGeneration: () => generation, getSnapshot: () => ({ session: {} }), subscribe: vi.fn() },
+            account: { userId: 'test', getGeneration: () => generation, getSnapshot: () => ({ session: {}, data: { profile: { user_id: 'test', has_authorized_free_access: true } } }), subscribe: vi.fn() },
             libraryScopeInitialized: true, searchableLibraryIds: [1] },
         Items: {
             getByLibraryAndKey: get, getByLibraryAndKeyAsync: get, loadDataTypes: vi.fn().mockResolvedValue(undefined),
@@ -86,7 +89,10 @@ beforeEach(() => {
         return { attachment: null };
     });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    setCredentialAdapter(undefined);
+    vi.unstubAllGlobals();
+});
 
 it('checks overlapping collections locally in bounded groups, including Extra and supplementary files', async () => {
     const extra = paper('Extra', { DOI: 'invalid', extra: 'Other: text\nDOI: 10.2345/valid' });
@@ -1631,3 +1637,337 @@ it.each(['close', 'switch account'])('stops library discovery between batches on
     expect(mock.download).not.toHaveBeenCalled();
     await db.closeDatabase();
 });
+
+const reportButton = (name: string) => buttons().find(button => button.textContent === name)!;
+async function openReport() {
+    reportButton('Report a problem').click();
+    await vi.waitFor(() => expect(reportButton('Send report')).toBeDefined());
+}
+
+async function reportData() {
+    const details = document.querySelector<HTMLDetailsElement>('.pdf-report details')!;
+    if (!details.open) details.querySelector('summary')!.click();
+    await vi.waitFor(() => expect(details.querySelector('pre')!.textContent).toBeTruthy());
+    const note = document.querySelector('textarea')!.value.trim();
+    const detailsShown = JSON.parse(details.querySelector('pre')!.textContent!);
+    return note ? { note, ...detailsShown } : detailsShown;
+}
+
+it('confirms all available results in one step, even without storage, and returns to the same list without retrying', async () => {
+    const papers = (await check()).papers;
+    mock.save.mockRejectedValue(Error('Unavailable'));
+    mock.read.mockRejectedValue(Error('Unavailable'));
+    library.connected = () => false;
+    await run(papers);
+    papers[0].evidence = undefined;
+    papers[1].evidence = {
+        ...papers[1].evidence!,
+        result: { ...papers[1].evidence!.result, attempts: [], attempts_truncated: true, client_version: '0.33.0' },
+    };
+    await openReport();
+    expect(paperBoxes()).toHaveLength(0);
+    expect(buttons().map(b => b.textContent)).toEqual(['Back', 'Send report']);
+    expect(document.body.textContent).toContain('2 of 3 items');
+    expect(reportButton('Send report').disabled).toBe(false);
+    const note = document.querySelector('textarea')!;
+    expect(document.activeElement).toBe(note);
+    expect(document.querySelector('details')!.open).toBe(false);
+    note.value = 'Kennwort: abc';
+    note.dispatchEvent(new Event('input'));
+    expect(reportButton('Send report').disabled).toBe(true);
+    expect(document.getElementById('pdf-report-hint')!.textContent).toContain('private sign-in');
+    note.value = 'Fehler: z.B. 10.1234/B; keine Rückmeldung…';
+    note.dispatchEvent(new Event('input'));
+    expect(reportButton('Send report').disabled).toBe(false);
+    expect(await reportData()).toEqual({ note: note.value, retrievals: [{
+        doi: '10.1234/B', trigger: 'manual', finished_at: expect.any(String), status: 'failed', reason: 'not_found', version: '0.33.0', elapsed_ms: expect.any(Number), attempts: [], truncated: true,
+    }, expect.objectContaining({ doi: '10.1234/C' })] });
+    expect(document.body.textContent).toContain('Some source attempts were omitted');
+    reportButton('Back').click();
+    expect(document.activeElement).toBe(reportButton('Report a problem'));
+    await openReport();
+    expect(document.querySelector('textarea')!.value).toBe('');
+    expect(mock.read).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain('earlier search details were unavailable');
+    expect(mock.report).not.toHaveBeenCalled();
+    expect(mock.download).toHaveBeenCalledTimes(3);
+});
+
+it.each(['sign_in_refused', 'not_set_up', 'publisher_sign_in', 'no_direct_link', 'page_unverified'] as const)(
+    'shows a Direct sign-in %s from this card with the original institution and DOI but no private page or job data', async detail => {
+        const { service, refs, finishFetch, deps } = cardFixture();
+        const history = new PdfFetchHistory(refs[0], 'manual', generation);
+        const attempt = history.library({ ...library, name: () => 'Universität Beispiel' });
+        attempt.hooks.onRequest();
+        attempt.hooks.onPublisher('link.springer.com');
+        attempt.record({ status: 'failed', reason: 'no_pdf', detail, host: 'link.springer.com',
+            page: { type: 'publisher', host: 'link.springer.com', path: '/private-article' } });
+        finishFetch.mockReturnValueOnce(history.finishForReview(false));
+        await getCardPdfs('card', refs.slice(0, 1), service, library);
+        await vi.waitFor(() => expect(reportButton('Report a problem')).toBeDefined());
+        await openReport();
+        expect(document.body.textContent).toContain('this item');
+        expect(await reportData()).toEqual({ retrievals: [{
+            doi: '10.1234/A', trigger: 'manual', finished_at: expect.any(String), status: 'failed', reason: 'no_pdf', publisher: 'link.springer.com', elapsed_ms: expect.any(Number), truncated: false,
+            attempts: [{ source: 'library', institution: 'Universität Beispiel', method: 'saml', host: 'link.springer.com', page_type: 'publisher', outcome: 'no_pdf', detail }],
+        }] });
+        expect(JSON.stringify(vi.mocked(deps.publish).mock.calls)).not.toContain(detail);
+        expect(mock.report).not.toHaveBeenCalled();
+    });
+
+it('merges only this item’s retained SQLite history and keeps the current search once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'report-history-'));
+    const db = new MockDBConnection(join(dir, 'beaver.sqlite'));
+    try {
+        const store = new BeaverDB(db).pdfHistory;
+        await store.init();
+        const [paper, other] = (await check()).papers;
+        library.connected = () => false;
+        await run([paper, other]);
+        const { result, target } = paper.evidence!;
+        const prior = {
+            ...result, trigger: 'automatic' as const, publisher_host: 'tenant.journals.fachverlag.de',
+            failure_reason: 'no_pdf', free_failure: 'timeout', library_config_id: route,
+            attempts: [{ access_method: 'library', library_method: 'saml' as const, library_name: 'Universität Bremen',
+                outcome: 'no_pdf', host: 'journals.fachverlag.de', detail: 'sign_in_refused',
+                page: { type: 'sign_in' as const, host: 'idp.example.de', path: '/private' } }],
+        };
+        await store.save(other.evidence!.target, { ...other.evidence!.result, publisher_host: 'unrelated.org' });
+        for (let i = 1; i <= 6; i++) {
+            await store.save(target, { ...prior, id: 'private-' + i, finished_at: `2025-12-0${i}T01:02:03.000Z` });
+        }
+        mock.read.mockImplementation(store.read.bind(store));
+        // The current run has not yet been persisted.
+        view.results([paper], 0);
+        await openReport();
+        expect(document.body.textContent).toContain('recent PDF search history for this item');
+        expect(document.body.textContent).toContain('6 searches (5 earlier)');
+        const report = await reportData();
+        const previous = report.retrievals[0].previous;
+        expect(previous.map((run: any) => run.finished_at)).toEqual([6, 5, 4, 3, 2].map(i => `2025-12-0${i}T01:02:03.000Z`));
+        expect(previous[0]).toEqual({
+            trigger: 'automatic', finished_at: '2025-12-06T01:02:03.000Z', publisher: 'fachverlag.de',
+            status: 'failed', reason: 'no_pdf', free_failure: 'timeout', truncated: false, elapsed_ms: expect.any(Number),
+            attempts: [{ source: 'library', institution: 'Universität Bremen', method: 'saml', page_type: 'sign_in',
+                host: 'fachverlag.de', outcome: 'no_pdf', detail: 'sign_in_refused' }],
+        });
+        expect(JSON.stringify(report)).not.toMatch(/unrelated|private|idp|tenant|11111111/);
+        await store.save(target, result);
+        expect((await reportData()).retrievals[0].previous).toHaveLength(5);
+        reportButton('Back').click();
+        await openReport();
+        expect((await reportData()).retrievals[0].previous).toHaveLength(4);
+        expect(mock.download).toHaveBeenCalledTimes(2);
+    } finally {
+        await db.closeDatabase();
+        rmSync(dir, { recursive: true });
+    }
+});
+
+it('leaves an abandoned history read detached and blocks access changes during a second read', async () => {
+    const [a] = (await check()).papers;
+    library.connected = () => false;
+    await run([a]);
+    let release!: () => void;
+    mock.read.mockImplementation(() => new Promise(resolve => { release = () => resolve(new Map()); }));
+    reportButton('Report a problem').click();
+    expect(reportButton('Send report')).toBeUndefined();
+    reportButton('Back').click();
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(document.querySelector('textarea')).toBeNull();
+    reportButton('Report a problem').click();
+    Zotero.Beaver.searchableLibraryIds = [];
+    release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('access to all items'));
+    expect(reportButton('Send report')).toBeUndefined();
+    expect(mock.report).not.toHaveBeenCalled();
+});
+
+it('strips untrusted data from older attempts, preserves saved sources and handles public suffixes', async () => {
+    const [a] = (await check()).papers;
+    library.connected = () => false;
+    await run([a]);
+    const current = a.evidence!.result;
+    const rows = ['reader.publisher.co.uk', 'idp.university.de', 'host.proxy.school.de', 'sk-abcdefghij.org', 'co.uk'].map((host, i) => ({
+        ...current, id: 'past-' + i, publisher_host: host, status: 'saved', access_method: 'oa',
+        trigger: 'untrusted', free_failure: 'untrusted', finished_at: '0000-01-01T00:00:00.000Z', failure_reason: undefined,
+        attempts: [{ access_method: 'library', host: 'private.secret.org', outcome: 'ok', library_name: 'https://untrusted',
+            page: { type: 'untrusted', path: '/untrusted' } }],
+    }));
+    mock.read.mockResolvedValue(new Map([['1-A', [current, ...rows, rows[0]]]]));
+    await openReport();
+    const { previous } = (await reportData()).retrievals[0];
+    expect(previous.map((r: any) => r.publisher)).toEqual(['publisher.co.uk', undefined, undefined, undefined, undefined]);
+    expect(previous[1]).toEqual({ status: 'saved', access_method: 'oa', elapsed_ms: expect.any(Number),
+        truncated: false, attempts: [{ source: 'library', outcome: 'ok' }] });
+    expect(JSON.stringify(previous)).not.toMatch(/private|untrusted|secret/);
+});
+
+it('rejects unsafe notes and unrecognized source fields and enforces the report bounds', async () => {
+    library.connected = () => false;
+    const [a] = (await check()).papers;
+    await run([a]);
+    const item = a.evidence!;
+    const unsafe = 'https://idp.example.de/sso?cookie=private';
+    const evidence = { target: item.target, result: { ...item.result,
+        publisher_host: 'private.link.springer.com', client_version: unsafe, failure_reason: unsafe, elapsed_ms: Infinity,
+        attempts: Array(35).fill({ access_method: unsafe, outcome: unsafe, host: unsafe,
+            detail: unsafe, status: 999, skipped: unsafe, library_method: unsafe }),
+    } };
+    const malicious = { ...a, evidence, doi: '10.1234/example?access_token=secret' };
+    expect(await previewReport([])).toMatch(/access/);
+    expect(await previewReport(Array(2001).fill(a))).toMatch(/too large/);
+    expect(await previewReport(Array(2000).fill(malicious))).toMatch(/too large/);
+    for (const note of [unsafe, 'www.example.org/abc', '//example.org/abc', 'Cookie: abc', 'Bearer abc', 'sk-0123456789', 'sk-synthetic123value', 'Kennwort=foo',
+        'SAMLResponse abc', 'Token: xyz', 'x '.repeat(251)]) {
+        expect(noteIssue(note)).toBeTruthy();
+    }
+    expect(noteIssue('Task-specific article: risk-adjusted returns. Desk-reviewed paper.')).toBeUndefined();
+    expect(noteIssue('My password didn’t work. DOI: 10.1016/j.cell.2026.123456; z.B. Wiley.')).toBeUndefined();
+    const report = await previewReport([malicious]);
+    if (typeof report === 'string') throw Error(report);
+    expect(JSON.parse(JSON.stringify({ retrievals: report.retrievals }))).toEqual({ retrievals: [{
+        trigger: 'manual', finished_at: expect.any(String), status: 'failed', truncated: true, attempts: Array(12).fill({ source: 'unknown', outcome: 'unknown' }),
+    }] });
+});
+
+it('keeps all current results and newest history in a large batch without rechecking on note edits', async () => {
+    library.connected = () => false;
+    const [a] = (await check()).papers;
+    await run([a]);
+    const evidence = a.evidence!;
+    const papers = Array.from({ length: 502 }, (_, i) => {
+        const itemKey = 'item' + i;
+        items.push(paper(itemKey));
+        return { ...a, itemKey, doi: '10.1234/' + i, evidence: {
+            target: { ...evidence.target, itemKey, itemId: 999 + items.length },
+            result: { ...evidence.result, publisher_host: 'www.degruyter.com' },
+        } };
+    });
+    const rows = [5, 4, 3, 2, 1].map(day => ({
+        ...evidence.result, id: 'prior-' + day, finished_at: `2025-12-0${day}T01:02:03.000Z`,
+        attempts: Array(3).fill({ access_method: 'library', library_method: 'saml',
+            library_name: 'Universität Beispiel', outcome: 'no_pdf', detail: 'sign_in_refused' }),
+    }));
+    mock.read.mockResolvedValue(new Map(papers.map(p => ['1-' + p.itemKey, rows])));
+    view.results(papers, 0);
+    const snapshot = vi.spyOn(Zotero.Beaver.account!, 'getSnapshot');
+    await openReport();
+    expect(document.body.textContent).toContain('all 502 items');
+    expect(snapshot.mock.calls.length).toBeLessThan(5);
+    const preview = await reportData();
+    expect(preview.retrievals).toHaveLength(502);
+    expect(preview.retrievals.at(-1)).toMatchObject({ doi: '10.1234/501', publisher: 'www.degruyter.com' });
+    expect(document.body.textContent).toContain('Some older searches were omitted');
+    expect(document.body.textContent).not.toContain('unavailable');
+    expect(preview.retrievals.every((r: any) => r.previous[0].finished_at === rows[0].finished_at)).toBe(true);
+    expect(preview.retrievals.every((r: any) => r.previous.length < 5)).toBe(true);
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...preview, note: '大'.repeat(500) })).length;
+    expect(bytes).toBeLessThanOrEqual(1024 * 1024);
+    expect(bytes).toBeGreaterThan(1000 * 1024);
+    snapshot.mockClear();
+    const content = document.querySelector('pre')!.firstChild;
+    const note = document.querySelector('textarea')!;
+    note.value = 'Update: 502 items.';
+    note.dispatchEvent(new Event('input'));
+    expect(document.querySelector('pre')!.firstChild).toBe(content);
+    expect((await reportData()).note).toBe(note.value);
+    expect(snapshot).not.toHaveBeenCalled();
+});
+
+it('refuses stale preview after an account, local identity, permission, exclusion or parent change', async () => {
+    library.connected = () => false;
+    const [a] = (await check()).papers;
+    await run([a]);
+    const selected = [a];
+    expect(typeof await previewReport(selected)).toBe('object');
+    generation++;
+    expect(await previewReport(selected)).toMatch(/access/);
+    generation--;
+    vi.spyOn(Zotero.Users, 'getLocalUserKey').mockReturnValueOnce('another profile');
+    expect(await previewReport(selected)).toMatch(/access/);
+    vi.spyOn(Zotero.Libraries, 'get').mockReturnValueOnce({ editable: false, filesEditable: false } as any);
+    expect(await previewReport(selected)).toMatch(/access/);
+    Zotero.Beaver.searchableLibraryIds = [];
+    expect(await previewReport(selected)).toMatch(/access/);
+    Zotero.Beaver.searchableLibraryIds = [1];
+    items[0].deleted = true;
+    expect(await previewReport(selected)).toMatch(/access/);
+});
+
+async function readyToSend() {
+    Object.assign(Zotero, { debug: vi.fn() });
+    Object.assign(Zotero.Beaver, { data: { env: 'test' } });
+    const send = vi.fn();
+    vi.stubGlobal('fetch', send);
+    const session = { data: { session: { user: { id: 'test' }, access_token: 'synthetic' } } };
+    const auth = { getSession: vi.fn().mockResolvedValue(session), refreshSession: vi.fn().mockResolvedValue(session) };
+    setCredentialAdapter({ auth: auth as any, getGeneration: () => generation });
+    library.connected = () => false;
+    const papers = (await check()).papers;
+    await run(papers);
+    const current = papers[0].evidence!.result;
+    mock.read.mockResolvedValue(new Map([['1-A', [current, { ...current, id: 'prior', trigger: 'automatic' }]]]));
+    await openReport();
+    const note = document.querySelector('textarea')!;
+    note.value = 'The article did not open.';
+    note.dispatchEvent(new Event('input'));
+    expect(document.body.textContent).toContain('all 3 items');
+    expect(document.body.textContent).toContain('linked to your account and deleted after 30 days.');
+    expect(send).not.toHaveBeenCalled();
+    return { send, auth, session };
+}
+
+it.each([200, 401, 404, 422, 429, 500, 0])('sends only the preview once, including on a lost or rejected response (%i)', async status => {
+    const { send, auth } = await readyToSend();
+    const preview = await reportData();
+    expect(preview.retrievals.map((r: any) => r.doi)).toEqual(['10.1234/A', '10.1234/B', '10.1234/C']);
+    expect(preview.note).toBe('The article did not open.');
+    expect(preview.retrievals[0].previous).toEqual([expect.objectContaining({ trigger: 'automatic' })]);
+    expect(mock.read).toHaveBeenCalledOnce();
+    if (status) send.mockResolvedValue(new Response(JSON.stringify({ accepted: true }), { status }));
+    else send.mockRejectedValue(Error('Offline'));
+    const button = reportButton('Send report');
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(reportButton('Back to results')).toBeDefined());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toMatch(/\/api\/v1\/account\/pdf-retrieval-report$/);
+    expect(send.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit' });
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual(preview);
+    expect(auth.refreshSession).not.toHaveBeenCalled();
+    const receipt = status === 200 ? 'Report sent' : status >= 400 && status < 500 ? 'Report not sent' : 'Delivery unconfirmed';
+    expect(document.querySelector('h1')!.textContent).toBe(receipt);
+    reportButton('Back to results').click();
+    expect(reportButton(receipt).disabled).toBe(true);
+    expect(mock.download).toHaveBeenCalledTimes(3);
+    expect(mock.report).not.toHaveBeenCalled();
+});
+
+it('cancels a preview without authenticating or sending', async () => {
+    const { send, auth } = await readyToSend();
+    reportButton('Back').click();
+    expect(auth.getSession).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mock.download).toHaveBeenCalledTimes(3);
+});
+
+it.each(['exclusion', 'account', 'authorization', 'deletion', 'replacement', 'credential'])(
+    'does not dispatch after %s while waiting for credentials', async change => {
+        const { send, auth, session } = await readyToSend();
+        auth.getSession.mockImplementationOnce(async () => {
+            if (change === 'exclusion') Zotero.Beaver.searchableLibraryIds = [];
+            if (change === 'account') generation++;
+            if (change === 'authorization') vi.spyOn(Zotero.Beaver.account!, 'getSnapshot').mockReturnValue({ session: {}, data: null } as any);
+            if (change === 'deletion') items[1].deleted = true;
+            if (change === 'replacement') document.querySelector('#pdf-selection')!.replaceChildren();
+            if (change === 'credential') session.data.session.user.id = 'another account';
+            return session;
+        });
+        reportButton('Send report').click();
+        await vi.waitFor(() => expect(reportButton('Sending…')).toBeUndefined());
+        expect(auth.getSession).toHaveBeenCalledOnce();
+        expect(send).not.toHaveBeenCalled();
+        if (change !== 'replacement') expect(document.body.textContent).toContain('Report not sent');
+    });

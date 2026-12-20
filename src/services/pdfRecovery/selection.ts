@@ -1,3 +1,4 @@
+import type { PdfEvidence } from '../pdfFetchHistory';
 import { attachmentDocumentType } from '../../utils/attachmentFiles';
 import { isPdfFetchInProgress } from '../../utils/backgroundTasks';
 import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
@@ -20,6 +21,7 @@ export interface PaperTarget extends PdfRecoveryItemRef {
 }
 
 export interface Paper extends PaperTarget {
+    evidence?: PdfEvidence;
     review?: { checked: boolean; reason: string };
     source?: string;
     /** The free search finished before the library step was interrupted. */
