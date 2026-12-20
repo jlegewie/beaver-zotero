@@ -334,7 +334,10 @@ async function reportImport(target: PdfTarget, actionId: string, result: PdfRetr
             }
             if (code && code < 500 && code !== 429 && code !== 408) return;
         }
-        if (outcome && outcome !== 'pending' && !(outcome === 'not_found' && i < 3)) {
+        // An automatic fetch can finish before its batch's actions are inserted.
+        // Give not_found the full pending window in that case. Keep manual retries short.
+        const waitingForImport = outcome === 'not_found' && (result.trigger === 'automatic' || i < 3);
+        if (outcome && outcome !== 'pending' && !waitingForImport) {
             if (inScope() && (outcome === 'recorded' || outcome === 'resolved')) {
                 Zotero.Beaver?.runtime.publish(PDF_FETCH_SAVED_EVENT, actionId);
             }

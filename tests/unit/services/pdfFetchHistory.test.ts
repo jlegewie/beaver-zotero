@@ -137,6 +137,56 @@ describe('private PDF history', () => {
         expect(mocks.report.mock.calls[0][0].id).toMatch(/^[a-f0-9-]{36}$/);
     });
 
+    it('delivers the original automatic result when the batch first appears after 29 seconds', async () => {
+        let elapsed = 0;
+        mocks.delay.mockImplementation(ms => { elapsed += ms; });
+        mocks.report.mockImplementation(async () => ({ outcome: elapsed < 29_000 ? 'not_found' : 'recorded' }));
+        const history = importPdfHistory(paper, 'automatic', 1, 'a');
+        history.resolved('BBBBBBBB', true, 'oa');
+        const result = history.finish(false)!;
+
+        await vi.waitFor(() => expect(Zotero.Beaver.runtime.publish).toHaveBeenCalledWith('pdf-fetch:saved', 'a'));
+        expect(mocks.local).toHaveBeenCalledTimes(1);
+        expect(elapsed).toBe(30_000);
+        for (const [report] of mocks.report.mock.calls) {
+            expect(report).toMatchObject({
+                id: result.id, finished_at: result.finished_at, action_id: 'a', trigger: 'automatic',
+                library_ref: 'u', zotero_key: paper.itemKey, status: 'saved', attachment_key: 'BBBBBBBB',
+            });
+        }
+    });
+
+    it.each([
+        ['automatic', 'not_found', 15, 300_000],
+        ['manual', 'not_found', 4, 7_000],
+        ['automatic', 'other_item', 1, 0],
+    ] as const)('bounds %s reporting when the action returns %s', async (trigger, outcome, attempts, waitMs) => {
+        mocks.report.mockResolvedValue({ outcome });
+        const history = importPdfHistory(paper, trigger, 1, 'a');
+        history.beginCheck();
+        history.finish(false);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(mocks.report).toHaveBeenCalledTimes(attempts);
+        expect(mocks.delay.mock.calls.reduce((total, [ms]) => total + ms, 0)).toBe(waitMs);
+        expect(Zotero.Beaver.runtime.publish).not.toHaveBeenCalled();
+    });
+
+    it.each(['account', 'library', 'item'])('drops a delayed automatic report after a change of %s', async reason => {
+        mocks.report.mockResolvedValue({ outcome: 'not_found' });
+        mocks.delay.mockImplementation(ms => {
+            if (ms !== 8_000) return;
+            if (reason === 'account') generation++;
+            if (reason === 'library') Zotero.Beaver.searchableLibraryIds = [];
+            if (reason === 'item') Zotero.Items.getIDFromLibraryAndKey = () => 2;
+        });
+        const history = importPdfHistory(paper, 'automatic', 1, 'a');
+        history.beginCheck();
+        history.finish(false);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(mocks.delay).toHaveBeenLastCalledWith(8_000);
+        expect(mocks.report).toHaveBeenCalledTimes(4);
+    });
+
     it.each(['generation', 'scope'])('guards the dispatch and retry after a change of %s', async (reason) => {
         mocks.report.mockImplementationOnce(async (_report, { assertDispatch }) => {
             if (reason === 'generation') generation++;
