@@ -35,14 +35,20 @@ function current(scope: Owner): boolean {
     return !!now && now.generation === scope.generation && now.account === scope.account && now.profile === scope.profile;
 }
 
+function libraryOwner(libraryId: number, generation?: number) {
+    const scope = owner();
+    if (!scope || scope.generation !== generation || !Zotero.Beaver?.libraryScopeInitialized
+        || !Zotero.Beaver?.searchableLibraryIds?.includes(libraryId)) return;
+    const ref = libraryRefForLibraryID(libraryId);
+    if (ref) return { ...scope, ref, libraryId };
+}
+
 export function pdfTarget({ libraryId, itemKey }: PdfParent, generation?: number): PdfTarget | undefined {
     try {
-        const scope = owner();
-        if (!scope || scope.generation !== generation || !Zotero.Beaver?.libraryScopeInitialized
-            || !Zotero.Beaver?.searchableLibraryIds?.includes(libraryId)) return;
-        const ref = libraryRefForLibraryID(libraryId);
+        const scope = libraryOwner(libraryId, generation);
+        if (!scope) return;
         const itemId = Zotero.Items.getIDFromLibraryAndKey(libraryId, itemKey);
-        if (ref && itemId) return { ...scope, ref, libraryId, itemKey, itemId };
+        if (itemId) return { ...scope, itemKey, itemId };
     } catch { /* Ignore a disappearing library. */ }
 }
 
@@ -92,6 +98,16 @@ export class PdfHistoryStore {
             if (!currentPdfTarget(target)) throw new Error('PDF parent changed');
         });
         if (currentPdfTarget(target)) Zotero.Beaver?.runtime.publish(PDF_HISTORY_CHANGED, { libraryId: target.libraryId, itemKey });
+    }
+
+    /** A full page can hide older attempts. Check the index without reading other papers' results. */
+    async hasHistory(libraryId: number, generation: number): Promise<boolean> {
+        const scope = libraryOwner(libraryId, generation);
+        if (!scope) return false;
+        let found = false;
+        await this.query('SELECT 1 FROM pdf_retrievals WHERE account=? AND profile=? AND library_ref=? LIMIT 1',
+            [scope.account, scope.profile, scope.ref], { onRow: () => { found = true; } });
+        return found && current(scope) && libraryOwner(libraryId, generation)?.ref === scope.ref;
     }
 
     /** Keyed by libraryId-itemKey. An absent entry means unavailable, [] means no retained results. */

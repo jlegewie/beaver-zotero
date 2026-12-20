@@ -8,6 +8,7 @@ import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { PdfFetchHistory } from '../pdfFetchHistory';
 import { CHECK_TIMEOUT_MS, canOpenCheckWindow, type PageWindow } from './checkWindow';
 import { freeMiss, localPdfHistoryEvidence } from './historyEvidence';
+import { LibraryDiscovery, nextReview, type PageChange } from './libraryDiscovery';
 import { itemDoi } from './itemPage';
 import { LIBRARY_ACCESS_CHANGED_EVENT, LIBRARY_FALLBACK_NAME } from './library/types';
 import type { createLibraryAccess } from './library/zotero';
@@ -355,9 +356,10 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
 /** Local advice only. A manual retry is always possible, even after an exhausted search. */
 async function reviewDefaults(papers: Paper[], library: Access, generation: number | undefined, usesFree?: (paper: Paper) => boolean) {
     const store = Zotero.Beaver.db?.pdfHistory;
-    if (!store || !papers.length || generation === undefined) return;
+    if (!papers.length) return true;
+    if (!store || generation === undefined) return false;
     const rows = await store.read(papers, generation).catch(() => undefined);
-    if (!rows || generation !== Zotero.Beaver.account?.getGeneration()) return;
+    if (!rows || generation !== Zotero.Beaver.account?.getGeneration()) return false;
     const connected = library.connected();
     const name = library.name()?.trim() || LIBRARY_FALLBACK_NAME;
     const libraryConfigId = connected ? library.settings?.activeId : undefined;
@@ -383,10 +385,11 @@ async function reviewDefaults(papers: Paper[], library: Access, generation: numb
             paper.review = { checked: false, reason: 'No PDF found last time' };
         }
     }
+    return rows.size === papers.length;
 }
 
-export async function findMissing(scope: Selection, recovery: InstancePdfRecovery, library: Access, fetch: LibraryFetch) {
-    await presentSelection(scope, library, {
+export async function findMissing(scope: Selection | 'library', recovery: InstancePdfRecovery, library: Access, fetch: LibraryFetch) {
+    await presentSelection(scope === 'library' ? new LibraryDiscovery() : scope, library, {
         remaining: () => library.connected() ? library.remainingToday() : null,
         async run(papers, view, signal, generation) {
             const version = library.connected() ? library.connectionVersion : undefined;
@@ -403,14 +406,15 @@ export async function findMissing(scope: Selection, recovery: InstancePdfRecover
 }
 
 /** The window owns the review and Stop button. Only confirmation starts a transfer. */
-export async function presentSelection(scope: Selection, library: Access, options: {
+export async function presentSelection(scope: Selection | LibraryDiscovery, library: Access, options: {
     hasRoute?: boolean;
     usesFree?(paper: Paper): boolean;
     retry?: boolean;
+    more?: () => void;
     remaining(): number | null;
     usesLibrary?(paper: Paper): boolean;
     run(papers: Paper[], view: SelectionView, signal: AbortSignal, generation: number | undefined): Promise<void>;
-}) {
+}, pageChange?: PageChange) {
     const panel = library.selection;
     if (library.standard.blocksSearch('command')) return;
     const controller = new AbortController();
@@ -425,6 +429,7 @@ export async function presentSelection(scope: Selection, library: Access, option
     });
     if (!doc || signal.aborted) return;
     if (generation !== Zotero.Beaver.account?.getGeneration()) { panel.close(); return; }
+    if (scope instanceof LibraryDiscovery && pageChange) scope.change(pageChange);
     const unsubscribe = Zotero.Beaver.account?.subscribe(snapshot => {
         if (snapshot.generation !== generation) panel.close();
     });
@@ -432,14 +437,16 @@ export async function presentSelection(scope: Selection, library: Access, option
     const view = new SelectionView(doc, scope.label, () => panel.close(), () => {
         view.stopping();
         controller.abort();
-    }, paper => revealResult(paper, generation), () => library.name(), scope.intent);
+    }, paper => revealResult(paper, generation), () => library.name(), scope.intent,
+        scope instanceof LibraryDiscovery ? scope.choices : undefined);
+    view.more = options.more;
     const connect = () => {
         if (generation === Zotero.Beaver.account?.getGeneration()) library.openLibrarySettings();
     };
     view.retry = failed => {
         if (!view.open() || generation !== Zotero.Beaver.account?.getGeneration()) return;
-        const retry = paperReferences(failed, scope.label);
-        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, retry: true })
+        const retry = paperReferences(failed, scope instanceof LibraryDiscovery ? 'My Library · Review retries' : scope.label);
+        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, retry: true, more: view.more })
             .catch(() => Zotero.logError(Error('Could not retry the PDF search')));
     };
     const refresh = () => view.refreshReview?.();
@@ -452,10 +459,25 @@ export async function presentSelection(scope: Selection, library: Access, option
     });
     const check = async () => {
         view.checking();
-        const found = await discover(scope, generation, signal, options.hasRoute);
+        const found = scope instanceof LibraryDiscovery
+            ? await scope.load(generation, signal, papers => reviewDefaults(papers, library, generation))
+            : await discover(scope, generation, signal, options.hasRoute);
         if (signal.aborted) return;
         const start = (papers: Paper[]) => {
             if (signal.aborted || !papers.length) return;
+            if (scope instanceof LibraryDiscovery && found.page) {
+                // A fresh panel gives the next batch its own Stop signal, even after a stopped run.
+                const partial = papers.length < found.papers.length;
+                const next = nextReview(found.page, partial);
+                for (const paper of papers) scope.choices.set(`${paper.libraryId}-${paper.itemKey}`, false);
+                if (next || partial) {
+                    view.more = () => {
+                        if (generation !== Zotero.Beaver.account?.getGeneration()) return;
+                        void presentSelection(scope, library, options, next)
+                            .catch(() => Zotero.logError(Error('Could not check more papers')));
+                    };
+                }
+            }
             view.working(papers);
             view.connect = !library.connected() && library.kind() !== 'vpn' ? connect : undefined;
             void options.run(papers, view, signal, generation).catch(() => {
@@ -472,8 +494,12 @@ export async function presentSelection(scope: Selection, library: Access, option
         };
         if (scope.intent === 'single' && found.papers.length === 1) start(found.papers);
         else {
-            if (!options.retry) await reviewDefaults(found.papers, library, generation, options.usesFree);
+            if (!found.page && !options.retry) await reviewDefaults(found.papers, library, generation, options.usesFree);
             if (!signal.aborted) await view.review(found, options.remaining, () => void check(), start, {
+                changePage: scope instanceof LibraryDiscovery ? action => {
+                    scope.change(action);
+                    void check();
+                } : undefined,
                 usesInstitution: options.usesLibrary,
                 usesFree: options.usesFree,
                 connect,

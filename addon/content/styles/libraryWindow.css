@@ -435,7 +435,27 @@
     background: var(--bl-bg);
     padding-block: 10px;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
 }
+#pdf-selection aside label, #pdf-selection footer .more-papers { margin-inline-end: auto; }
+#pdf-selection aside :is(.previous-page, .next-page) { background: transparent; }
+#pdf-selection .previous-page::before, #pdf-selection .next-page::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-block-start: 1.5px solid;
+    border-inline-end: 1.5px solid;
+    transform: rotate(45deg);
+    margin-inline-start: 5px;
+    vertical-align: 1px;
+}
+#pdf-selection .previous-page::before {
+    transform: rotate(-135deg);
+    margin-inline: 0 5px;
+}
+#pdf-selection .history-note { margin-top: 10px; }
 #pdf-selection .paper {
     padding-block: 14px;
     border-top: 1px solid var(--bl-border);
@@ -492,7 +512,7 @@
 #pdf-selection .skipped span { font-weight: 400; }
 #pdf-selection summary + .paper { border-top: none; }
 #pdf-selection details:not(:first-child) > summary { border-top: 1px solid var(--bl-border); }
-#pdf-selection footer strong { min-width: 0; }
+#pdf-selection footer strong { flex: 1; min-width: 0; }
 #pdf-selection button.reveal:hover { text-decoration: underline; }
 #pdf-selection label:hover { background: var(--bl-banner); }
 #pdf-selection input {
@@ -547,6 +567,7 @@
 #pdf-selection .paper-progress:not([hidden]) + section {
     border-top: none;
 }
+#pdf-selection footer:has(.more-papers) { flex-wrap: wrap; }
 #pdf-selection footer {
     order: 2;
     padding: 16px 24px;
@@ -643,4 +664,9 @@
     #pdf-selection img { width: 28px; }
     #pdf-selection h1 { font-size: 18px; }
     #pdf-selection .allowance-warning span { display: inline; }
+    #pdf-selection .history-note { margin-top: 4px; line-height: 1.25; }
+    #pdf-selection:has(.history-note) aside { padding-block: 2px; }
+    #pdf-selection:has(.history-note) .paper { padding-block: 6px; }
+    #pdf-selection:has(.history-note) .review-allowance { margin-block: 4px; }
+    #pdf-selection:has(.history-note) footer { padding-block: 6px; }
 }

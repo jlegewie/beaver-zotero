@@ -17,7 +17,9 @@ import { attentionMessage, countdown, libraryPanelView, isStandaloneSignIn, type
 import type { LibraryAccessSnapshot } from './types';
 
 const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
-const SIZE = { width: 760, height: 640 };
+const SIZE = { width: 760, height: 720 };
+// openWindow sizes the content. Leave room for the title bar and window borders.
+const FRAME_HEIGHT = 48;
 /** How long the window stays, saying how it went, once the library has nothing left to try there. */
 const CLOSE_AFTER_MS = 5_000;
 /** As long, when a paper got no PDF: the bar's tooltips say why. */
@@ -614,9 +616,10 @@ export class LibraryPanel {
             // In the middle of the screen Zotero is on; the user may move it, and it stays where they put it.
             const screen = Zotero.getMainWindow?.()?.screen;
             const width = Math.min(SIZE.width, screen?.availWidth ?? SIZE.width);
-            const height = Math.min(SIZE.height, screen?.availHeight ?? SIZE.height);
+            const availableHeight = screen ? screen.availHeight - FRAME_HEIGHT : SIZE.height;
+            const height = Math.min(SIZE.height, availableHeight);
             const at = screen
-                ? `,left=${(screen.availLeft ?? 0) + Math.round((screen.availWidth - width) / 2)},top=${(screen.availTop ?? 0) + Math.round((screen.availHeight - height) / 2)}`
+                ? `,left=${(screen.availLeft ?? 0) + Math.round((screen.availWidth - width) / 2)},top=${(screen.availTop ?? 0) + Math.round((availableHeight - height) / 2)}`
                 : ',centerscreen';
             win = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', `chrome,dialog=no,resizable,width=${width},height=${height}${at}`, null);
         } catch (error) {

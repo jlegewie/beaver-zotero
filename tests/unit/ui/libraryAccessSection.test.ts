@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     disconnect: vi.fn(),
     saveVpn: vi.fn(),
     takeFocus: vi.fn(() => false),
+    findMissing: vi.fn(),
 }));
 
 vi.mock('../../../react/host/zotero/components/pdfRecovery/useLibraryAccess', () => ({
@@ -65,7 +66,7 @@ beforeEach(async () => {
     mocks.getInstitutions.mockResolvedValue(LIST);
     mocks.connect.mockResolvedValue('signed_in');
     mocks.editor = { prefix: '', revision: 0, generation: 1, connect: mocks.connect, disconnect: mocks.disconnect, saveVpn: mocks.saveVpn };
-    (Zotero as any).Beaver = { pdfRecovery: { library: { settings: {
+    (Zotero as any).Beaver = { pdfRecovery: { findMissing: mocks.findMissing, library: { settings: {
         editor: () => ({ ...mocks.editor }),
     } } } };
     container = document.createElement('div');
@@ -100,6 +101,12 @@ async function key(name: string, init: KeyboardEventInit = {}) {
 }
 
 describe('LibraryAccessSection', () => {
+    it('disables discovery while the PDF service is unavailable', async () => {
+        (Zotero as any).Beaver.pdfRecovery = undefined;
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(button('Find missing PDFs…').disabled).toBe(true);
+    });
+
     it('explains sync and clears a stale save warning when the user edits again', async () => {
         expect(container.textContent).toContain('Your library settings sync across computers. Sign in separately on each computer.');
         mocks.saveVpn.mockRejectedValueOnce({ status: 409 });
@@ -289,6 +296,29 @@ describe('LibraryAccessSection', () => {
             expect(container.querySelector('input[type="radio"]')).toBeNull();
             await act(async () => button('Connect').click());
             expect(mocks.connect).toHaveBeenCalledWith('saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth', 'University of Tübingen');
+        });
+
+        it.each([
+            ['University of Tübingen', 'Germany', 'idp.uni-tuebingen.de'],
+            ['Universiteit Leiden', 'Netherlands', 'login.example.nl'],
+        ])('keeps the chat handoff after Direct sign-in to %s and only reviews on request', async (name, country, host) => {
+            container.firstElementChild!.scrollIntoView = vi.fn();
+            mocks.takeFocus.mockReturnValueOnce(true);
+            await act(async () => window.dispatchEvent(new Event('focus')));
+            mocks.lookupLibrary.mockResolvedValue({
+                ...TUEBINGEN, institution_name: name, country, candidates: [idp('https://' + host + '/idp', host, name)],
+            });
+            await type(name);
+            await act(async () => button('Look up').click());
+            expect(container.textContent).toContain('Direct sign-in · ' + host + ' · ' + country);
+            await act(async () => button('Connect').click());
+            mocks.editor.prefix = mocks.connect.mock.calls[0][0];
+            mocks.snapshot = { name, kind: 'saml', connected: true, activity: null, state: 'live' };
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Return to your chat to get the missing PDFs.');
+            expect(mocks.findMissing).not.toHaveBeenCalled();
+            await act(async () => button('Find missing PDFs…').click());
+            expect(mocks.findMissing).toHaveBeenCalledExactlyOnceWith('library');
         });
 
         it('lets the user pick among several, the institution\'s own picked first', async () => {

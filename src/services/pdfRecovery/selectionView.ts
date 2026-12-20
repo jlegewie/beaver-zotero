@@ -1,8 +1,10 @@
 import { LIBRARY_FALLBACK_NAME, pdfRequestLimitExplanation } from './library/types';
 import { attached, type Discovery, type Paper, type PaperTarget } from './selection';
+import type { LibraryPage, PageChange } from './libraryDiscovery';
 import { systemDelay } from '../../utils/systemTimers';
 
 interface ReviewAccess {
+    changePage?(action: PageChange): void;
     usesInstitution?(paper: Paper): boolean;
     usesFree?(paper: Paper): boolean;
     connect?(): void;
@@ -17,6 +19,19 @@ const retryable = new Set([
     'Institution busy', 'Institution not tried', 'Institution unavailable', 'DOI changed', 'Not tried', 'Could not check attachments',
 ]);
 
+function emptyLibraryPage(page: LibraryPage): [string, string] {
+    if (page.error) return [page.error, page.error === 'Zotero library excluded'
+        ? 'Enable My Library in Libraries & Files, then check again.' : ''];
+    const navigation = page.older ? 'Choose Next to keep checking earlier additions.' : page.newer ? 'Choose Previous to go back.' : '';
+    if (page.incomplete || page.historyUnavailable) return ['Could not check all papers', navigation];
+    if (page.older) return ['No matches on this page', navigation];
+    if (page.previous) return ['No skipped papers to review', navigation];
+    if (page.downloading) return ['PDF download in progress', 'Check again when the download finishes.'];
+    if (page.omitted) return ['No new papers to search', ''];
+    if (page.newer) return ['No more papers on this page', navigation];
+    return ['No missing PDFs found', 'Beaver checks journal articles, conference papers and preprints with a valid DOI and no PDF or EPUB.'];
+}
+
 /** Trusted chrome only. No metadata or control is injected into a publisher's document. */
 export class SelectionView {
     private readonly root: HTMLElement;
@@ -27,11 +42,10 @@ export class SelectionView {
     private readonly footer: HTMLElement;
     private readonly progress: HTMLElement;
     private readonly segments = new Map<Paper, HTMLElement>();
-    // Only explicit choices override fresh defaults when Check again rebuilds the list.
-    private readonly choices = new Map<string, boolean>();
     private current?: Paper;
     private readonly count: HTMLElement;
     refreshReview?: () => void;
+    more?: () => void;
     retry?: (papers: Paper[]) => void;
     connect?: () => void;
     private readonly notice: HTMLElement;
@@ -39,7 +53,7 @@ export class SelectionView {
 
     constructor(doc: Document, scope: string, private close: () => void, private cancel: () => void,
         private reveal?: (paper: PaperTarget) => Promise<boolean>, private institutionName: () => string | null = () => null,
-        private intent: 'single' | 'batch' = 'batch') {
+        private intent: 'single' | 'batch' = 'batch', private readonly choices = new Map<string, boolean>()) {
         this.root = doc.getElementById('pdf-selection')!;
         const heading = this.node('header');
         const logo = this.node('img');
@@ -205,21 +219,58 @@ export class SelectionView {
         }
         const heading = this.node('strong', remaining ? `${left} through ${name} today` : `Daily limit reached for ${name}`);
         if (!remaining) sources.push(`You can try ${name} again tomorrow.`);
-        else if (free) sources.push('Free copies don’t count toward this limit.');
-        else sources.push('Some papers may have to wait until tomorrow.');
+        else {
+            if (free) sources.push('Free copies don’t count.');
+            sources.push('Some papers may have to wait until tomorrow.');
+        }
         const why = this.node('details');
         why.open = !!expanded;
         why.append(this.node('summary', 'Why this limit?'), pdfRequestLimitExplanation(name));
         this.detail.replaceChildren(heading, sources.join(' '), why);
     }
 
-    async review({ papers, skipped, skippedItems, canRetry }: Discovery, remaining: () => number | null, retry: () => void,
+    private libraryNavigation(page: LibraryPage, size: number, tools: HTMLElement, change: (action: PageChange) => void) {
+        if (page.historyUnavailable) this.body.append(this.node('small', 'Some history is unavailable. You may see papers already searched.'));
+        if (page.incomplete) this.body.append(this.node('small', 'Some papers could not be checked.'));
+        const note = this.node('small', size && !page.previous ? 'Papers with a DOI and no attached PDF or EPUB.' : '');
+        note.className = 'history-note';
+        if (page.previous || page.omitted || page.hasHistory) {
+            let text = 'Some previously checked papers may be hidden.';
+            if (page.previous) text = size ? 'Select papers to try again.' : '';
+            else if (page.omitted) {
+                const complete = !page.older && !page.newer && !page.incomplete && !page.historyUnavailable;
+                const count = complete ? page.omitted : 'Some';
+                text = count === 1 ? '1 previously checked paper is hidden.' : `${count} previously checked papers are hidden.`;
+            }
+            const link = this.button(page.previous ? 'Back to missing PDFs' : 'Review skipped papers',
+                () => change('toggleHistory'));
+            link.className = 'reveal';
+            if (note.hasChildNodes()) note.append(' ');
+            if (text) note.append(text, ' ');
+            note.append(link);
+        }
+        if (note.hasChildNodes()) this.body.append(note);
+        if (page.newer) {
+            const previous = this.button('Previous', () => change('newer'));
+            previous.className = 'previous-page';
+            tools.append(previous);
+        }
+        const older = page.older;
+        if (older) {
+            const next = this.button('Next', () => change(older));
+            next.className = 'next-page';
+            tools.append(next);
+        }
+    }
+
+    async review({ papers, skipped, skippedItems, canRetry, page }: Discovery, remaining: () => number | null, retry: () => void,
         start: (chosen: Paper[]) => void, access: ReviewAccess = {}) {
         const size = papers.length;
         const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
         this.body.replaceChildren();
         this.detail.className = '';
+        if (page) this.body.scrollTop = 0;
         if (skippedCount) {
             const singleSkip = !size && skippedCount === 1;
             const group = this.node('details');
@@ -244,6 +295,19 @@ export class SelectionView {
             if (!singleSkip) this.body.append(skippedItems.length ? group : summary);
         }
         const again = this.button('Check again', retry);
+        const tools = this.node('aside');
+        if (page && access.changePage) {
+            this.libraryNavigation(page, size, tools, access.changePage);
+            if (page.error || page.incomplete || page.historyUnavailable || (!size && page.downloading)) tools.prepend(again);
+            if (!size) {
+                [this.title.textContent, this.detail.textContent] = emptyLibraryPage(page);
+                if (tools.childElementCount) this.body.append(tools);
+                const done = this.button('Done', this.close, true);
+                this.footer.replaceChildren(done);
+                (tools.querySelector('button') ?? this.body.querySelector('button') ?? done).focus();
+                return;
+            }
+        }
         if (!size) {
             const allAttached = skipped.size === 1 && skipped.has(attached);
             const noDoi = skipped.size === 1 && skipped.has('No valid DOI');
@@ -260,15 +324,16 @@ export class SelectionView {
             done.focus();
             return;
         }
-        this.title.textContent = `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF`;
+        const paged = page?.older || page?.newer;
+        this.title.textContent = page ? (page.previous ? 'Skipped papers' : 'Papers without PDFs')
+            : `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF`;
         const boxes: HTMLInputElement[] = [];
         const keys = papers.map(paper => `${paper.libraryId}-${paper.itemKey}`);
         const all = this.node('input');
         all.type = 'checkbox';
-        const label = this.node('label', 'Select all');
+        const label = this.node('label', paged ? 'Select page' : 'Select all');
         label.prepend(all);
-        const tools = this.node('aside');
-        tools.append(label);
+        tools.prepend(label);
         if (canRetry) tools.append(again);
         tools.inert = true;
         this.body.append(tools);
@@ -277,7 +342,7 @@ export class SelectionView {
         const find = this.button('', () => start(papers.filter((_, i) => boxes[i].checked)), true);
         const update = () => {
             const n = boxes.filter(box => box.checked).length;
-            selected.textContent = `${n} of ${size} selected`;
+            selected.textContent = `${n} of ${size} selected` + (paged ? ' on this page' : '');
             find.textContent = n === 1 ? 'Find PDF' : 'Find PDFs';
             find.disabled = !n;
             const count = (uses?: (paper: Paper) => boolean) => uses ? papers.filter((p, i) => boxes[i].checked && uses(p)).length : n;
@@ -458,7 +523,13 @@ export class SelectionView {
         const retry = this.retry;
         const eligible = papers.filter(p => p.outcome && retryable.has(p.outcome));
         const retryLabel = this.intent === 'single' ? 'Try again' : `Review retries (${eligible.length})`;
-        this.footer.replaceChildren(...(retry && eligible.length
+        this.footer.replaceChildren();
+        if (this.more) {
+            const more = this.button('Review more papers', this.more);
+            more.className = 'more-papers';
+            this.footer.append(more);
+        }
+        this.footer.append(...(retry && eligible.length
             ? [this.button(retryLabel, () => retry(eligible))] : []), done);
         done.focus();
     }
