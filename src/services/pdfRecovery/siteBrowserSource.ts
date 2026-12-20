@@ -31,6 +31,8 @@ import {
     isSitePage,
     OFF_SITE_MS,
     pdfRecoverySite,
+    SAGE_HOST,
+    sagePdfUrl,
     type PdfRecoverySite,
     type SitePage,
 } from './sites';
@@ -222,6 +224,11 @@ async function downloadFromSite(
         // Before the page loads: a site may answer the page link with the PDF itself.
         stopCatching = catchFile(target, (bytes, url) => {
             if (state.result) return;
+            // A direct response or a redirect can skip the article's reader link.
+            if (site.host === SAGE_HOST && url.split(/[?#]/, 1)[0].toLowerCase() !== sagePdfUrl(paper.doi)?.toLowerCase()) {
+                state.result = new PdfFetchFailure('no_pdf_found', 'SAGE file URL did not match the requested DOI');
+                return;
+            }
             state.result = looksLikePdfBytes(bytes)
                 ? { bytes, host: hostOfUrl(url) }
                 : new PdfFetchFailure('not_pdf', `${site.name} sent a file that is not a PDF`);
@@ -491,15 +498,18 @@ export function siteBrowserSource(
     return async ({ item, signal, assertAccess, diagnostics }) => {
         const pdfLink = site.pdfLink;
         if (!pdfLink) return null;
-        if (!options.pageUrl) await item.loadDataType('itemData');
+        // A SAGE candidate must match the requested article, even when given a publisher page.
+        const useItemDoi = !options.pageUrl || site.host === SAGE_HOST;
+        if (useItemDoi) await item.loadDataType('itemData');
         const pageUrl = options.pageUrl ?? itemPageUrl(item);
         if (!pageUrl) return null;
+        // A repository's copy can have its own DOI.
+        const paper = { pageUrl, doi: useItemDoi ? itemDoi(item) : doiOfLink(pageUrl) };
+        if (site.host === SAGE_HOST && !sagePdfUrl(paper.doi)) return null;
         let host = site.host;
         try {
             assertAccess();
             await Zotero.Beaver?.pdfRecovery?.reserveSiteTurn(site);
-            // The page's DOI: a repository's copy has its own.
-            const paper = { pageUrl, doi: options.pageUrl ? doiOfLink(options.pageUrl) : itemDoi(item) };
             const onHost = (reached: string) => { host = reached; };
             let downloaded: { bytes: Uint8Array; url: string };
             if (options.window) {

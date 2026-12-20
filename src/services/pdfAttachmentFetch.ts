@@ -7,6 +7,13 @@ import { PDF_FETCH_CANCELLED_MESSAGE, type PdfFetchDiagnostics } from './pdfFetc
 
 const PDF_FETCH_BUDGET_MS = 60_000;
 
+const FRONTIERS_ARTICLE = /^https:\/\/www\.frontiersin\.org\/(?:journals\/[\w-]+\/)?articles\/10\.3389\/[\w.-]+\/full(?:[?#]|$)/i;
+
+function hasAlternativeAfterDoi(resolvers: Record<string, unknown>[], page: string): boolean {
+    const doi = resolvers.findIndex(entry => entry.accessMethod === 'doi');
+    return doi >= 0 && resolvers.slice(doi + 1).some(entry => entry.pageURL !== page || entry.url);
+}
+
 /** A file downloaded into a private temporary storage directory, not yet attached. */
 export interface DownloadedFile {
     /** Temporary storage directory; saving moves it into the attachment's storage. */
@@ -65,6 +72,7 @@ export async function downloadAttachmentFile(
     const pacedHosts = new Set<string>();
     /** The URL of the request in flight: the host an error without a response belongs to. */
     let requestedUrl = '';
+    let pageTimeout: unknown;
     const assertCurrent = () => {
         if (signal.aborted || abandoned) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
@@ -96,7 +104,14 @@ export async function downloadAttachmentFile(
         const result = await attachments.downloadFirstAvailableFile(resolvers, path, {
             enforceFileType: true,
             shouldDisplayCaptcha: false,
-            onBeforeRequest: async (url: string) => {
+            onBeforeRequest: async (url: string, noDelay?: boolean) => {
+                // After a page timeout Zotero can replay the previous redirect. Don't
+                // spend the rest of the budget on the identical Frontiers page.
+                // The item's URL can also repeat that page. File requests omit noDelay.
+                if (pageTimeout && url === requestedUrl && (noDelay || (accessMethod === 'url' && noDelay === false))) {
+                    throw pageTimeout;
+                }
+                pageTimeout = undefined;
                 requestedUrl = url;
                 // Record first so a refused URL still shows up as an attempt.
                 diagnostics?.onBeforeRequest(url);
@@ -105,10 +120,17 @@ export async function downloadAttachmentFile(
                 assertCurrent();
             },
             onAccessMethodStart: (method: string) => {
+                if (method !== 'url') pageTimeout = undefined;
                 accessMethod = method;
                 diagnostics?.onAccessMethodStart(method);
             },
             onRequestError: (error: unknown) => {
+                if (pageTimeout && error === pageTimeout) return false;
+                const Timeout = (Zotero.HTTP as any)?.TimeoutException;
+                if (accessMethod === 'doi' && typeof Timeout === 'function' && error instanceof Timeout
+                    && FRONTIERS_ARTICLE.test(requestedUrl) && hasAlternativeAfterDoi(resolvers, requestedUrl)) {
+                    pageTimeout = error;
+                }
                 noteRefusedRequest(error, requestedUrl);
                 return diagnostics?.onRequestError(error) ?? false;
             },

@@ -133,6 +133,90 @@ it('retains the queue and shutdown barrier until an admitted save settles', asyn
     expect(remove).toHaveBeenCalled();
 });
 
+describe('Frontiers DOI redirects', () => {
+    class TimeoutException extends Error {}
+    const doi = 'https://doi.org/10.3389/fpsyg.2024.1330720';
+    const page = 'https://www.frontiersin.org/articles/10.3389/fpsyg.2024.1330720/full';
+    const canonical = page.replace('/articles/', '/journals/psychology/articles/');
+
+    // A failed redirected GET can leave Zotero holding the preceding 302. It then
+    // revisits the same page with noDelay set before moving to the next resolver.
+    async function replay(url: string, error: Error, fallback = true, itemUrl?: string) {
+        (Zotero as any).HTTP = { TimeoutException };
+        const sent: string[] = [];
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(async (_resolvers, _path, hooks) => {
+            hooks.onAccessMethodStart('doi');
+            await hooks.onBeforeRequest(doi, false);
+            await hooks.onBeforeRequest(url, false);
+            sent.push(url);
+            hooks.onRequestError(error);
+            for (let i = 0; i < 2; i++) {
+                try {
+                    await hooks.onBeforeRequest(url, true);
+                    sent.push(url);
+                    return result;
+                } catch (e) {
+                    expect(e).toBe(error);
+                    hooks.onRequestError(e);
+                }
+            }
+            if (itemUrl) {
+                hooks.onAccessMethodStart('url');
+                try {
+                    await hooks.onBeforeRequest(itemUrl, false);
+                    sent.push(itemUrl);
+                    return result;
+                } catch (e) {
+                    expect(e).toBe(error);
+                    hooks.onRequestError(e);
+                }
+            }
+            hooks.onAccessMethodStart('oa');
+            await hooks.onBeforeRequest(result.url);
+            sent.push(result.url);
+            return result;
+        });
+        const resolvers = [
+            { pageURL: doi, accessMethod: 'doi' },
+            ...(itemUrl ? [{ pageURL: itemUrl, accessMethod: 'url' }] : []),
+            ...(fallback ? [{ url: result.url, accessMethod: 'oa' }] : []),
+        ];
+        await fetchPdfAttachment(parent, [zoteroResolverSource(resolvers)], controller.signal, assertAccess, diagnostics);
+        return { sent, attempts: diagnostics.attempts() };
+    }
+
+    it.each([page, canonical])('leaves time for the next resolver after a timeout at %s', async url => {
+        const { sent, attempts } = await replay(url, new TimeoutException());
+        expect(sent).toEqual([url, result.url]);
+        expect(attempts).toEqual([
+            { accessMethod: 'doi', host: 'www.frontiersin.org', outcome: 'network_error' },
+            { accessMethod: 'oa', host: 'example.org', outcome: 'ok' },
+        ]);
+    });
+
+    it.each([
+        [page, Object.assign(new Error(), { status: 503 })],
+        [page, new Error('Request timed out')],
+        [page.replace('/full', '/pdf'), new TimeoutException()],
+        [page.replace('www.frontiersin.org', 'another.example'), new TimeoutException()],
+    ] as const)('keeps retries outside the confirmed timeout case (%s)', async (url, error) => {
+        expect((await replay(url, error)).sent).toEqual([url, url]);
+    });
+
+    it('keeps the only available route', async () => {
+        expect((await replay(page, new TimeoutException(), false)).sent).toEqual([page, page]);
+        expect((await replay(page, new TimeoutException(), false, page)).sent).toEqual([page, page]);
+    });
+
+    it('skips the identical item page only, leaving different URLs available', async () => {
+        const same = await replay(page, new TimeoutException(), true, page);
+        expect(same.sent).toEqual([page, result.url]);
+        expect(same.attempts.map(a => a.accessMethod)).toEqual(['doi', 'oa']);
+        expect((await replay(page, new TimeoutException(), true, canonical)).sent).toEqual([page, canonical]);
+    });
+});
+
 describe('failure diagnostics', () => {
     const cloudflare403 = {
         message: 'HTTP 403',

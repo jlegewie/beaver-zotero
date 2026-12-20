@@ -5,7 +5,7 @@
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import { citationPdfUrl, pdfRecoverySite, type SitePage } from '../sites';
+import { citationPdfUrl, pdfRecoverySite, SAGE_HOST, type SitePage } from '../sites';
 import { baseDomain, hostOf, publisherRoute, type LibraryGateway } from './chain';
 import type { LibraryFailureDetail, LibraryPage, LibraryPageType } from './types';
 
@@ -397,12 +397,13 @@ function throughProxy(link: string, pageUrl: string, publisher: string | null): 
  */
 export function libraryPdfLinks(page: SitePage, gateway: LibraryGateway): string[] {
     const publisher = gateway.publisherHost(hostOf(page.url));
-    const fileHost = publisher === 'journals.sagepub.com' || publisher === 'pubsonline.informs.org' ? publisher : null;
+    const fileHost = publisher === SAGE_HOST || publisher === 'pubsonline.informs.org' ? publisher : null;
     const pii = publisher === 'www.sciencedirect.com' || publisher === 'sciencedirect.com' ? scienceDirectPii(page.url) : undefined;
     const citation = citationPdfUrl(page);
     const citedPii = pii && citation && scienceDirectPii(citation);
     const links = [
-        pdfRecoverySite(publisher)?.pdfLink?.(page),
+        // Keep institutional file links ahead of SAGE's public reader fallback.
+        publisher === SAGE_HOST ? null : pdfRecoverySite(publisher)?.pdfLink?.(page),
         pii ? scienceDirectPdfLink(page, pii) : sitePdfLink(page, publisher),
         citedPii && citedPii !== pii ? null : citation,
         ...atyponLinks(page, 'pdf|pdfdirect|epdf', fileHost),

@@ -44,6 +44,8 @@ interface Scenario {
     pdfLink: 'pdf' | 'page' | 'nothing';
     /** What the PDF link answers when it answers with a page; the paper's page again by default. */
     pdfLinkAnswer?: FakeResponse;
+    /** Final file URL after any PDF link redirect. */
+    pdfUrl?: string;
     /** What the paper's page answers with. */
     pageResponse?: FakeResponse;
     /** How long the paper's page takes to load. */
@@ -116,7 +118,7 @@ class FakeBrowser {
                 this.loadedWith = { url: uri.spec, params };
                 setTimeout(() => {
                     if (scenario.pdfLink === 'pdf') {
-                        this.sendPdf(uri.spec);
+                        this.sendPdf(scenario.pdfUrl ?? uri.spec);
                     } else if (scenario.pdfLink === 'page') {
                         this.commit(scenario.pdfLinkAnswer ?? {});
                     }
@@ -259,14 +261,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
 /** Run the source for the OUP paper, letting `ms` of the fake browser's timers run. */
-async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}, ms = 60_000) {
+async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}, ms = 60_000, item = ITEM) {
     const diagnostics = createPdfFetchDiagnostics();
     const pending = siteBrowserSource(site, options)({
-        item: ITEM,
+        item,
         signal: new AbortController().signal,
         assertAccess: () => {},
         diagnostics,
@@ -316,6 +319,22 @@ describe('catchFile', () => {
 });
 
 describe('siteBrowserSource', () => {
+    it.each(['direct', 'redirect', 'matching'])('checks the final SAGE file against the item DOI (%s)', async (route) => {
+        const doi = '10.1177/00031224241292352';
+        const origin = 'https://journals.sagepub.com';
+        const pageUrl = `${origin}/doi/${doi}`;
+        const other = `${origin}/doi/pdf/10.1177/12345`;
+        const site = pdfRecoverySite('journals.sagepub.com')!;
+        const item = { ...ITEM, getField: () => doi };
+        const pdfLink = vi.spyOn(site, 'pdfLink').mockReturnValue(`${origin}/doi/pdf/${doi}?download=true`);
+        if (route === 'direct') scenario.pageIsPdf = other;
+        if (route === 'redirect') scenario.pdfUrl = other;
+        const { file } = await run(site, { pageUrl }, 60_000, item);
+        expect(pdfLink).toHaveBeenCalledTimes(route === 'direct' ? 0 : 1);
+        expect(!!file).toBe(route === 'matching');
+        expect(written.size).toBe(route === 'matching' ? 1 : 0);
+    });
+
     it.each([['SAME_ORIGIN', 6], ['STRICT_ORIGIN_WHEN_CROSS_ORIGIN', 8]] as const)('passes the library referrer policy %s to Gecko', (policy, value) => {
         const target = { getAttribute: () => '4000001', loadURI: vi.fn() };
         const article = 'https://www.science.org/article?session=private';
