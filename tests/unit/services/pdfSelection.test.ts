@@ -18,7 +18,7 @@ import { PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
 import { noteIssue, previewReport } from '../../../src/services/pdfRecovery/problemReport';
 import { SelectionView } from '../../../src/services/pdfRecovery/selectionView';
 
-const mock = vi.hoisted(() => ({ download: vi.fn(), report: vi.fn(), resolved: vi.fn(), save: vi.fn(), read: vi.fn(), busy: vi.fn() }));
+const mock = vi.hoisted(() => ({ download: vi.fn(), report: vi.fn(), resolved: vi.fn(), save: vi.fn(), read: vi.fn(), hasHistory: vi.fn(), busy: vi.fn() }));
 vi.mock('../../../src/services/pdfAttachmentFetch', () => ({
     fetchPdfAttachment: mock.download, zoteroResolverSource: () => vi.fn(),
 }));
@@ -59,7 +59,7 @@ beforeEach(() => {
     const get = (_id: number, key: string) => items.find(item => item.key === key);
     vi.stubGlobal('Zotero', {
         Users: { getLocalUserKey: () => 'profile', getCurrentUserID: () => 1 },
-        Beaver: { db: { pdfHistory: { save: mock.save, read: mock.read } }, runtime: { publish: vi.fn() },
+        Beaver: { db: { pdfHistory: { save: mock.save, read: mock.read, hasHistory: mock.hasHistory } }, runtime: { publish: vi.fn() },
             account: { userId: 'test', getGeneration: () => generation, getSnapshot: () => ({ session: {}, data: { profile: { user_id: 'test', has_authorized_free_access: true } } }), subscribe: vi.fn() },
             libraryScopeInitialized: true, searchableLibraryIds: [1] },
         Items: {
@@ -83,6 +83,7 @@ beforeEach(() => {
     fixture = { runSelection: (run: any) => run() };
     mock.save.mockResolvedValue(undefined);
     mock.read.mockResolvedValue(new Map());
+    mock.hasHistory.mockResolvedValue(false);
     mock.download.mockImplementation(async (_item, _sources, _signal, _guard, diagnostics) => {
         diagnostics.recordSourceAttempt('doi', 'example.org', { status: 404 });
         return { attachment: null };
@@ -538,6 +539,7 @@ it('preserves a failed menu attempt through B across SQLite reopen for the impor
     try {
         const store = new BeaverDB(db).pdfHistory;
         await store.init();
+        expect(await store.hasHistory(1, 1)).toBe(false);
         mock.save.mockImplementation((target, row) => store.save(target, row));
         const [a] = (await check()).papers;
         await run([a], failLibrary);
@@ -545,6 +547,9 @@ it('preserves a failed menu attempt through B across SQLite reopen for the impor
         await db.closeDatabase();
         db = new MockDBConnection(path);
         const reopened = new BeaverDB(db).pdfHistory;
+        expect(await reopened.hasHistory(1, 1)).toBe(true);
+        expect(await reopened.hasHistory(1, 2)).toBe(false);
+        expect(await reopened.hasHistory(2, 1)).toBe(false);
         const rows = (await reopened.read([a], 1)).get('1-A');
         expect(rows).toHaveLength(1);
         expect(triedLocally(rows, route)).toBe(true);
@@ -1309,6 +1314,328 @@ it('offers retries only for temporary item lookups, excluding missing links and 
     expect(fetchLibrary).not.toHaveBeenCalled();
     document.querySelector<HTMLButtonElement>('footer button')!.click();
     await vi.waitFor(() => expect(document.querySelector('.paper b')?.textContent).toBe('C'));
+});
+async function myLibrary(count: number) {
+    const db = new MockDBConnection();
+    const sql = db.getRawDB();
+    sql.exec(`
+        CREATE TABLE items (itemID INTEGER PRIMARY KEY, libraryID, itemTypeID, dateAdded);
+        CREATE TABLE deletedItems (itemID);
+    `);
+    const insert = sql.prepare("INSERT INTO items VALUES (?, 1, 1, datetime('now', '-1 day'))");
+    items = Array.from({ length: count }, (_, i) => {
+        insert.run(i + 1);
+        return { ...paper('P' + (i + 1)), id: i + 1 };
+    });
+    Object.assign(Zotero, {
+        DB: db,
+        ItemTypes: { getID: (type: string) => ['journalArticle', 'preprint', 'conferencePaper'].indexOf(type) + 1 },
+    });
+    // Uncached parents can arrive after cached ones.
+    Zotero.Items.getAsync = vi.fn(async (ids: number[]) => ids.map(id => items[id - 1]).reverse()) as any;
+    mock.read.mockImplementation(async parents => new Map(parents.map((p: Paper) => ['1-' + p.itemKey, []])));
+    return { db, sql };
+}
+
+const openLibrary = () => findMissing('library', fixture, library, vi.fn());
+const titles = () => Array.from(document.querySelectorAll('.paper b'), row => row?.textContent);
+const clickButton = (label: string) => buttons().find(b => b.textContent === label)!.click();
+
+it('pages by addition time and id, restores explicit choices and searches only the confirmed page', async () => {
+    const { db, sql } = await myLibrary(52);
+    sql.exec(`
+        UPDATE items SET dateAdded = '2000-01-01' WHERE itemID = 52;
+        UPDATE items SET libraryID = 2 WHERE itemID = 51;
+        UPDATE items SET itemTypeID = 6 WHERE itemID = 50;
+        INSERT INTO deletedItems VALUES (49);
+    `);
+    items[47] = { ...paper('Extra', { DOI: 'bad', extra: 'DOI: 10.2345/good' }), id: 48 };
+    items[46].getAttachments = () => [501];
+    items[500] = pdf('FILE');
+    items[45].getAttachments = () => [502];
+    items[501] = { ...pdf('BOOK'), attachmentContentType: 'application/epub+zip' };
+    library.remainingToday = () => 40;
+    await openLibrary();
+    expect(titles()).toEqual(['Extra', ...Array.from({ length: 39 }, (_, i) => 'P' + (45 - i))]);
+    expect(document.querySelector('h1')?.textContent).toBe('Papers without PDFs');
+    expect(document.querySelector('select, .allowance-warning')).toBeNull();
+    expect(document.body.textContent).toContain('40 of 40 selected on this page');
+    expect(document.querySelector('.history-note')?.textContent).toBe('Papers with a DOI and no attached PDF or EPUB.');
+    expect(document.body.textContent).not.toContain('Review skipped papers');
+    library.remainingToday = () => 39;
+    window.dispatchEvent(new Event('focus'));
+    const warning = document.querySelector('.allowance-warning');
+    expect(warning?.textContent).toContain('39 PDF requests left through Example University today');
+    expect(warning?.textContent).toContain('Free copies don’t count');
+    expect(warning?.textContent).toContain('may have to wait until tomorrow');
+    expect(warning?.querySelector('summary')?.textContent).toBe('Why this limit?');
+    expect(warning?.textContent).toContain('40 PDF requests');
+    expect(document.body.textContent).not.toContain('Check again');
+    paperBoxes()[0].click();
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    clickButton('Next');
+    await vi.waitFor(() => expect(titles()).toEqual(['P6', 'P5', 'P4', 'P3', 'P2', 'P1', 'P52']));
+    clickButton('Previous');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(paperBoxes()[0].checked).toBe(false);
+    expect(mock.download).not.toHaveBeenCalled();
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(mock.read.mock.calls.every(([batch]) => batch.length <= 50)).toBe(true);
+    clickButton('Next');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(7));
+    document.querySelector<HTMLInputElement>('aside input')!.click();
+    paperBoxes()[0].click();
+    library.remainingToday = () => 0;
+    library.dailyLimitReached = () => true;
+    window.dispatchEvent(new Event('focus'));
+    expect(document.body.textContent).toContain('Daily limit reached');
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(mock.save).toHaveBeenCalledOnce());
+    expect(mock.save.mock.calls[0][0].itemKey).toBe('P6');
+    expect(library.openWindow).not.toHaveBeenCalled();
+    expect(mock.report).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it('continues past the reviewed page after a retry, keeping choices without starting another search', async () => {
+    const { db } = await myLibrary(42);
+    library.connected = () => false;
+    mock.download.mockRejectedValueOnce(Error('offline'));
+    await openLibrary();
+    document.querySelector<HTMLInputElement>('aside input')!.click();
+    paperBoxes()[0].click();
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review retries (1)'));
+    clickButton('Review retries (1)');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(1));
+    expect(titles()).toEqual(['P42']);
+    expect(document.querySelector('header')?.textContent).toContain('Review retries');
+    expect(mock.download).toHaveBeenCalledOnce();
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review more papers'));
+    library.standard.blocksSearch.mockReturnValueOnce(true);
+    clickButton('Review more papers');
+    expect(document.body.textContent).toContain('Review more papers');
+    clickButton('Review more papers');
+    await vi.waitFor(() => expect(titles()).toEqual(['P2', 'P1']));
+    expect(paperBoxes().every(box => box.checked)).toBe(true);
+    clickButton('Previous');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(paperBoxes().some(box => box.checked)).toBe(false);
+    expect(mock.download).toHaveBeenCalledTimes(2);
+    await db.closeDatabase();
+});
+
+it('returns to earlier choices after searching the whole last page', async () => {
+    const { db } = await myLibrary(41);
+    library.connected = () => false;
+    await openLibrary();
+    paperBoxes()[0].click();
+    clickButton('Next');
+    await vi.waitFor(() => expect(titles()).toEqual(['P1']));
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review more papers'));
+    clickButton('Review more papers');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(paperBoxes()[0].checked).toBe(false);
+    expect(mock.download).toHaveBeenCalledOnce();
+    await db.closeDatabase();
+});
+
+it('keeps skipped papers reachable from results after confirming all new papers', async () => {
+    const { db } = await myLibrary(2);
+    library.remainingToday = () => 0;
+    library.dailyLimitReached = () => true;
+    mock.read.mockResolvedValue(new Map([['1-P1', [failed('no_pdf')]], ['1-P2', []]]));
+    await openLibrary();
+    expect(titles()).toEqual(['P2']);
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review more papers'));
+    clickButton('Review more papers');
+    await vi.waitFor(() => expect(titles()).toEqual(['P1']));
+    expect(paperBoxes()[0].checked).toBe(false);
+    expect(mock.download).toHaveBeenCalledOnce();
+    await db.closeDatabase();
+});
+
+it('reviews remaining choices after Stop, with a fresh signal and current permissions', async () => {
+    const { db } = await myLibrary(3);
+    library.connected = () => false;
+    await openLibrary();
+    paperBoxes()[0].click();
+    clickButton('Find PDFs');
+    clickButton('Stop');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review more papers'));
+    clickButton('Review more papers');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(3));
+    expect(paperBoxes().some(box => box.checked)).toBe(false);
+    expect(mock.download).not.toHaveBeenCalled();
+    paperBoxes()[0].click();
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Review more papers'));
+    expect(mock.download).toHaveBeenCalledOnce();
+    Zotero.Beaver.searchableLibraryIds = [];
+    clickButton('Review more papers');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Zotero library excluded'));
+    expect(mock.download).toHaveBeenCalledOnce();
+    await db.closeDatabase();
+});
+
+it('offers earlier searches when all remaining papers were already tried', async () => {
+    const { db } = await myLibrary(1);
+    mock.read.mockResolvedValue(new Map([['1-P1', [failed('no_pdf')]]]));
+    await openLibrary();
+    expect(document.body.textContent).toContain('No new papers to search');
+    expect(document.querySelector('.history-note')?.textContent).toContain('1 previously checked paper is hidden.');
+    expect(document.activeElement?.textContent).toBe('Review skipped papers');
+    clickButton('Review skipped papers');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(1));
+    expect(paperBoxes()[0].checked).toBe(false);
+    clickButton('Back to missing PDFs');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No new papers to search'));
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it('can reach old misses from the first full page and return from an incomplete older page', async () => {
+    const { db } = await myLibrary(41);
+    mock.hasHistory.mockResolvedValue(true);
+    mock.read.mockImplementation(async parents => new Map(parents.map((p: Paper) =>
+        ['1-' + p.itemKey, p.itemKey === 'P1' ? [failed('no_pdf')] : []])));
+    await openLibrary();
+    expect(document.querySelector('.history-note')?.textContent).toContain('Some previously checked papers may be hidden.');
+    clickButton('Review skipped papers');
+    await vi.waitFor(() => expect(titles()).toEqual(['P1']));
+    clickButton('Back to missing PDFs');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    paperBoxes()[0].click();
+    clickButton('Next');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No new papers to search'));
+    expect(document.querySelector('.history-note')?.textContent).toContain('Some previously checked papers are hidden.');
+    clickButton('Previous');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    vi.spyOn(db, 'queryAsync').mockRejectedValueOnce(new Error('busy'));
+    clickButton('Next');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Could not check My Library'));
+    expect(document.activeElement?.textContent).toBe('Check again');
+    clickButton('Previous');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(paperBoxes()[0].checked).toBe(false);
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it('bounds sparse scans and offers the next range even after an empty page', async () => {
+    const { db } = await myLibrary(1002);
+    for (const item of items.slice(2)) item.getField = () => '';
+    await openLibrary();
+    expect(document.body.textContent).toContain('No matches on this page');
+    expect(mock.read).not.toHaveBeenCalled();
+    expect(Zotero.Items.loadDataTypes).toHaveBeenCalledTimes(20);
+    clickButton('Next');
+    await vi.waitFor(() => expect(titles()).toEqual(['P2', 'P1']));
+    expect(buttons().some(b => b.textContent === 'Next')).toBe(false);
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it('offers a way back when local history no longer contains any eligible misses', async () => {
+    const { db } = await myLibrary(41);
+    mock.hasHistory.mockResolvedValue(true);
+    await openLibrary();
+    clickButton('Review skipped papers');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No skipped papers to review'));
+    expect(document.body.textContent).not.toContain('Select papers to try again');
+    clickButton('Back to missing PDFs');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it('makes repeat visits useful, leaving misses and removed saves for an explicit, reviewed retry', async () => {
+    const { db } = await myLibrary(46);
+    const history = new Map(items.map(item => ['1-' + item.key, [failed('no_pdf')]]));
+    history.set('1-P1', []);
+    history.set('1-P2', [failed('no_pdf', 'other')]);
+    history.set('1-P3', [failed('no_pdf', route, false, 'timed_out')]);
+    history.set('1-P4', [{ status: 'saved', attachment_key: 'REMOVED', attempts: [] } as any]);
+    mock.read.mockImplementation(async parents => new Map(parents.map((p: Paper) => ['1-' + p.itemKey, history.get('1-' + p.itemKey)])));
+    await openLibrary();
+    expect(titles()).toEqual(['P3', 'P2', 'P1']);
+    expect(document.querySelector('.history-note')?.textContent).toBe(
+        'Papers with a DOI and no attached PDF or EPUB. 43 previously checked papers are hidden. Review skipped papers');
+    expect(document.querySelector('aside')?.textContent).not.toContain('Review skipped papers');
+    clickButton('Review skipped papers');
+    await vi.waitFor(() => expect(paperBoxes()).toHaveLength(40));
+    expect(document.querySelector('.history-note')?.textContent).toBe('Select papers to try again. Back to missing PDFs');
+    expect(paperBoxes().some(box => box.checked)).toBe(false);
+    clickButton('Next');
+    await vi.waitFor(() => expect(titles()).toEqual(['P6', 'P5', 'P4']));
+    expect(document.body.textContent).toContain('Previously saved PDF is missing');
+    expect(buttons().at(-1)?.disabled).toBe(true);
+    paperBoxes()[2].click();
+    expect(mock.download).not.toHaveBeenCalled();
+    mock.download.mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    clickButton('Find PDF');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('PDF saved'));
+    expect(mock.download).toHaveBeenCalledOnce();
+    expect(mock.report).not.toHaveBeenCalled();
+    history.set('1-P1', [failed('no_pdf')]);
+    await openLibrary();
+    expect(titles()).toEqual(['P3', 'P2']);
+    await db.closeDatabase();
+});
+
+it('recovers from empty, unavailable history and revoked scope without a request', async () => {
+    const { db, sql } = await myLibrary(1);
+    sql.exec('INSERT INTO deletedItems VALUES (1)');
+    await openLibrary();
+    expect(document.body.textContent).toContain('No missing PDFs found');
+    expect(document.querySelector('.history-note')).toBeNull();
+    sql.exec('DELETE FROM deletedItems');
+    mock.busy.mockReturnValueOnce(true);
+    await openLibrary();
+    expect(document.body.textContent).toContain('PDF download in progress');
+    mock.read.mockRejectedValueOnce(new Error('offline'));
+    clickButton('Check again');
+    await vi.waitFor(() => expect(titles()).toEqual(['P1']));
+    expect(document.body.textContent).toContain('history is unavailable');
+    mock.read.mockImplementationOnce(async () => {
+        Zotero.Beaver.searchableLibraryIds = [];
+        return new Map();
+    });
+    clickButton('Check again');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Library access changed'));
+    const query = vi.spyOn(db, 'queryAsync');
+    clickButton('Check again');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Zotero library excluded'));
+    expect(query).not.toHaveBeenCalled();
+    expect(paperBoxes()).toHaveLength(0);
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
+});
+
+it.each(['close', 'switch account'])('stops library discovery between batches on %s', async action => {
+    const { db } = await myLibrary(150);
+    for (const item of items) item.getField = () => '';
+    let dismiss!: () => void;
+    library.selection.present = (close: () => void) => { dismiss = close; return document; };
+    let loads = 0;
+    const get = Zotero.Items.getAsync;
+    Zotero.Items.getAsync = vi.fn(async (ids: number[]) => {
+        if (++loads === 2) {
+            if (action === 'close') dismiss();
+            else generation++;
+        }
+        return get(ids);
+    }) as any;
+    await openLibrary();
+    expect(loads).toBe(2);
+    expect(Zotero.Items.loadDataTypes).toHaveBeenCalledOnce();
+    expect(mock.read).not.toHaveBeenCalled();
+    expect(paperBoxes()).toHaveLength(0);
+    expect(mock.download).not.toHaveBeenCalled();
+    await db.closeDatabase();
 });
 
 const reportButton = (name: string) => buttons().find(button => button.textContent === name)!;

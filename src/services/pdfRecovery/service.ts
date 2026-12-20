@@ -169,7 +169,7 @@ export interface CardWindow {
 export interface PdfRecoveryDeps {
     getPdfs?(key: string, items: PdfRecoveryJobItem[], recovery: InstancePdfRecovery): Promise<void>;
     closeSelection?(): void;
-    findMissing?(scope: Selection, recovery: InstancePdfRecovery): Promise<void>;
+    findMissing?(scope: Selection | 'library', recovery: InstancePdfRecovery): Promise<void>;
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
     /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
@@ -238,7 +238,7 @@ export class InstancePdfRecovery {
         return false;
     }
 
-    findMissing(scope: Selection): void {
+    findMissing(scope: Selection | 'library'): void {
         if (this.disposed) return;
         for (const job of this.jobs.values()) {
             if (job.ui) continue;

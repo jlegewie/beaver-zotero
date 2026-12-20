@@ -5,6 +5,7 @@ import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
 import { systemDelay } from '../../utils/systemTimers';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { withTimeout } from '../itemImport/zoteroApis';
+import type { LibraryPage } from './libraryDiscovery';
 import { itemDoi } from './itemPage';
 import type { PdfRecoveryItemRef } from './service';
 
@@ -31,17 +32,18 @@ export interface Paper extends PaperTarget {
 }
 
 export interface Discovery {
+    page?: LibraryPage;
     papers: Paper[];
     skipped: Map<string, number>;
     skippedItems: (PaperTarget & { reason: string; deleted: boolean })[];
     canRetry: boolean;
 }
 
-const types = new Set(['journalArticle', 'conferencePaper', 'preprint']);
+export const paperTypes = ['journalArticle', 'conferencePaper', 'preprint'];
 const chunk = 50;
 
 export function supportedPaper(item: Zotero.Item): boolean {
-    return item.isRegularItem() && types.has(item.itemType);
+    return item.isRegularItem() && !item.isFeedItem && paperTypes.includes(item.itemType);
 }
 
 export const attached = 'Already attached';

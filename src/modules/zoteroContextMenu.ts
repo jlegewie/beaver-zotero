@@ -313,7 +313,7 @@ function registerMenus(): void {
             onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
                 context.setVisible(!!Zotero.Beaver.pdfRecovery && !!Zotero.Beaver.account?.getSnapshot().session
                     && !!context.items?.some((item: Zotero.Item) =>
-                        supportedPaper(item) && !item.deleted && !item.isFeedItem
+                        supportedPaper(item) && !item.deleted
                     ));
             }),
             onCommand: (_event: any, context: any) => {

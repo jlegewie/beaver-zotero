@@ -192,16 +192,28 @@ const LibraryAccessSection: React.FC = () => {
         if (canOpenCheckWindow()) void Zotero.Beaver.account?.refresh();
     }, []);
     if (!canOpenCheckWindow()) return null;
-    if (!editor || editor.revision === undefined) {
-        return (
-            <div>
-                <SectionLabel>University Library</SectionLabel>
-                <SectionDescription>Library settings are unavailable. Check your connection and try again.</SectionDescription>
-                <Button variant="outline" onClick={() => void Zotero.Beaver.account?.refresh(true)}>Retry</Button>
-            </div>
-        );
-    }
-    return <LibraryEditor key={editor.generation} library={library} editor={editor} />;
+    return (
+        <>
+            {editor?.revision === undefined ? (
+                <div>
+                    <SectionLabel>University Library</SectionLabel>
+                    <SectionDescription>Library settings are unavailable. Check your connection and try again.</SectionDescription>
+                    <Button variant="outline" onClick={() => void Zotero.Beaver.account?.refresh(true)}>Retry</Button>
+                </div>
+            ) : <LibraryEditor key={editor.generation} library={library} editor={editor} />}
+            <SectionLabel actions={
+                <Button variant={library.connected ? 'solid' : 'outline'}
+                    disabled={!Zotero.Beaver.pdfRecovery || editor?.pending || library.activity?.step === 'sign_in'}
+                    onClick={() => Zotero.Beaver.pdfRecovery?.findMissing('library')}>
+                    Find missing PDFs…
+                </Button>
+            }>Papers without PDFs</SectionLabel>
+            <SectionDescription>
+                Choose papers in My Library with a DOI and no PDF or EPUB. Recently added papers appear first.
+                <br />For specific papers, select them in Zotero, right-click and choose “Find Missing PDFs with Beaver…”.
+            </SectionDescription>
+        </>
+    );
 };
 
 const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor }> = ({ library, editor }) => {

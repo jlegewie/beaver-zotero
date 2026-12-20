@@ -143,6 +143,15 @@ describe('LibraryPanel', () => {
         expect(await host.hold({ timeoutMs: 10_000 }).browser()).toBe(win.browser);
     });
 
+    it('fits the review to a shorter screen on a second display', async () => {
+        win.screen = { availWidth: 1280, availHeight: 680, availLeft: -1280, availTop: 24 };
+        vi.spyOn(Zotero, 'getMainWindow').mockReturnValue(win);
+        const opened = panel().present(vi.fn());
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        expect((Services.ww.openWindow as any).mock.calls[0][3]).toContain('width=760,height=632,left=-1020,top=24');
+    });
+
     it('uses a normal window and never refocuses it for a persistent check', async () => {
         const host = panel();
         const opened = host.present(vi.fn());
@@ -150,7 +159,9 @@ describe('LibraryPanel', () => {
         await opened;
         const hold = host.hold({ timeoutMs: 60_000 });
         const activate = Zotero.Utilities.Internal.activate;
-        expect((Services.ww.openWindow as any).mock.calls[0][3]).not.toContain('alwaysontop');
+        const features = (Services.ww.openWindow as any).mock.calls[0][3];
+        expect(features).toContain('resizable,width=760,height=720');
+        expect(features).not.toContain('alwaysontop');
         const snapshot = {
             ...snapshotFor(), name: 'Private Library',
             activity: { title: 'Private paper', step: 'check' as const, since: Date.now() - 9000, host: 'site.example' },
