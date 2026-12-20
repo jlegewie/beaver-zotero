@@ -49,6 +49,9 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                     if (!entered) interrupted = 'Institution busy';
                     else if (library.connectionVersion !== version) interrupted = 'Institution unavailable';
                 },
+                evidence(item, evidence) {
+                    chosen.get(id(item))!.evidence = evidence;
+                },
                 result(item, result, route) {
                     const outcome = result.status === 'added' && result.created ? 'Saved'
                         : result.status === 'failed' && !result.reason

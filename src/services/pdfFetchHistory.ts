@@ -36,14 +36,22 @@ export type PdfRetrieval = Readonly<Omit<PdfFetchReport, 'action_id' | 'library_
     client_version?: string;
 }>;
 
+export type PdfEvidence = { target: PdfTarget; result: PdfRetrieval };
+
 const METHODS = new Set(['doi', 'url', 'oa', 'custom', 'openalex', 'web', 'translator', 'record', 'site_browser', 'openalex_content']);
 
 // Resolver names can be user-defined. Only the dedicated library source knows the institution.
-function method(value?: string): string {
+export function pdfSourceMethod(value?: string): string {
     return value && METHODS.has(value) ? value : 'unknown';
 }
 
-function contentHost(value?: string | null): string | undefined {
+export function diagnosticInstitution(value?: string): string | undefined {
+    const name = libraryName(value ?? '');
+    const sensitive = /[@=?#/\\]|\w\.[a-z]{2,}\b|\b(?:bearer|password|passwd|token|secret|cookie|authorization|ezproxy|login|api[_ -]?key)\b|\b(?:sk-|ghp_|eyJ)[\w-]{8,}/i;
+    return name && /^[\p{L}\p{N}_ .,'’&()–—-]+$/u.test(name) && !sensitive.test(name) ? name : undefined;
+}
+
+export function contentHost(value?: string | null): string | undefined {
     if (typeof value !== 'string') return;
     const host = value.toLowerCase();
     if (!host || host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)
@@ -83,7 +91,7 @@ export function reportedLibraryDetail(detail?: string): string | undefined {
     return detail && REPORTED_LIBRARY_DETAILS.has(detail) ? detail : undefined;
 }
 
-function httpStatus(status?: number): number | undefined {
+export function httpStatus(status?: number): number | undefined {
     return status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
 }
 
@@ -93,6 +101,10 @@ const DIAGNOSTIC_HOSTS = new Set([
     'onlinelibrary.wiley.com', 'www.tandfonline.com', 'doi.org', 'dx.doi.org', 'arxiv.org',
     'pmc.ncbi.nlm.nih.gov', 'link.springer.com', 'www.nature.com', 'content.openalex.org',
 ]);
+export function diagnosticHost(host?: string): string | undefined {
+    return host && DIAGNOSTIC_HOSTS.has(host) ? host : undefined;
+}
+
 const DIAGNOSTIC_OUTCOMES = new Set<string>(['ok', ...PDF_FAILURE_PRIORITY]);
 
 /** Project the bounded local result before it crosses the import completion callback. */
@@ -110,7 +122,7 @@ export function automaticPdfDiagnostics(result?: PdfRetrieval): AutomaticPdfDiag
             return {
                 access_method,
                 outcome: DIAGNOSTIC_OUTCOMES.has(outcome) ? outcome : 'failed',
-                host: host && DIAGNOSTIC_HOSTS.has(host) ? host : undefined,
+                host: diagnosticHost(host),
                 status,
             };
         }),
@@ -162,13 +174,11 @@ export class PdfFetchHistory {
     /** Snapshot the connection before any await. Keep library details off attachment_resolved. */
     library(library: LibraryAccess) {
         const kind = library.kind?.();
-        const name = libraryName(library.name?.() ?? '');
-        const sensitive = /[@=?#/\\]|\w\.[a-z]{2,}\b|\b(?:bearer|password|passwd|token|secret|cookie|authorization|ezproxy|login|api[_ -]?key)\b|\b(?:sk-|ghp_|eyJ)[\w-]{8,}/i;
         const route = library.settings?.activeId;
         const identity = kind && kind !== 'vpn' ? {
             library_config_id: route && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(route) ? route : undefined,
             library_method: kind,
-            library_name: name && /^[\p{L}\p{N}_ .,'’&()–—-]+$/u.test(name) && !sensitive.test(name) ? name : undefined,
+            library_name: diagnosticInstitution(library.name?.() ?? undefined),
         } : {};
         let requested = false;
         const record = (result: LibraryFetchResult) => {
@@ -198,7 +208,7 @@ export class PdfFetchHistory {
     sources(diagnostics: PdfFetchDiagnostics, threw: boolean): void {
         const { attempts, failure } = diagnostics.history(threw);
         const sources = attempts.map(a => ({
-            access_method: method(a.accessMethod),
+            access_method: pdfSourceMethod(a.accessMethod),
             host: contentHost(a.host),
             outcome: a.outcome,
             status: httpStatus(a.status),
@@ -234,7 +244,13 @@ export class PdfFetchHistory {
             return;
         }
         const viaLibrary = accessMethod === 'library' && this.attempts.some(a => a.access_method === 'library' && a.outcome === 'ok');
-        this.saved ??= { attachment_key: key, access_method: viaLibrary ? 'library' : method(accessMethod) };
+        this.saved ??= { attachment_key: key, access_method: viaLibrary ? 'library' : pdfSourceMethod(accessMethod) };
+    }
+
+    /** Keep the exact result and its original scope together for the results window. */
+    finishForReview(cancelled: boolean) {
+        const result = this.finish(cancelled);
+        if (result && this.target) return { target: this.target, result };
     }
 
     finish(cancelled: boolean): PdfRetrieval | undefined {
