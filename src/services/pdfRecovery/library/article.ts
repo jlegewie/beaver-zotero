@@ -6,7 +6,7 @@
  */
 
 import { citationPdfUrl, pdfRecoverySite, type SitePage } from '../sites';
-import { baseDomain, hostOf, type LibraryGateway } from './chain';
+import { baseDomain, hostOf, publisherRoute, type LibraryGateway } from './chain';
 import type { LibraryFailureDetail, LibraryPage, LibraryPageType } from './types';
 
 /** A DOI as pages write it (a resolver link, percent-encoded or not, `doi:`, `info:doi/`), compared without case or prefix. */
@@ -35,6 +35,9 @@ function metaValues(html: string, names: RegExp): string[] {
 export function hasPasswordField(html: string): boolean {
     return /<input\b[^>]*\btype\s*=\s*["']?password\b/i.test(html);
 }
+
+/** Institutional hand-offs. Match whole segments so an article slug like "wayfinding" doesn't qualify. */
+export const SIGN_IN_PATH = /\/(?:saml|saml2|saml2post|ssostart|shibboleth\.sso|sso|wayf|wayf\.jsp|cjoshibb\d*)(?:\/|$)/i;
 
 /** A page's forms: each one's attributes and what it holds. */
 function forms(html: string): Array<{ attributes: string; body: string }> {
@@ -306,19 +309,47 @@ function overHttps(link: string, pageUrl: string): string {
 /** Most PDF links one attempt tries. */
 export const MAX_PDF_LINKS = 3;
 
-/**
- * Some download buttons open an access menu. Take only an explicit file
- * anchor for this DOI on the article's origin. AEA serves its menu on www
- * and the institutional file on pubs. Never follow a sign-in or purchase URL.
- */
-export function accessPagePdfLink(page: SitePage, article: string, gateway: LibraryGateway, links: readonly string[]): string | null {
+// Keep the file namespace narrower than a university, shared platform or sign-in service.
+// A matching registrable domain alone doesn't establish control of a sibling host.
+const DOI_FILE_DOMAINS = new Map([
+    ['science.org', 'science.org'],
+    ['tandfonline.com', 'tandfonline.com'],
+    ['journals.sagepub.com', 'sagepub.com'],
+    ['pubsonline.informs.org', 'informs.org'],
+    ['pubs.acs.org', 'acs.org'],
+    ['journals.uchicago.edu', 'journals.uchicago.edu'],
+    ['onlinelibrary.wiley.com', 'onlinelibrary.wiley.com'],
+]);
+
+/** A file on another host must stay with the registered publisher and the same library. */
+function publisherFile(menu: URL, file: URL, gateway: LibraryGateway, targetHost: string | null, doi: string, kind: string): boolean {
+    const source = publisherRoute(gateway, menu.hostname);
+    const destination = publisherRoute(gateway, file.hostname);
+    if (!source || !destination || menu.port !== file.port || source.proxy !== destination.proxy) return false;
+    // AEA's specific institutional download also works without a DOI lookup.
+    if (source.publisher === 'www.aeaweb.org') {
+        return (!targetHost || baseDomain(targetHost) === 'aeaweb.org') && destination.publisher === 'pubs.aeaweb.org'
+            && menu.pathname.toLowerCase() === `/articles/pdf/doi/${doi}` && kind === 'pdfplus';
+    }
+    const site = source.publisher.replace(/^www\./, '');
+    if (targetHost?.replace(/^www\./, '') !== site || !DOI_VALUE.test(doi)) return false;
+    const domain = DOI_FILE_DOMAINS.get(site);
+    return destination.publisher === domain || destination.publisher.replace(/^(?:www|journals|pubs|pdf|files|download)\./, '') === domain;
+}
+
+/** Some download buttons open an access menu. Take only an explicit file anchor for this DOI. */
+export function accessPagePdfLink(
+    page: SitePage, article: string, gateway: LibraryGateway, links: readonly string[], targetHost: string | null,
+): string | null {
     if (!page.doi || isSignInForm(page.html) || isConsentPage(page.html) || isCheckPageHtml(page.html)) return null;
     const menu = new URL(page.url);
-    if (menu.protocol !== 'https:' || menu.origin !== new URL(article).origin) return null;
+    if (menu.protocol !== 'https:' || menu.username || menu.password || menu.origin !== new URL(article).origin) return null;
+    // A hand-off can repeat a file link, even on the same origin. Skipping a menu needs
+    // less evidence than retrying a session, so also exclude publisher login and consent pages.
+    const path = menu.pathname.replace(/;[^/]*/g, '');
+    if (SIGN_IN_PATH.test(path) || /\/(?:login|showLogin|sign-?in|saml\w*|consent|authenticateSharedSP)(?:\.\w+)?(?:\/|$)/i.test(path)
+        || /\bname\s*=\s*["']?SAMLResponse\b/i.test(page.html)) return null;
     const doi = normalizeDoi(page.doi);
-    // Keep the same proxy suffix and port, including EZproxy's hyphenated hosts.
-    const aeaFileHost = gateway.publisherHost(menu.hostname) === 'www.aeaweb.org'
-        && menu.pathname.toLowerCase() === `/articles/pdf/doi/${doi}` ? menu.host.replace(/^www/, 'pubs') : null;
     const document = new DOMParser().parseFromString(page.html, 'text/html');
     for (const anchor of Array.from(document.querySelectorAll('a[href]')) as Element[]) {
         try {
@@ -326,7 +357,7 @@ export function accessPagePdfLink(page: SitePage, article: string, gateway: Libr
             if (file.protocol !== 'https:' || file.username || file.password || file.search || file.hash) continue;
             const match = /^\/doi\/(pdf|pdfdirect|pdfplus)\/(.+)$/i.exec(file.pathname);
             if (!match || decodeURIComponent(match[2]).toLowerCase() !== doi) continue;
-            if (file.origin !== menu.origin && !(file.host === aeaFileHost && match[1] === 'pdfplus')) continue;
+            if (file.origin !== menu.origin && !publisherFile(menu, file, gateway, targetHost, doi, match[1])) continue;
             if (file.pathname === menu.pathname && file.origin === menu.origin) continue;
             if (!links.includes(file.href) && !links.includes(file.href + '?download=true')) return file.href;
         } catch { /* not a link */ }

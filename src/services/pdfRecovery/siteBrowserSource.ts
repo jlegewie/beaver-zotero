@@ -289,17 +289,20 @@ async function downloadFromSite(
 }
 
 /**
- * Open a page's PDF link in `target` with the page as referrer: some sites
- * send a request without one back to the page.
+ * Some sites send a request without a referrer back to the page. Library
+ * attempts restrict what crosses origins, including on redirects.
  */
-export function openPdfLink(target: any, link: string, page: string): void {
+export function openPdfLink(
+    target: any, link: string, page: string,
+    policy: 'UNSAFE_URL' | 'STRICT_ORIGIN_WHEN_CROSS_ORIGIN' | 'SAME_ORIGIN' = 'UNSAFE_URL',
+): void {
     const pageUri = Services.io.newURI(page);
     const ReferrerInfo = Components.Constructor('@mozilla.org/referrer-info;1', 'nsIReferrerInfo', 'init') as any;
     // The page's own container, so a library link keeps its sign-in.
     const userContextId = Number(target.getAttribute?.('usercontextid')) || 0;
     target.loadURI(Services.io.newURI(link), {
         triggeringPrincipal: Services.scriptSecurityManager.createContentPrincipal(pageUri, userContextId ? { userContextId } : {}),
-        referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo.UNSAFE_URL, true, pageUri),
+        referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo[policy], true, pageUri),
         // From the network: unless asked, `catchFile` doesn't see a PDF
         // served from the cache, and it would never arrive.
         loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,

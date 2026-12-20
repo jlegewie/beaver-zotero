@@ -44,7 +44,7 @@ import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryPageType, LibraryStep } from './types';
 import {
     accessPagePdfLink, asksToConfirmPdf, isConsentPage, isOpenAthensAccessDenied, isSamlConsentPage, isSignInForm,
-    libraryPageRecord, libraryPageType, libraryPdfLinks, MAX_PDF_LINKS, pageFailureDetail,
+    libraryPageRecord, libraryPageType, libraryPdfLinks, MAX_PDF_LINKS, pageFailureDetail, SIGN_IN_PATH,
 } from './article';
 import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
 
@@ -98,10 +98,6 @@ function isTransitPage(url: string): boolean {
     return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf|\/cjoshibb\d*\//i.test(parsed.pathname);
 }
 
-// Retrying a session needs stronger evidence than waiting for a redirect.
-// Match whole sign-in path segments so an article slug like "wayfinding" doesn't qualify.
-const SIGN_IN_PATH = /\/(?:saml|saml2|saml2post|ssostart|shibboleth\.sso|sso|wayf|wayf\.jsp|cjoshibb\d*)(?:\/|$)/i;
-
 /** Ignore presentation and tracking changes. Other query parameters can identify the paper. */
 function articleAddress(url: string): string {
     const address = new URL(url);
@@ -125,6 +121,8 @@ export interface LibraryAttemptOptions {
     doi: string;
     /** The base domain of the DOI's registered target. */
     targetBase: string | null;
+    /** The exact host from the DOI record, before any redirects or proxy rewriting. */
+    targetHost: string | null;
     /** The library's container: every page of the attempt loads there. */
     userContextId: number;
     /** Ends the attempt: its budget, or the window going. */
@@ -484,7 +482,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         let holding: { current: () => boolean; detail: 'consent_page' | 'check_on_pdf_link' } | null = null;
         clearCheck();
         const before = currentDocument();
-        openPdfLink(browser.element, link, article);
+        // Only a direct publisher origin can travel to another host. A proxy origin identifies the library.
+        const direct = host && host === hostOf(article) && baseDomain(host) === options.targetBase;
+        openPdfLink(browser.element, link, article, direct ? 'STRICT_ORIGIN_WHEN_CROSS_ORIGIN' : 'SAME_ORIGIN');
         for (;;) {
             await systemDelay(POLL_MS);
             const now = Date.now();
@@ -552,7 +552,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 // An access menu can repeat the article's citation metadata.
                 if (response.status === 200 && count < MAX_PDF_LINKS && observed !== 'empty'
                     && (observed.type === 'publisher' || observed.type === 'article')) {
-                    const nextLink = accessPagePdfLink({ url: visible, html: observed.html, doi: options.doi }, article, gateway, links);
+                    const nextLink = accessPagePdfLink({ url: visible, html: observed.html, doi: options.doi }, article, gateway, links, options.targetHost);
                     if (nextLink) return { detail: 'pdf_link_not_pdf', location: visible, nextLink };
                 }
             }

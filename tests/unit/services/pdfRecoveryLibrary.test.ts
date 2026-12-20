@@ -833,7 +833,7 @@ describe('LibraryAccess', () => {
         const result = await library.fetch(ref('A'), { ...fetchOptions(), onPublisher });
         expect(onPublisher).toHaveBeenCalledWith('journal.publisher.com');
         expect(result.status).toBe('pdf');
-        expect(attempts[0]).toMatchObject({ doi: DOI, targetBase: 'publisher.com' });
+        expect(attempts[0]).toMatchObject({ doi: DOI, targetBase: 'publisher.com', targetHost: 'journal.publisher.com' });
         expect(library.outcome(ref('A'))).toBe('added');
         expect(library.state()).toBe('live');
     });
