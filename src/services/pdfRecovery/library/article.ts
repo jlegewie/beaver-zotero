@@ -304,7 +304,35 @@ function overHttps(link: string, pageUrl: string): string {
 }
 
 /** Most PDF links one attempt tries. */
-const MAX_PDF_LINKS = 3;
+export const MAX_PDF_LINKS = 3;
+
+/**
+ * Some download buttons open an access menu. Take only an explicit file
+ * anchor for this DOI on the article's origin. AEA serves its menu on www
+ * and the institutional file on pubs. Never follow a sign-in or purchase URL.
+ */
+export function accessPagePdfLink(page: SitePage, article: string, gateway: LibraryGateway, links: readonly string[]): string | null {
+    if (!page.doi || isSignInForm(page.html) || isConsentPage(page.html) || isCheckPageHtml(page.html)) return null;
+    const menu = new URL(page.url);
+    if (menu.protocol !== 'https:' || menu.origin !== new URL(article).origin) return null;
+    const doi = normalizeDoi(page.doi);
+    // Keep the same proxy suffix and port, including EZproxy's hyphenated hosts.
+    const aeaFileHost = gateway.publisherHost(menu.hostname) === 'www.aeaweb.org'
+        && menu.pathname.toLowerCase() === `/articles/pdf/doi/${doi}` ? menu.host.replace(/^www/, 'pubs') : null;
+    const document = new DOMParser().parseFromString(page.html, 'text/html');
+    for (const anchor of Array.from(document.querySelectorAll('a[href]')) as Element[]) {
+        try {
+            const file = new URL(anchor.getAttribute('href')!, menu);
+            if (file.protocol !== 'https:' || file.username || file.password || file.search || file.hash) continue;
+            const match = /^\/doi\/(pdf|pdfdirect|pdfplus)\/(.+)$/i.exec(file.pathname);
+            if (!match || decodeURIComponent(match[2]).toLowerCase() !== doi) continue;
+            if (file.origin !== menu.origin && !(file.host === aeaFileHost && match[1] === 'pdfplus')) continue;
+            if (file.pathname === menu.pathname && file.origin === menu.origin) continue;
+            if (!links.includes(file.href) && !links.includes(file.href + '?download=true')) return file.href;
+        } catch { /* not a link */ }
+    }
+    return null;
+}
 
 /**
  * `link` on the proxied page's own origin when it names the publisher's host

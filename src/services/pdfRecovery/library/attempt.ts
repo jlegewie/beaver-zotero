@@ -43,8 +43,8 @@ import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryPageType, LibraryStep } from './types';
 import {
-    asksToConfirmPdf, isConsentPage, isOpenAthensAccessDenied, isSamlConsentPage, isSignInForm,
-    libraryPageRecord, libraryPageType, libraryPdfLinks, pageFailureDetail,
+    accessPagePdfLink, asksToConfirmPdf, isConsentPage, isOpenAthensAccessDenied, isSamlConsentPage, isSignInForm,
+    libraryPageRecord, libraryPageType, libraryPdfLinks, MAX_PDF_LINKS, pageFailureDetail,
 } from './article';
 import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
 
@@ -462,11 +462,13 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
     };
 
+    type LinkFailure = { detail: LibraryFailureDetail; location?: string; nextLink?: string };
     /**
      * Open one of the article's PDF links and wait for its file: the attempt's
      * outcome, or why the link gave no file, when the next one may be tried.
      */
-    const tryLink = async (link: string, index: number, count: number): Promise<LibraryAttemptResult | { detail: LibraryFailureDetail; location?: string }> => {
+    const tryLink = async (link: string, index: number, links: readonly string[]): Promise<LibraryAttemptResult | LinkFailure> => {
+        const count = links.length;
         // A page the previous link answered with is not this link's.
         if (file === 'not_pdf') file = null;
         const host = reportedHost(article);
@@ -546,6 +548,12 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                     step(check ? 'check' : 'consent', { host });
                     answeredAt = Date.now();
                     continue;
+                }
+                // An access menu can repeat the article's citation metadata.
+                if (response.status === 200 && count < MAX_PDF_LINKS && observed !== 'empty'
+                    && (observed.type === 'publisher' || observed.type === 'article')) {
+                    const nextLink = accessPagePdfLink({ url: visible, html: observed.html, doi: options.doi }, article, gateway, links);
+                    if (nextLink) return { detail: 'pdf_link_not_pdf', location: visible, nextLink };
                 }
             }
             if (settled) return { location: location || response.url, detail: response.status >= 400 ? 'pdf_link_refused' : 'pdf_link_not_pdf' };
@@ -634,11 +642,14 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         chain.reachedArticle(article);
         if (pageType === 'article') step('article', { host: reportedHost(article) });
         if (!links.length) return failed('no_pdf', page.location, 'no_pdf_link', 'article');
-        let last: { detail: LibraryFailureDetail; location?: string } | undefined;
+        const originalCount = links.length;
+        let last: LinkFailure | undefined;
         for (const [index, link] of links.entries()) {
-            if (!options.mayLoad()) return signal.aborted ? failed('no_pdf', '', 'timed_out') : failed('no_pdf', last?.location, last?.detail);
-            const tried = await tryLink(link, index + 1, links.length);
+            if (signal.aborted || !options.mayLoad()) return signal.aborted ? failed('no_pdf', '', 'timed_out') : failed('no_pdf', last?.location, last?.detail);
+            const tried = await tryLink(link, index + 1, links);
             if ('status' in tried) return tried;
+            // At most one extra file, never another round of discovery.
+            if (tried.nextLink && links.length === originalCount) links.splice(index + 1, 0, tried.nextLink);
             last = tried;
         }
         return failed('no_pdf', last?.location, last?.detail);

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let clock = 0;
@@ -207,6 +208,53 @@ describe('library attempt on the article', () => {
         expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/doi/pdf/10.1/x?download=true' });
         // What the window shows, each step once.
         expect(steps).toEqual(['opening', 'article', 'pdf 1/2', 'pdf 2/2']);
+    });
+
+    it.each([
+        ['www.aeaweb.org', 'pubs.aeaweb.org', OPENATHENS_GATEWAY],
+        ['www-aeaweb-org.ezproxy.lib.example.edu', 'pubs-aeaweb-org.ezproxy.lib.example.edu', ezproxyGateway('ezproxy.lib.example.edu')],
+    ] as const)('follows the institutional file on an AEA access menu on %s', async (host, files, gateway) => {
+        const doi = '10.1257/aer.20240338';
+        const article = `https://${host}/articles?id=${doi}`;
+        const menu = `https://${host}/articles/pdf/doi/${doi}`;
+        const file = `https://${files}/doi/pdfplus/${doi}`;
+        const browser = browserOn(article, '');
+        browser.html = async () => browser.element.currentURI.spec === article
+            ? `<meta name="citation_doi" content="${doi}"><meta name="citation_pdf_url" content="${menu}">`
+            : `<meta name="citation_doi" content="${doi}">
+               <a href="https://pubs.aeaweb.org/action/ssostart?redirectUri=${file}">OpenAthens</a>
+               <a href="${file}">Institutional Access</a>`;
+        openPdfLink.mockImplementation((element, url) => {
+            element.currentURI.spec = url;
+            if (url === file) for (const listener of fileListeners) listener(new Uint8Array([37]), url);
+            else respond(url);
+        });
+        expect(await runLibraryAttempt(browser as any, { ...options(), doi, gateway, targetBase: 'aeaweb.org' }))
+            .toMatchObject({ status: 'pdf', url: file });
+        expect(openPdfLink.mock.calls.map(([, url]) => url)).toEqual([menu, file]);
+    });
+
+    it.each([
+        ['one extra file only', '<a href="/doi/pdfplus/10.1/x">PDF</a>', true, 2],
+        ['inert links', '<!-- <a href="/doi/pdf/10.1/x">PDF</a> --><template><a href="/doi/pdf/10.1/x">PDF</a></template>', true, 1],
+        ['sign-in hand-off', '<input name="SAMLRequest"><a href="/doi/pdf/10.1/x">PDF</a>', true, 1],
+        ['another DOI', '<a href="/doi/pdf/10.1/xy">PDF</a>', true, 1],
+        ['another origin', '<a href="https://other.example.org/doi/pdf/10.1/x">PDF</a>', true, 1],
+        ['sign-in', SIGN_IN_HTML + '<a href="/doi/pdf/10.1/x">PDF</a>', true, 1],
+        ['revoked access', '<a href="/doi/pdf/10.1/x">PDF</a>', false, 1],
+    ] as const)('limits access-page discovery: %s', async (_name, menu, allowed, count) => {
+        const browser = browserOn(ARTICLE, '');
+        browser.html = async () => !openPdfLink.mock.calls.length
+            ? `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/menu">`
+            : openPdfLink.mock.calls.length === 1 ? menu : '<a href="/doi/pdfdirect/10.1/x">Next</a>';
+        openPdfLink.mockImplementation((element, url) => {
+            element.currentURI.spec = url;
+            respond(url);
+        });
+        expect(await runLibraryAttempt(browser as any, {
+            ...options(), targetBase: 'example.org', mayLoad: () => allowed || !openPdfLink.mock.calls.length,
+        })).toMatchObject({ detail: 'pdf_link_not_pdf' });
+        expect(openPdfLink).toHaveBeenCalledTimes(count);
     });
 
     it("settles on a university's sign-in that shares the journal's domain, not taking it for a hand-off", async () => {
