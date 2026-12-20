@@ -164,6 +164,20 @@ export interface LibraryGateway {
     isPublisherSide?(host: string): boolean;
 }
 
+/**
+ * Keep the institution and proxy spelling when comparing two publisher hosts.
+ * EZproxy can write the host out in full. Otherwise a single label encodes it.
+ */
+export function publisherRoute(gateway: LibraryGateway, host: string): { publisher: string; proxy: string } | null {
+    const publisher = gateway.publisherHost(host);
+    if (!publisher) return null;
+    if (!gateway.isProxiedHost(host)) return { publisher, proxy: '' };
+    const proxy = host.startsWith(publisher + '.')
+        ? 'dotted' + host.slice(publisher.length)
+        : 'encoded' + host.slice(host.indexOf('.'));
+    return { publisher, proxy };
+}
+
 /** OpenAthens: its sign-in service, and the hosts of its managed proxy. */
 export const OPENATHENS_GATEWAY: LibraryGateway = {
     kind: 'openathens',

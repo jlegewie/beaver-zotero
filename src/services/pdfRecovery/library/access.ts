@@ -833,6 +833,7 @@ export class LibraryAccess {
                     gateway: libraryGateway(prefix),
                     doi: options.doi,
                     targetBase,
+                    targetHost: targetBase ? hostOf(this.deps.targetUrl?.(options.doi) ?? '') : null,
                     signal: budget.signal,
                     mayLoad,
                     onStep,

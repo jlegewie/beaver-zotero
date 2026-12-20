@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { catchFile, siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
+import { catchFile, openPdfLink, siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
 import { OFF_SITE_MS, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
 import { ChallengeUrlSkipped } from '../../../src/utils/pdfChallengeUrls';
@@ -219,7 +219,7 @@ beforeEach(() => {
         nsILoadContext: {},
         nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
         nsIWebProgress: { NOTIFY_LOCATION: 1 },
-        nsIReferrerInfo: { UNSAFE_URL: 5 },
+        nsIReferrerInfo: { UNSAFE_URL: 5, SAME_ORIGIN: 6, STRICT_ORIGIN_WHEN_CROSS_ORIGIN: 8 },
         nsIWebNavigation: { LOAD_FLAGS_BYPASS_CACHE: 256 },
         nsIHttpChannel: {},
         nsITraceableChannel: {},
@@ -316,6 +316,15 @@ describe('catchFile', () => {
 });
 
 describe('siteBrowserSource', () => {
+    it.each([['SAME_ORIGIN', 6], ['STRICT_ORIGIN_WHEN_CROSS_ORIGIN', 8]] as const)('passes the library referrer policy %s to Gecko', (policy, value) => {
+        const target = { getAttribute: () => '4000001', loadURI: vi.fn() };
+        const article = 'https://www.science.org/article?session=private';
+        for (const host of ['www.science.org', 'pdf.science.org']) {
+            openPdfLink(target, `https://${host}/doi/pdf/10.1126/x`, article, policy);
+            expect(target.loadURI.mock.calls.at(-1)?.[1].referrerInfo).toMatchObject({ policy: value, uri: { spec: article } });
+        }
+    });
+
     it("loads the page under a plain identity and opens the site's PDF link with the page as referrer", async () => {
         const { file, attempts } = await run();
 
@@ -324,7 +333,7 @@ describe('siteBrowserSource', () => {
         expect(new TextDecoder().decode(written.get('/tmp/storage/file.pdf'))).toBe(PDF_BYTES);
         expect(browsers[0].options).toEqual({ customUserAgent: 'Mozilla/5.0 Firefox' });
         expect(browsers[0].loadedWith.url).toBe(PDF_LINK);
-        expect(browsers[0].loadedWith.params.referrerInfo.uri.spec).toBe(PAGE);
+        expect(browsers[0].loadedWith.params.referrerInfo).toMatchObject({ policy: 5, uri: { spec: PAGE } });
         // A cached PDF would never reach Zotero's PDF handler.
         expect(browsers[0].loadedWith.params.loadFlags).toBe(256);
         expect(attempts).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'academic.oup.com', outcome: 'ok' }]);

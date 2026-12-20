@@ -46,6 +46,7 @@ vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({
 }));
 
 import { runLibraryAttempt } from '../../../src/services/pdfRecovery/library/attempt';
+import { accessPagePdfLink } from '../../../src/services/pdfRecovery/library/article';
 import { ezproxyGateway, OPENATHENS_GATEWAY, samlGateway } from '../../../src/services/pdfRecovery/library/chain';
 
 const SIGN_IN = 'https://login.openathens.net/auth/example.edu';
@@ -72,6 +73,7 @@ const options = () => ({
     gateway: OPENATHENS_GATEWAY,
     doi: '10.1/x',
     targetBase: null,
+    targetHost: null,
     userContextId: 4_000_001,
     signal: new AbortController().signal,
     mayLoad: () => true,
@@ -177,6 +179,82 @@ function browserOn(location: string, html: string) {
     return { element, load, html: async () => html, attended: false };
 }
 
+describe('cross-host files on access pages', () => {
+    const doi = '10.1177/Ab.C';
+    const site = 'journals.sagepub.com';
+    const proxy = ezproxyGateway('login.remote.example.edu');
+    const file = (host: string) => `https://${host}/doi/pdfdirect/10.1177%2Fab.c`;
+    function discover(from: string, to: string, gateway = OPENATHENS_GATEWAY, targetHost: string | null = site) {
+        const article = `https://${from}/article`;
+        const page = { url: `https://${from}/access`, doi, html: `<a href="${file(to)}">Download</a>` };
+        return accessPagePdfLink(page, article, gateway, [], targetHost);
+    }
+
+    it('limits the AEA exception to its institutional download, even without a registered target', () => {
+        const doi = '10.1257/aer.20240338';
+        const article = 'https://www.aeaweb.org/articles';
+        const url = `${article}/pdf/doi/${doi}`;
+        const href = `https://pubs.aeaweb.org/doi/pdfplus/${doi}`;
+        const html = `<a href="${href}">PDF</a>`;
+        expect(accessPagePdfLink({ url, doi, html }, article, OPENATHENS_GATEWAY, [], null)).toBe(href);
+        expect(accessPagePdfLink({ url, doi, html }, article, OPENATHENS_GATEWAY, [], site)).toBeNull();
+        expect(accessPagePdfLink({ url: article, doi, html }, article, OPENATHENS_GATEWAY, [], null)).toBeNull();
+        expect(accessPagePdfLink({ url, doi, html: html.replace('pdfplus', 'pdf') }, article, OPENATHENS_GATEWAY, [], null)).toBeNull();
+    });
+
+    it.each([
+        [site, 'pdf.sagepub.com', OPENATHENS_GATEWAY],
+        ['journals-sagepub-com.inst.go.openathens.net', 'pdf-sagepub-com.inst.go.openathens.net', OPENATHENS_GATEWAY],
+        ['journals-sagepub-com.remote.example.edu', 'pdf-sagepub-com.remote.example.edu', proxy],
+        ['journals.sagepub.com.remote.example.edu:2048', 'pdf.sagepub.com.remote.example.edu:2048', proxy],
+        [site, 'pdf.sagepub.com', samlGateway(['sso.example.edu'])],
+    ] as const)('keeps the library route from %s to %s', (from, to, gateway) => {
+        expect(discover(from, to, gateway)).toBe(file(to));
+    });
+
+    it.each([
+        [site, 'pdf.sagepub.com', null],
+        [site, 'pdf.sagepub.com', 'another.sagepub.com'],
+        [site, 'pdf.sagepub.com', 'publisher.com'],
+        [site, 'login.sagepub.com', site],
+        [site, 'pdf.sagepub.com.example.org', site],
+        [site, 'pdf.sagepub.com:8443', site],
+        ['journals.github.io', 'pdf.github.io', 'journals.github.io'],
+        ['www.example.co.uk', 'pdf.example.co.uk', 'www.example.co.uk'],
+        ['journals.uchicago.edu', 'pdf.uchicago.edu', 'journals.uchicago.edu'],
+        ['one.onlinelibrary.wiley.com', 'two.onlinelibrary.wiley.com', 'one.onlinelibrary.wiley.com'],
+    ] as const)('rejects an unverified publisher from %s to %s (registered %s)', (from, to, target) => {
+        expect(discover(from, to, OPENATHENS_GATEWAY, target)).toBeNull();
+    });
+
+    it.each([
+        [site, 'pdf-sagepub-com.proxy.openathens.net', OPENATHENS_GATEWAY],
+        ['journals-sagepub-com.one.proxy.openathens.net', 'pdf-sagepub-com.two.proxy.openathens.net', OPENATHENS_GATEWAY],
+        ['journals-sagepub-com.one.go.openathens.net', 'pdf-sagepub-com.one.proxy.openathens.net', OPENATHENS_GATEWAY],
+        ['journals-sagepub-com.remote.example.edu', 'pdf.sagepub.com', proxy],
+        ['journals-sagepub-com.remote.example.edu', 'pdf-sagepub-com.login.remote.example.edu', proxy],
+        ['journals-sagepub-com.remote.example.edu', 'pdf.sagepub.com.remote.example.edu', proxy],
+        [site, 'pdf.sagepub.com', samlGateway(['pdf.sagepub.com'])],
+    ] as const)('rejects a change of gateway, tenant or sign-in host from %s to %s', (from, to, gateway) => {
+        expect(discover(from, to, gateway)).toBeNull();
+    });
+
+    it.each([
+        'http://pdf.sagepub.com/doi/pdf/10.1177/Ab.C',
+        'https://user@pdf.sagepub.com/doi/pdf/10.1177/Ab.C',
+        'https://pdf.sagepub.com/doi/pdf/10.1177/Ab.C?redirect=login',
+        'https://pdf.sagepub.com/doi/pdf/10.1177/Ab.C#next',
+        'https://pdf.sagepub.com/doi/pdf/10.1177/Ab.C2',
+        'https://pdf.sagepub.com/doi/pdf/10.1177%252FAb.C',
+        'https://pdf.sagepub.com/action/ssostart?redirectUri=/doi/pdf/10.1177/Ab.C',
+        'https://pdf.sagepub.com/doi/epdf/10.1177/Ab.C',
+    ])('skips %s and finds the next valid anchor', href => {
+        const url = `https://${site}/access`;
+        const html = `<a href="${href}">First</a><a href="/doi/pdf/${doi}">Second</a>`;
+        expect(accessPagePdfLink({ url, html, doi }, url, OPENATHENS_GATEWAY, [], site)).toBe(`https://${site}/doi/pdf/${doi}`);
+    });
+});
+
 describe('library attempt on the article', () => {
     beforeEach(() => {
         clock = 1_000_000;
@@ -212,6 +290,8 @@ describe('library attempt on the article', () => {
 
     it.each([
         ['www.aeaweb.org', 'pubs.aeaweb.org', OPENATHENS_GATEWAY],
+        ['www-aeaweb-org.campus.proxy.openathens.net', 'pubs-aeaweb-org.campus.proxy.openathens.net', OPENATHENS_GATEWAY],
+        ['www.aeaweb.org.remote.example.edu:2048', 'pubs.aeaweb.org.remote.example.edu:2048', ezproxyGateway('remote.example.edu')],
         ['www-aeaweb-org.ezproxy.lib.example.edu', 'pubs-aeaweb-org.ezproxy.lib.example.edu', ezproxyGateway('ezproxy.lib.example.edu')],
     ] as const)('follows the institutional file on an AEA access menu on %s', async (host, files, gateway) => {
         const doi = '10.1257/aer.20240338';
@@ -229,15 +309,61 @@ describe('library attempt on the article', () => {
             if (url === file) for (const listener of fileListeners) listener(new Uint8Array([37]), url);
             else respond(url);
         });
-        expect(await runLibraryAttempt(browser as any, { ...options(), doi, gateway, targetBase: 'aeaweb.org' }))
+        expect(await runLibraryAttempt(browser, { ...options(), doi, gateway, targetBase: 'aeaweb.org', targetHost: 'www.aeaweb.org' }))
             .toMatchObject({ status: 'pdf', url: file });
         expect(openPdfLink.mock.calls.map(([, url]) => url)).toEqual([menu, file]);
+        const policy = host === 'www.aeaweb.org' ? 'STRICT_ORIGIN_WHEN_CROSS_ORIGIN' : 'SAME_ORIGIN';
+        expect(openPdfLink.mock.calls.map(call => call[3])).toEqual([policy, policy]);
+    });
+
+    it.each([
+        ['verified', '', ['/menu', 'file']],
+        ['sign-in address', '', ['/login']],
+        ['SAML sign-in', '', ['/action/samlLogin']],
+        ['sign-in script', '', ['/login.jsp']],
+        ['ordinary slug', '', ['/topics/wayfinding', 'file']],
+        ['sign-in with path parameters', '', ['/action/showLogin;jsessionid=test']],
+        ['Shibboleth discovery', '', ['/Shibboleth.sso/discovery']],
+        ['institution chooser', '', ['/servlet/wayf.jsp']],
+        ['hand-off', '<input name="SAMLResponse">', ['/menu']],
+        ['consent', '<form class="saml__consent__form"></form>', ['/menu']],
+        ['challenge', '<div id="px-captcha"></div>', ['/menu']],
+        ['revoked', '', ['/menu']],
+        ['aborted', '', ['/menu']],
+        ['full', '', ['/menu', '/doi/pdf/10.1126/x?download=true', '/doi/pdfdirect/10.1126/x?download=true']],
+    ] as const)('checks access and link budget before crossing hosts (%s)', async (scenario, extra, expected) => {
+        const doi = '10.1126/x';
+        const article = 'https://www.science.org/doi/10.1126/x';
+        const file = `https://pdf.science.org/doi/pdfplus/${doi}`;
+        const browser = browserOn(article, '');
+        const abort = new AbortController();
+        const meta = `<meta name="citation_doi" content="${doi}">`;
+        browser.html = async () => {
+            if (browser.element.currentURI.spec === article) {
+                const more = scenario === 'full' ? `<a href="/doi/pdf/${doi}"></a><a href="/doi/pdfdirect/${doi}"></a>` : '';
+                return meta + `<meta name="citation_pdf_url" content="${expected[0]}">` + more;
+            }
+            if (scenario === 'aborted') abort.abort();
+            return meta + extra + `<a href="${file}">PDF</a>`;
+        };
+        openPdfLink.mockImplementation((element, url) => {
+            element.currentURI.spec = url;
+            if (url === file) for (const listener of fileListeners) listener(new Uint8Array([37]), url);
+            else respond(url);
+        });
+        const result = await runLibraryAttempt(browser, {
+            ...options(), doi, targetBase: 'science.org', targetHost: 'www.science.org', signal: abort.signal,
+            mayLoad: () => scenario !== 'revoked' || !openPdfLink.mock.calls.length,
+        });
+        expect(result.status).toBe(expected.at(-1) === 'file' ? 'pdf' : 'failed');
+        expect(openPdfLink.mock.calls.map(([, url]) => url)).toEqual(expected.map(path => path === 'file' ? file : new URL(path, article).href));
     });
 
     it.each([
         ['one extra file only', '<a href="/doi/pdfplus/10.1/x">PDF</a>', true, 2],
         ['inert links', '<!-- <a href="/doi/pdf/10.1/x">PDF</a> --><template><a href="/doi/pdf/10.1/x">PDF</a></template>', true, 1],
         ['sign-in hand-off', '<input name="SAMLRequest"><a href="/doi/pdf/10.1/x">PDF</a>', true, 1],
+        ['return from sign-in', '<input name="SAMLResponse"><a href="/doi/pdf/10.1/x">PDF</a>', true, 1],
         ['another DOI', '<a href="/doi/pdf/10.1/xy">PDF</a>', true, 1],
         ['another origin', '<a href="https://other.example.org/doi/pdf/10.1/x">PDF</a>', true, 1],
         ['sign-in', SIGN_IN_HTML + '<a href="/doi/pdf/10.1/x">PDF</a>', true, 1],
@@ -635,7 +761,7 @@ describe('library attempt on the article', () => {
         const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' });
         expect(result).toMatchObject({ status: 'pdf' });
         // The link is opened from the article it was read on.
-        expect(openPdfLink).toHaveBeenCalledWith(browser.element, 'https://journals.example.org/doi/pdf/10.1/x?download=true', ARTICLE);
+        expect(openPdfLink).toHaveBeenCalledWith(browser.element, 'https://journals.example.org/doi/pdf/10.1/x?download=true', ARTICLE, 'STRICT_ORIGIN_WHEN_CROSS_ORIGIN');
     });
 
     it('reads a hand-off page again for its consent form when the first read timed out', async () => {
