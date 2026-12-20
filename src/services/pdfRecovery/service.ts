@@ -56,6 +56,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
 import type { CheckWindow, PageWindow } from './checkWindow';
+import type { PdfEvidence } from '../pdfFetchHistory';
 import type { Selection } from './selection';
 import type { LibraryAccess } from './library/access';
 import { LIBRARY_TARGET_ID } from './library/link';
@@ -161,6 +162,7 @@ export interface CardWindow {
     update(snapshot: PdfRecoveryJobSnapshot): void;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     libraryTurn(run: () => Promise<void>): Promise<void>;
+    evidence?(item: PdfRecoveryItemRef, evidence: PdfEvidence): void;
     result(item: PdfRecoveryItemRef, result: PdfRecoveryFetchResult, route?: FetchRoute): void;
 }
 
@@ -187,7 +189,7 @@ export interface PdfRecoveryDeps {
     /** Get one paper's PDF through the library, in the library's window `window`. */
     fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options: { window: PageWindow }): Promise<PdfRecoveryFetchResult>;
     /** Settle all sources tried for this paper, including any interrupted by closing a window. */
-    finishFetch?(item: PdfRecoveryJobItem, cancelled: boolean): void;
+    finishFetch?(item: PdfRecoveryJobItem, cancelled: boolean): PdfEvidence | undefined;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -375,7 +377,7 @@ export class InstancePdfRecovery {
             entry.state = 'failed';
             delete entry.fallbacks;
             if (this.active?.entry === entry) this.active.controller.abort();
-            else this.deps.finishFetch?.(entry, true);
+            else this.finishFetch(job, entry, true);
             if (entry.siteHost === LIBRARY_TARGET_ID) {
                 this.deps.library?.unexpect([entry]);
                 if (job.checking?.signIn && !this.hasWaitingLibrary(job)) this.deps.library?.closeWindow();
@@ -536,7 +538,7 @@ export class InstancePdfRecovery {
         }).finally(() => {
             // A site may still be challenging the paper when we offer it again.
             // Only a stopped job or a closed window cancels unfinished downloads.
-            for (const item of job.items) this.deps.finishFetch?.(item, job.phase === 'cancelled' || !!job.checkLeft);
+            for (const item of job.items) this.finishFetch(job, item, job.phase === 'cancelled' || !!job.checkLeft);
         });
         return this.snapshot(job);
     }
@@ -944,7 +946,7 @@ export class InstancePdfRecovery {
         } finally {
             window?.signal.removeEventListener('abort', stop);
             this.active = undefined;
-            if (entry.state === 'failed') this.deps.finishFetch?.(entry, true);
+            if (entry.state === 'failed') this.finishFetch(job, entry, true);
         }
     }
 
@@ -998,12 +1000,17 @@ export class InstancePdfRecovery {
         this.setItem(job, entry, 'waiting');
     }
 
+    private finishFetch(job: Job, item: PdfRecoveryItemSnapshot, cancelled: boolean) {
+        const evidence = this.deps.finishFetch?.(item, cancelled);
+        if (evidence && item.inRun) job.ui?.evidence?.(item, evidence);
+    }
+
     private setItem(job: Job, entry: PdfRecoveryItemSnapshot, state: PdfRecoveryItemState): void {
         // Undo can settle a paper while a window or its download is still returning.
         if (entry.state === 'failed') return;
         entry.state = state;
         if (state === 'added') entry.addedAt = this.deps.now();
-        if (state === 'added' || state === 'failed') this.deps.finishFetch?.(entry, false);
+        if (state === 'added' || state === 'failed') this.finishFetch(job, entry, false);
         this.publish(job);
     }
 

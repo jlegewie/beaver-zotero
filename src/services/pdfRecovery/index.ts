@@ -229,8 +229,9 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         openCheck: openCheckWindow,
         fetch: (ref, site, signal, options) => fetchRecoveryPdf(history(ref), ref, site, signal, options),
         finishFetch(ref, cancelled) {
-            fetches.get(ref)?.finish(cancelled);
+            const evidence = fetches.get(ref)?.finishForReview(cancelled);
             fetches.delete(ref);
+            return evidence;
         },
         library,
         fetchLibrary: (ref, signal, options) => fetchLibraryPdf(history(ref), library, ref, signal, options),

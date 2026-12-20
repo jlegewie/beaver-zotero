@@ -52,12 +52,24 @@ export function baseDomain(host: string): string {
         const etld = (globalThis as any).Services?.eTLD;
         if (etld) return etld.getBaseDomainFromHost(lower);
     } catch { /* an IP address or a bare name */ }
+    return fallbackDomain(lower);
+}
+
+function fallbackDomain(lower: string): string {
     const labels = lower.split('.');
     if (labels.length <= 2) return lower;
     const tld = labels[labels.length - 1];
     const sld = labels[labels.length - 2];
     const keep = tld.length === 2 && SECOND_LEVEL.has(sld) ? 3 : 2;
     return labels.slice(-keep).join('.');
+}
+
+/** Share only a registrable domain that the public suffix list and the portable rule agree on. */
+export function publicBaseDomain(host: string): string | undefined {
+    if (!readsAsHost(host)) return;
+    const domain = baseDomain(host);
+    // Prefix a label so bare compound suffixes like co.uk fail the check too.
+    return domain === fallbackDomain('www.' + host) ? domain : undefined;
 }
 
 /** Lowercase host of `url`, or null. */

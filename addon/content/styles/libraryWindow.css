@@ -644,3 +644,31 @@
     #pdf-selection h1 { font-size: 18px; }
     #pdf-selection .allowance-warning span { display: inline; }
 }
+
+#pdf-selection footer { flex-wrap: wrap; }
+#pdf-selection button.report-problem { margin-inline-end: auto; font-size: 13px; padding-block: 6px; }
+#pdf-report-note {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    min-height: 4em;
+    margin-top: 14px;
+    padding: 8px 10px;
+    font: inherit;
+    color: var(--bl-fg);
+    background: var(--bl-bg);
+    border: 1px solid var(--bl-border);
+    border-radius: 7px;
+}
+#pdf-selection #pdf-report-hint:empty { display: none; }
+#pdf-selection #pdf-report-hint { color: var(--bl-needs-fg); background: var(--bl-needs-bg); }
+#pdf-selection .pdf-report { scroll-padding-top: 0; }
+#pdf-selection .pdf-report details > summary { border: none; }
+#pdf-selection .pdf-report pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    margin-top: 0;
+    user-select: text;
+}
