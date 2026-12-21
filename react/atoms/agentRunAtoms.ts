@@ -53,7 +53,7 @@ import {
 import { keepFeatureTaskModelAtom } from './featureCreditRuns';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
-import { getApplicationStateProvider } from './applicationState';
+import { getPromptContextProvider } from './applicationState';
 import { uint8ArrayToBase64 } from '../utils/fileUtils';
 import { userIdAtom } from './auth';
 import { sanitizeMessageFiltersForSearchableLibraries } from '../utils/messageFilters';
@@ -125,9 +125,9 @@ export interface SendTicket {
 function readSendInputs(get: Getter, ownsBox: boolean) {
     const readState: Getter = ownsBox ? get : (((atom: Parameters<Getter>[0]) =>
         (atom === stagedReaderActionContextAtom ? null : get(atom))) as Getter);
-    const applicationState = getApplicationStateProvider()(readState);
+    const promptContext = getPromptContextProvider()(readState);
     // Handle rejection now: a refused send never awaits it.
-    void applicationState.catch(() => {});
+    void promptContext.catch(() => {});
     return {
         threadId: get(currentThreadIdAtom),
         userId: get(userIdAtom),
@@ -144,7 +144,7 @@ function readSendInputs(get: Getter, ownsBox: boolean) {
         filters: ownsBox ? get(currentMessageFiltersAtom) : createDefaultMessageFilters(),
         webSearch: get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom),
         allUserAttachmentKeys: attachmentKeysOf(get(allRunsAtom)),
-        applicationState,
+        promptContext,
     };
 }
 
@@ -732,11 +732,9 @@ const sendWSMessage = async (
             ? [{ function: "search_external_references", parameters: {} } as ToolRequest]
             : undefined;
 
-        // Application state (current view, reader/note state, library context,
-        // indexing status). Built via the injectable provider so a non-Zotero
-        // host can supply its own document state through the same slot.
-        let applicationState = await inputs.applicationState;
+        const context = await inputs.promptContext;
         assertSendGoesOn(ticket);
+        let applicationState = context.application_state;
         if (droppedTableContextKey && applicationState?.table_state?.zotero_key === droppedTableContextKey) {
             const { table_state: _dropped, ...rest } = applicationState;
             applicationState = rest;
@@ -746,6 +744,8 @@ const sendWSMessage = async (
             content: message,
             ...(attachments.length > 0 ? { attachments } : {}),
             application_state: applicationState,
+            library_context: context.library_context,
+            client_context: context.client_context,
             filters: filtersPayload,
             ...(toolRequests ? { tool_requests: toolRequests } : {}),
             ...(origin ? { origin } : {}),

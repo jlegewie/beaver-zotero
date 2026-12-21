@@ -2,10 +2,10 @@
  * Dev-only HTTP handlers for inspecting the run context and toggling Beaver's
  * surfaces.
  *
- * `/beaver/test/application-state` reports the `application_state` an agent run
+ * `/beaver/test/application-state` reports the prompt context an agent run
  * would send right now, together with the surfaces that are currently open. It
  * goes through the same provider the run path uses
- * (`getApplicationStateProvider()`), so it reflects the real reader/library
+ * (`getPromptContextProvider()`), so it reflects the real reader/library
  * context — including whether reader tracking is active while only the separate
  * Beaver window is open.
  *
@@ -34,7 +34,7 @@ import { isStackedLayout, widthAttribute } from '../../utils/zoteroLayout';
 import { BeaverUIFactory } from '../../../src/ui/ui';
 import { eventManager } from '../../events/eventManager';
 import { store } from '../../store';
-import { getApplicationStateProvider } from '../../atoms/applicationState';
+import { getPromptContextProvider } from '../../atoms/applicationState';
 import {
     currentReaderAttachmentAtom,
     isReaderLibrarySearchable,
@@ -305,7 +305,7 @@ export async function handleTestSelectTabHttpRequest(request: any): Promise<any>
 
 export async function handleTestApplicationStateHttpRequest(request: any): Promise<any> {
     const settled = request?.waitForContext ? await waitForReaderContext(settleTimeout(request)) : undefined;
-    const applicationState = await getApplicationStateProvider()(store.get);
+    const context = await getPromptContextProvider()(store.get);
 
     const readerAttachment = store.get(currentReaderAttachmentAtom);
     const noteItem = store.get(currentNoteItemAtom);
@@ -314,7 +314,7 @@ export async function handleTestApplicationStateHttpRequest(request: any): Promi
         ok: true,
         window_id: getHostWindow().__beaverRuntime?.id,
         reader_context_settled: settled,
-        application_state: applicationState,
+        ...context,
         surfaces: getSurfaces(),
         context_atoms: {
             reader_attachment: readerAttachment

@@ -47,6 +47,7 @@ const {
     cancelMock: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../src/services/searchIndexState', () => ({ getSearchIndexState: vi.fn() }));
+import { getPromptContextProvider } from '../../../react/atoms/applicationState';
 import { getSearchIndexState } from '../../../src/services/searchIndexState';
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentRunService: {
@@ -79,7 +80,7 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     })),
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock('../../../src/services/systemNotifications', () => ({
     notifyRunComplete: vi.fn(),
@@ -1881,8 +1882,9 @@ describe('retry via synchronous truncation', () => {
                 await store.set(sendWSMessageAtom, 'Explain this annotation');
                 expect(store.get(wsErrorAtom)).toBeNull();
                 expect(sentRequest().user_prompt.attachments).toEqual([
-                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE', include: 'fulltext' }),
+                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE' }),
                 ]);
+                expect(sentRequest().user_prompt.attachments[0]).not.toHaveProperty('include');
                 expect(destinationNote.loadDataType).not.toHaveBeenCalled();
             } finally {
                 store.set(currentReaderAttachmentAtom, null);
@@ -1892,6 +1894,20 @@ describe('retry via synchronous truncation', () => {
                 store.set(readerActionContextAtom, null);
                 store.set(localZoteroLibrariesAtom, []);
             }
+        });
+
+        it('places the captured UI, library and client snapshots beside filters on an ordinary prompt', async () => {
+            const context = {
+                application_state: { kind: 'zotero', current_view: 'library', selection_partially_excluded: true } as const,
+                library_context: { libraries: [] },
+                client_context: { interface_language: 'de', time_zone: 'Europe/Berlin' },
+            };
+            vi.mocked(getPromptContextProvider).mockReturnValueOnce(async () => context);
+            await store.set(sendWSMessageAtom, 'hello');
+            expect(sentRequest().user_prompt).toMatchObject({
+                ...context, content: 'hello', filters: { libraries: null, collections: null, tags: null },
+            });
+            expect(sentRequest().user_prompt.application_state).toEqual(context.application_state);
         });
 
         it('an ordinary send makes no POST and asserts nothing', async () => {

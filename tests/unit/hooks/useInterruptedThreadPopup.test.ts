@@ -38,7 +38,7 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
     supabase: { auth: { getSession: vi.fn(), refreshSession: vi.fn() } },
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock('../../../src/beaver-extract', () => ({ prewarmMuPDFWorker: vi.fn() }));
 

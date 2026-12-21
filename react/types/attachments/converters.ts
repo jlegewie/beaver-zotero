@@ -88,7 +88,6 @@ export function toMessageAttachment(item: Zotero.Item): MessageAttachment | null
             type: "source",
             attachment: safeStub(() => serializeAttachmentStub(item)),
             parent_item: safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined),
-            include: "fulltext",
             ...zoteroItemReference
         } as SourceAttachment;
 

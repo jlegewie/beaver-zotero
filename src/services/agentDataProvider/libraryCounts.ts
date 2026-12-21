@@ -182,7 +182,9 @@ async function getLibrarySummary(library: any, includeVersions: boolean): Promis
 }
 
 /**
- * Return per-library count snapshots for the requested Zotero libraries.
+ * Summarize the permitted libraries still present in one local snapshot.
+ * A deleted group can linger in the permitted IDs. Only a failure to enumerate
+ * or summarize a present library makes the snapshot unknown (undefined).
  *
  * @param includeVersions - Also compute the per-scope cache-freshness markers.
  * Off by default: they exist for a client caching a library between calls
@@ -193,7 +195,7 @@ async function getLibrarySummary(library: any, includeVersions: boolean): Promis
 export async function getLibrarySummaries(
     libraryIds: number[],
     includeVersions = false
-): Promise<LibrarySummary[]> {
+): Promise<LibrarySummary[] | undefined> {
     if (libraryIds.length === 0) {
         return [];
     }
@@ -203,13 +205,13 @@ export async function getLibrarySummaries(
         const libraries = Zotero.Libraries.getAll()
             .filter((lib: any) => searchableIds.has(lib.libraryID));
 
-        const summaries = (await Promise.all(
+        const summaries = await Promise.all(
             libraries.map((library: any) => getLibrarySummary(library, includeVersions))
-        ))
-            .filter((summary): summary is LibrarySummary => summary !== null);
+        );
+        if (!summaries.every((summary): summary is LibrarySummary => summary !== null)) return undefined;
         return summaries.sort((a, b) => a.library_id - b.library_id);
     } catch (error) {
         logger(`getLibrarySummaries: Error building library summaries: ${error}`, 2);
-        return [];
+        return undefined;
     }
 }

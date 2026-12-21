@@ -4,6 +4,13 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
     logger: vi.fn(),
 }));
 
+vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getSearchableLibraryIds: vi.fn(),
+    isLibraryAccessReady: vi.fn(() => true),
+}));
+
+import { getSearchableLibraryIds, isLibraryAccessReady } from '../../../src/services/agentDataProvider/utils';
+import { handleListLibrariesRequest } from '../../../src/services/agentDataProvider/handleListLibrariesRequest';
 import { getLibrarySummaries } from '../../../src/services/agentDataProvider/libraryCounts';
 import { logger } from '@beaver/agent-core/platform/logger';
 
@@ -156,11 +163,11 @@ describe('getLibrarySummaries', () => {
         );
         getAllTags.mockResolvedValue([]);
 
-        const [withoutVersions] = await getLibrarySummaries([1]);
+        const [withoutVersions] = (await getLibrarySummaries([1]))!;
         expect(withoutVersions.versions).toBeUndefined();
         expect(queryAsync.mock.calls.some(([sql]) => isVersionQuery(sql))).toBe(false);
 
-        const [withVersions] = await getLibrarySummaries([1], true);
+        const [withVersions] = (await getLibrarySummaries([1], true))!;
         expect(withVersions.versions?.collections).toBeTruthy();
         expect(withVersions.versions?.tags).toBeTruthy();
     });
@@ -188,7 +195,7 @@ describe('getLibrarySummaries', () => {
         );
         getAllTags.mockResolvedValue([]);
 
-        const [summary] = await getLibrarySummaries([1]);
+        const [summary] = (await getLibrarySummaries([1]))!;
 
         expect(summary.item_count).toBe(0);
         expect(summary.standalone_attachment_count).toBe(40);
@@ -251,5 +258,75 @@ describe('getLibrarySummaries', () => {
             expect.stringContaining('Error counting tags'),
             2
         );
+    });
+});
+
+describe('handleListLibrariesRequest', () => {
+    const getAllLibraries = vi.fn();
+    const request = { event: 'list_libraries_request', request_id: 'list' } as const;
+    const failed = {
+        type: 'list_libraries', request_id: 'list', libraries: [], total_count: 0,
+        error_code: 'list_failed', error: expect.any(String),
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(isLibraryAccessReady).mockReturnValue(true);
+        vi.mocked(getSearchableLibraryIds).mockReturnValue([1, 2]);
+        const zotero = (globalThis as any).Zotero;
+        zotero.Libraries.getAll = getAllLibraries;
+        zotero.DB = { queryAsync: vi.fn().mockResolvedValue(undefined) };
+        zotero.Tags = { getColors: () => new Map() };
+    });
+
+    it('reports an enumeration failure even when the summary helper catches it', async () => {
+        getAllLibraries.mockImplementation(() => { throw new Error('unavailable'); });
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual(failed);
+    });
+
+    it('lists only live permitted libraries when a group disappears and an excluded group remains', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1, name: 'Library' }, { libraryID: 3, name: 'Excluded' }]);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual({
+            type: 'list_libraries', request_id: 'list', total_count: 1,
+            libraries: [expect.objectContaining({ library_id: 1, name: 'Library' })],
+        });
+        expect(getAllLibraries).toHaveBeenCalledOnce();
+        expect(vi.mocked(Zotero.DB.queryAsync).mock.calls.every(([, ids]) => Array.isArray(ids) && ids[0] === 1)).toBe(true);
+    });
+
+    it('returns a known empty list if all permitted libraries disappeared', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 3, name: 'Excluded' }]);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual({
+            type: 'list_libraries', request_id: 'list', libraries: [], total_count: 0,
+        });
+        expect(getAllLibraries).toHaveBeenCalledOnce();
+        expect(Zotero.DB.queryAsync).not.toHaveBeenCalled();
+    });
+
+    it('rejects a partial snapshot if a present permitted library cannot be summarized', async () => {
+        getAllLibraries.mockReturnValue([
+            { libraryID: 1, name: 'Library' },
+            { libraryID: 2, get name() { throw new Error('unavailable'); } },
+        ]);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual(failed);
+        expect(getAllLibraries).toHaveBeenCalledOnce();
+    });
+
+    it('distinguishes a loading scope from a known empty one', async () => {
+        vi.mocked(getSearchableLibraryIds).mockReturnValue([]);
+        vi.mocked(isLibraryAccessReady).mockReturnValueOnce(false);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual(failed);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual({
+            type: 'list_libraries', request_id: 'list', libraries: [], total_count: 0,
+        });
+        expect(Zotero.Libraries.getAll).not.toHaveBeenCalled();
+    });
+
+    it('returns every searchable library on success', async () => {
+        getAllLibraries.mockReturnValue([1, 2, 3].map(libraryID => ({ libraryID })));
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual({
+            type: 'list_libraries', request_id: 'list', total_count: 2,
+            libraries: [1, 2].map(library_id => expect.objectContaining({ library_id })),
+        });
     });
 });

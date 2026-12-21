@@ -40,7 +40,7 @@ vi.mock('@beaver/agent-core/run-state/loadThreadRuns', () => ({ loadThreadRuns: 
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: vi.fn(() => ({ frontendVersion: '0.0.0-test', clientType: 'zotero-plugin', clientFeatures: [], zoteroInstance: {} })),
 }));
-vi.mock('../../../react/atoms/applicationState', () => ({ getApplicationStateProvider: vi.fn(() => async () => ({})) }));
+vi.mock('../../../react/atoms/applicationState', () => ({ getPromptContextProvider: vi.fn(() => async () => ({})) }));
 vi.mock('../../../src/services/systemNotifications', () => ({ notifyRunComplete: vi.fn(), notifyUserQuestion: vi.fn() }));
 vi.mock('@beaver/agent-core/transport/clients/diagnosticsService', () => ({ reportConnectionFailure: vi.fn() }));
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: { getSession: vi.fn(), refreshSession: vi.fn() } } }));

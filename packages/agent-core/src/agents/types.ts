@@ -1,4 +1,4 @@
-import { ApplicationStateInput, ContinuationOffer } from "../protocol/agentProtocol";
+import type { ApplicationStateInput, ClientContextInput, ContinuationOffer, LibraryContextInput } from "../protocol/agentProtocol";
 import { Citation } from "../types/citations";
 import { MessageAttachment } from "../types/attachments/apiTypes";
 import { ZoteroLibrary, ZoteroCollection, ZoteroTag } from "../types/zotero";
@@ -163,6 +163,8 @@ export interface BeaverAgentPrompt {
     attachments?: MessageAttachment[];
     /** Current application state (view, reader state, library selection) */
     application_state?: ApplicationStateInput;
+    library_context?: LibraryContextInput;
+    client_context?: ClientContextInput;
     /** Search filters (libraries, collections, tags) */
     filters?: MessageSearchFilters;
     /** Explicit tool requests from the user (e.g., search_external_references) */
@@ -224,6 +226,7 @@ export function isContinuationPrompt(prompt: BeaverAgentPrompt): boolean {
 export interface UserPromptPart {
     part_kind: 'user-prompt';
     content: string;
+    metadata?: Record<string, unknown>;
 }
 
 /**

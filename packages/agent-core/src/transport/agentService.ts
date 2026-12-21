@@ -54,6 +54,7 @@ import {
     ReattachFailureReason,
     isReattachRequest,
 } from '../protocol/agentProtocol';
+import { promptForServer } from '../protocol/promptContext';
 import { watchInstanceIdentity } from './clientIdentity';
 import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, executedAction, promptKey } from './runLink';
 import type { WSTableCardResponse } from '../protocol/tableCardProtocol';
@@ -760,7 +761,10 @@ export class AgentService {
                     // channel); failing the connect here is what surfaces that
                     // instead of leaving the user on an endless thinking state
                     // for a run the server never received.
-                    if (!this.send(request)) {
+                    const outgoing = request.user_prompt
+                        ? { ...request, user_prompt: promptForServer(request.user_prompt, data.supportsPromptContext) }
+                        : request;
+                    if (!this.send(outgoing)) {
                         // Reject before close(), matching the timeout path:
                         // close() settles this same promise, so closing first
                         // would let the failure resolve as a success. The socket
@@ -1665,6 +1669,7 @@ export class AgentService {
                     }
                     // Convert snake_case backend response to camelCase frontend data
                     const readyData: WSReadyData = {
+                        supportsPromptContext: event.supports_prompt_context,
                         thread_admission_version:
                             event.thread_admission_version,
                         subscriptionStatus: event.subscription_status,
