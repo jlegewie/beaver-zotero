@@ -424,6 +424,7 @@ interface SendWSMessageOptions {
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in the message content */
     actions?: PromptAction[];
+    hasUserText?: boolean;
     /** The feature-credit task this message was started for, from its setup card. */
     featureTask?: string;
     /** The message owns the message box (`captureSend`). */
@@ -459,7 +460,7 @@ const sendWSMessage = async (
         const composerSet = ((...args: Parameters<Setter>) => {
             if (stillShown(ticket)) return (set as (...a: unknown[]) => unknown)(...args);
         }) as Setter;
-        const { runIdOverride, permissionsOverride, origin, actions, featureTask } = options ?? {};
+        const { runIdOverride, permissionsOverride, origin, actions, hasUserText, featureTask } = options ?? {};
         const isPending = port.get('isWSChatPending') as boolean;
         logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
 
@@ -750,6 +751,7 @@ const sendWSMessage = async (
             ...(toolRequests ? { tool_requests: toolRequests } : {}),
             ...(origin ? { origin } : {}),
             ...(actions?.length ? { actions } : {}),
+            ...(actions?.length && hasUserText !== undefined ? { has_user_text: hasUserText } : {}),
             ...(featureTask ? { feature_task: featureTask } : {}),
         };
 

@@ -13,7 +13,7 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { messagesOnTheirWayAtom } from './messagesOnTheirWay';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
-import { restoredNotice, type UnsentDraft, type UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
+import { mergeDraftText, restoredNotice, type UnsentDraft, type UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
@@ -120,8 +120,9 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
             ? 'Your unsent message was added to your draft. Review it before sending.'
             : null;
     if (different) {
-        set(currentMessageContentAtom, [content, draft.content].filter((text) => text.trim()).join('\n\n'));
-        set(currentMessagePillsAtom, [...get(currentMessagePillsAtom), ...(draft.pills as SlashCommandDescriptor[])]);
+        const merged = mergeDraftText({ content, pills: get(currentMessagePillsAtom) }, draft);
+        set(currentMessageContentAtom, merged.content);
+        set(currentMessagePillsAtom, merged.pills as SlashCommandDescriptor[]);
     }
     const notice = restoredNotice(draft);
     if (mergeNotice || notice !== undefined) {

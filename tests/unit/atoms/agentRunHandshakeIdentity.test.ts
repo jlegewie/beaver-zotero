@@ -112,6 +112,18 @@ describe('preferred language on the chat request', () => {
         (Zotero as any).locale = originalLocale;
     });
 
+    const actions = [{ command: 'summarize', action_id: 'builtin-summarize', prompt: 'Summarize.' }];
+
+    it.each([false, true])('sends the structured action text flag (%s)', async (hasUserText) => {
+        await store.set(sendWSMessageAtom, '/summarize /summarize', { actions, hasUserText });
+        expect(sentPrompt()).toMatchObject({ actions, has_user_text: hasUserText });
+    });
+
+    it('leaves the flag absent when only serialized action text is available', async () => {
+        await store.set(sendWSMessageAtom, '/summarize', { actions });
+        expect(sentPrompt()).not.toHaveProperty('has_user_text');
+    });
+
     it('sends the chosen language', async () => {
         prefValues.preferredLanguage = 'fr';
         (Zotero as any).locale = 'de';
@@ -140,5 +152,6 @@ describe('preferred language on the chat request', () => {
     it('passes the reader_explain origin through to the request', async () => {
         await store.set(sendWSMessageAtom, 'Explain', { origin: { kind: 'reader_explain' } });
         expect(sentPrompt().origin).toEqual({ kind: 'reader_explain' });
+        expect(sentPrompt()).not.toHaveProperty('has_user_text');
     });
 });

@@ -100,6 +100,13 @@ describe('isUntypedActionPrompt', () => {
         expect(isUntypedActionPrompt({ content: 'Summarize this' } as any)).toBe(false);
     });
 
+    it('uses the editor signal for actions after checking generated origins', () => {
+        expect(isUntypedActionPrompt(prompt('/summarize /summarize', { has_user_text: true }))).toBe(false);
+        expect(isUntypedActionPrompt(prompt('/summarize/summarize', { has_user_text: false }))).toBe(true);
+        expect(isUntypedActionPrompt(prompt('Explain', { has_user_text: true, origin: { kind: 'reader_explain' } }))).toBe(true);
+        expect(isUntypedActionPrompt({ content: 'Hello', has_user_text: false })).toBe(false);
+    });
+
     it('counts a prompt the client wrote', () => {
         expect(isUntypedActionPrompt({ content: 'Explain this passage.', origin: { kind: 'reader_explain' } } as any)).toBe(true);
     });

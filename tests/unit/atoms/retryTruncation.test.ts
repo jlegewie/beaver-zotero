@@ -410,6 +410,17 @@ describe('retry via synchronous truncation', () => {
                 expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement, "window-1", true);
             });
         });
+        it.each([false, true, undefined])("auto-retry preserves an action's original text signal (%s)", async (flag) => {
+            const actions = [{ command: "review", action_id: "builtin-review", prompt: "Review." }];
+            const prompt = { content: "/review /review", actions, ...(flag === undefined ? {} : { has_user_text: flag }) };
+            chatStore().set(threadRunsAtom, [makeRun("a")]);
+            chatStore().set(activeRunAtom, makeRun("local", { status: "error", user_prompt: prompt }));
+            chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
+            historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
+            await store.set(autoRetryErroredRunAtom, "local");
+            expect(sentRequest().user_prompt).toMatchObject(prompt);
+            if (flag === undefined) expect(sentRequest().user_prompt).not.toHaveProperty("has_user_text");
+        });
         it("auto-retry resends the feature task the failed run was sent for", async () => {
             chatStore().set(threadRunsAtom, [makeRun("a")]);
             chatStore().set(activeRunAtom, makeRun("local", {

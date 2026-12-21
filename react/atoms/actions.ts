@@ -859,6 +859,7 @@ export const sendComposedMessageAtom = atom(
         payload: {
             baseText: string;
             pills: SlashCommandDescriptor[];
+            hasUserText?: boolean;
             /** The message is the message box's text (`captureSend`). */
             fromComposer?: boolean;
         },
@@ -904,6 +905,7 @@ export const sendComposedMessageAtom = atom(
             const featureTask = featureTaskForMessage(setupTask, promptActions);
             await set(sendWSMessageAtom, baseText.trim(), {
                 actions: promptActions,
+                hasUserText: payload.hasUserText,
                 ...(featureTask ? { featureTask } : {}),
                 ticket,
             });

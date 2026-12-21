@@ -192,6 +192,8 @@ export interface BeaverAgentPrompt {
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in `content` */
     actions?: PromptAction[];
+    /** Whether an action message includes non-whitespace text outside its pills, when known. */
+    has_user_text?: boolean;
     /**
      * The feature-credit task this message was started for, from the task's
      * setup card. Stored with the run, so a retry sends it again; the server

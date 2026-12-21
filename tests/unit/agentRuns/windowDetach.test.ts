@@ -441,6 +441,18 @@ describe('a window that closes', () => {
     describe('with an edited message on its way', () => {
         const edit = { content: 'the edited question', attachments: [{ type: 'item', library_id: 1, zotero_key: 'ITEM0001' } as any] };
 
+        it('keeps the local edit positions after installing its wire prompt', () => {
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            const content = '/review /review';
+            const pills = [{ commandName: 'review', actionId: 'builtin-review', offset: content.lastIndexOf('/') }];
+            const token = port.beginEdit({ content, pills });
+            const session = sessionOf(port);
+            port.set('activeRun', { id: 'run-2', status: 'in_progress', model_messages: [] });
+            session.hooks.messages.installed(token, 'run-2', { content });
+            expect(messagesOnTheirWay(runs).get(token)?.draft).toMatchObject({ content, pills });
+        });
+
         it.each([
             ['at the click', async () => {}],
             ['while its window assembles it', async () => { await flush(); }],

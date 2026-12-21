@@ -590,7 +590,12 @@ const InputArea: React.FC<InputAreaProps> = ({
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
         if (pills.length > 0) {
             logger(`Sending composed message with ${pills.length} action pill(s)`);
-            sendComposedMessage({ baseText: message, pills, fromComposer: true });
+            sendComposedMessage({
+                baseText: message,
+                pills,
+                hasUserText: editorHandleRef.current?.hasUserText(message),
+                fromComposer: true,
+            });
             return;
         }
         logger(`Sending message: ${message}`);

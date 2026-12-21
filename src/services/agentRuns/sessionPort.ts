@@ -19,7 +19,6 @@
 
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
-import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { NotInstalled, WindowMessages } from './outgoingMessages';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
@@ -131,7 +130,7 @@ export interface SessionPort {
      * `sendNotInstalled` when it keeps the edit; once the session has the
      * edit, the session tracks it.
      */
-    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
+    beginEdit: WindowMessages['beginEdit'];
     /**
      * End a `beginSend` send whose run was never installed. The window puts
      * the message back in its own box only if `inMessageBox` (it shows the

@@ -109,6 +109,22 @@ function keyOf(threadId: string | null, windowId: string | null): string {
     return threadId ?? `new:${windowId ?? ''}`;
 }
 
+type DraftText = Pick<UnsentDraft, 'content' | 'pills'>;
+
+/** Keep the descriptors with their text when joining drafts in the instance or a window. */
+export function mergeDraftText(earlier: DraftText, later: DraftText): DraftText {
+    if (!later.content.trim() || earlier.content.trim() === later.content.trim()) {
+        return { content: earlier.content, pills: earlier.pills };
+    }
+    if (!earlier.content.trim()) return { content: later.content, pills: later.pills };
+    const prefix = earlier.content + '\n\n';
+    const shifted = later.pills.map(pill =>
+        pill && typeof pill === 'object' && 'offset' in pill && typeof pill.offset === 'number' && pill.offset >= 0
+            ? { ...pill, offset: prefix.length + pill.offset }
+            : pill);
+    return { content: prefix + later.content, pills: [...earlier.pills, ...shifted] };
+}
+
 /** Merge two drafts: `later`'s text after `earlier`'s, attachments of both. */
 export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): UnsentDraft {
     const union = <T>(a: T[], b: T[], key: (value: T) => string): T[] => {
@@ -118,11 +134,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
     const itemKey = (item: UnsentItemRef) => `${item.libraryId}-${item.key}`;
     const json = (value: unknown) => JSON.stringify(value);
     return {
-        // The same text kept twice stays one.
-        content: earlier.content.trim() === later.content.trim()
-            ? earlier.content
-            : [earlier.content, later.content].filter((text) => text.trim()).join('\n\n'),
-        pills: [...earlier.pills, ...later.pills],
+        ...mergeDraftText(earlier, later),
         items: union(earlier.items, later.items, itemKey),
         automaticItemKeys: union(earlier.automaticItemKeys, later.automaticItemKeys, String),
         collections: union(earlier.collections, later.collections, json),

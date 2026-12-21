@@ -333,6 +333,7 @@ export const startSelectedOptionAtom = atom(null, async (get, set) => {
             runIdOverride: runId,
             permissionsOverride: WHERE_TO_START_PERMISSIONS_OVERRIDE,
             actions: [promptAction],
+            hasUserText: topic.length > 0,
             origin: {
                 kind: 'where_to_start',
                 action_id: option.actionId,

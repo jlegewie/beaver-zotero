@@ -5,12 +5,18 @@
  * Pure and Zotero-free.
  */
 
-import { splitContentByCommandTokens, type SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
+import { splitDraftByPills, type SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 
 /** The message's text other than its /command tokens. */
 export function textBesidesPills(content: string, pills: SlashCommandDescriptor[]): string {
-    return splitContentByCommandTokens(content, pills, pill => pill.commandName)
+    return splitDraftByPills(content, pills)
         .filter(segment => !segment.match)
         .map(segment => segment.text)
         .join('');
+}
+
+/** Compare an edit with the saved message even when moving or rebinding a pill left the text unchanged. */
+export function pillIdentity(content: string, pills: SlashCommandDescriptor[]): string {
+    return JSON.stringify(splitDraftByPills(content, pills).map(({ text, match }) =>
+        match ? [match.commandName, match.actionId, !!match.persisted] : text.length));
 }
