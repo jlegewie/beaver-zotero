@@ -201,63 +201,30 @@ describe('getLibrarySummaries', () => {
         expect(summary.standalone_attachment_count).toBe(40);
     });
 
-    it('isolates count failures to the failed count', async () => {
-        getAllLibraries.mockReturnValue([
-            {
-                libraryID: 1,
-                name: 'My Library',
-                isGroup: false,
-                editable: true,
-                filesEditable: true,
-            },
-        ]);
-        queryAsync.mockImplementation(
-            async (
-                sql: string,
-                _params: number[],
-                options?: { onRow?: (row: any) => void }
-            ) => {
-                if (sql.includes('COUNT(DISTINCT IT.tagID)')) throw new Error('tags failed');
-                if (sql.includes('JOIN itemNotes N')) {
-                    throw new Error('notes failed');
-                }
-                if (sql.includes('JOIN itemAttachments IA')) {
-                    throw new Error('attachments failed');
-                }
-                if (sql.includes('LEFT JOIN itemNotes')) {
-                    options?.onRow?.(rowWithCount(12));
-                    return;
-                }
-                options?.onRow?.(rowWithCount(3));
-            }
-        );
-        getAllTags.mockRejectedValue(new Error('tags failed'));
+    it('preserves genuine zero counts', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }]);
+        queryAsync.mockImplementation(async (_sql, _params, options) => options.onRow(rowWithCount(0)));
+        await expect(getLibrarySummaries([1])).resolves.toMatchObject([{
+            library_id: 1, item_count: 0, standalone_attachment_count: 0, note_count: 0, collection_count: 0, tag_count: 0,
+        }]);
+    });
 
-        await expect(getLibrarySummaries([1])).resolves.toEqual([
-            {
-                library_id: 1,
-                name: 'My Library',
-                is_group: false,
-                read_only: false,
-                item_count: 12,
-                standalone_attachment_count: 0,
-                note_count: 0,
-                collection_count: 3,
-                tag_count: 0,
-            },
-        ]);
-        expect(logger).toHaveBeenCalledWith(
-            expect.stringContaining('Error counting notes'),
-            2
-        );
-        expect(logger).toHaveBeenCalledWith(
-            expect.stringContaining('Error counting standalone attachments'),
-            2
-        );
-        expect(logger).toHaveBeenCalledWith(
-            expect.stringContaining('Error counting tags'),
-            2
-        );
+    it('reports a missing count row as an unknown snapshot', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }]);
+        queryAsync.mockResolvedValue(undefined);
+        await expect(getLibrarySummaries([1])).resolves.toBeUndefined();
+    });
+
+    it.each([
+        'LEFT JOIN itemNotes B', 'JOIN itemAttachments IA', 'JOIN itemNotes N', 'FROM collections', 'COUNT(DISTINCT IT.tagID)',
+    ])('invalidates the full snapshot when a count fails (%s)', async statement => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }, { libraryID: 2 }]);
+        queryAsync.mockImplementation(async (sql, [id], options) => {
+            if (id === 2 && sql.includes(statement)) throw new Error('count failed');
+            options.onRow(rowWithCount(12));
+        });
+        await expect(getLibrarySummaries([1, 2])).resolves.toBeUndefined();
+        expect(logger).toHaveBeenCalledWith(expect.stringContaining('count failed'), 2);
     });
 });
 
@@ -275,8 +242,16 @@ describe('handleListLibrariesRequest', () => {
         vi.mocked(getSearchableLibraryIds).mockReturnValue([1, 2]);
         const zotero = (globalThis as any).Zotero;
         zotero.Libraries.getAll = getAllLibraries;
-        zotero.DB = { queryAsync: vi.fn().mockResolvedValue(undefined) };
+        zotero.DB = { queryAsync: vi.fn(async (sql: string, _params, options) => {
+            if (!isVersionQuery(sql)) options.onRow(rowWithCount(0));
+        }) };
         zotero.Tags = { getColors: () => new Map() };
+    });
+
+    it('reports a failed count as list_failed even when other libraries can be summarized', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }, { libraryID: 2 }]);
+        vi.mocked(Zotero.DB.queryAsync).mockRejectedValueOnce(new Error('count failed'));
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual(failed);
     });
 
     it('reports an enumeration failure even when the summary helper catches it', async () => {

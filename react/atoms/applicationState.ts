@@ -410,14 +410,17 @@ async function buildLibraryContext(get: Getter): Promise<LibraryContextInput> {
         let isComplete: boolean;
         if (indexState.phase === 'incremental') {
             isComplete = true;
+        } else if (!libraries) {
+            // Without a live scope only the indexer's own progress is known.
+            if (!(indexState.totalItems > indexState.indexedItems)) return {};
+            isComplete = false;
         } else {
             try {
                 const db = Zotero.Beaver?.db as BeaverDB | undefined;
                 if (db) {
                     const indexer = new EmbeddingIndexer(db);
                     let allUpToDate = true;
-                    const libraryIds = libraries?.map(library => library.library_id) ?? searchableLibraryIds;
-                    for (const libId of libraryIds) {
+                    for (const { library_id: libId } of libraries) {
                         const diffCheck = await indexer.shouldRunFullDiff(libId);
                         if (diffCheck.needsDiff) {
                             logger(`indexing_status: library ${libId} not complete: ${diffCheck.reason}`, 4);
