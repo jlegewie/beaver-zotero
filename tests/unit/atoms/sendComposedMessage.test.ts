@@ -396,11 +396,13 @@ describe('sendComposedMessageAtom', () => {
         const pill = stage(store, { actionId: 'custom-1', targetType: 'items' })!;
         const ok = await store.set(sendComposedMessageAtom, {
             baseText: '/summarize and focus on methods ',
-            pills: [pill],
+            pills: [{ ...pill, offset: 0 }],
+            hasUserText: true,
         });
         expect(ok).toBe(true);
         const [message, options] = sendWSMessageMock.mock.calls[0];
         expect(message).toBe('/summarize and focus on methods');
+        expect(options.hasUserText).toBe(true);
         expect(options.actions).toEqual([{
             command: 'summarize',
             action_id: 'custom-1',

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
-const mocks = vi.hoisted(() => ({ win: undefined as any, reader: undefined as any, counts: vi.fn(), specialCounts: vi.fn() }));
+const mocks = vi.hoisted(() => ({ win: undefined as any, reader: undefined as any, counts: vi.fn(), specialCounts: vi.fn(), summaries: vi.fn().mockResolvedValue([]), diffCheck: vi.fn() }));
 vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => mocks.win }));
 vi.mock('../../../react/utils/readerUtils', () => ({ getCurrentReader: () => mocks.reader, getCurrentPage: () => null, getEpubReaderPage: () => null }));
 vi.mock('../../../react/atoms/messageComposition', async () => {
@@ -19,12 +19,12 @@ vi.mock('../../../react/atoms/ui', async () => ({ isLibraryTabAtom: (await impor
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
     const { ProcessingMode } = await import('@beaver/agent-core/types/profile');
-    return { searchableLibraryIdsAtom: atom([1, 3]), excludedLibraryIdsAtom: atom([2]), processingModeAtom: atom(ProcessingMode.BACKEND) };
+    return { libraryScopeInitializedAtom: atom(true), searchableLibraryIdsAtom: atom([1, 3]), excludedLibraryIdsAtom: atom([2]), processingModeAtom: atom(ProcessingMode.BACKEND) };
 });
 vi.mock('../../../react/atoms/embeddingIndex', async () => ({ embeddingIndexStateAtom: (await import('jotai')).atom({}) }));
 vi.mock('../../../src/services/database', () => ({ BeaverDB: class {} }));
-vi.mock('../../../src/services/embeddingIndexer', () => ({ EmbeddingIndexer: class {} }));
-vi.mock('../../../src/services/agentDataProvider/libraryCounts', () => ({ getLibrarySummaries: async () => undefined }));
+vi.mock('../../../src/services/embeddingIndexer', () => ({ EmbeddingIndexer: class { shouldRunFullDiff = mocks.diffCheck; } }));
+vi.mock('../../../src/services/agentDataProvider/libraryCounts', () => ({ getLibrarySummaries: mocks.summaries }));
 vi.mock('../../../src/services/agentDataProvider/collectionCounts', () => ({
     getCollectionItemCounts: mocks.counts, getSubcollectionCounts: async () => new Map(),
     countsFor: () => ({ itemCount: 1, standaloneAttachmentCount: 0, standaloneNoteCount: 0 }),
@@ -33,8 +33,8 @@ vi.mock('../../../src/services/agentDataProvider/specialCollectionCounts', () =>
     getSpecialCollectionItemCounts: mocks.specialCounts,
 }));
 vi.mock('../../../src/utils/libraryIdentity', () => ({ libraryRefForLibraryID: () => 'u' }));
-vi.mock('../../../src/services/artifacts/tableItemIdentity', () => ({ isTableAttachment: (item: any) => item?.isTable === true }));
-import { buildZoteroApplicationState } from '../../../react/atoms/applicationState';
+vi.mock('../../../src/services/artifacts/tableItemIdentity', () => ({ isTableAttachment: (item: any) => item?.isTable === true, tableAttachmentSql: () => '0' }));
+import { buildZoteroApplicationState, buildZoteroPromptContext } from '../../../react/atoms/applicationState';
 
 /** A main window whose selected tab is a Beaver tab on `itemID`. */
 function tableTabWindow(itemID: number) {
@@ -129,13 +129,122 @@ it('suppresses destination library and note state for a staged reader action', a
     expect(state.current_collections ?? []).toEqual([]);
 });
 
+it('separates the UI, searchable library summaries and index progress from client settings', async () => {
+    const { processingModeAtom } = await import('../../../react/atoms/profile');
+    const { ProcessingMode } = await import('@beaver/agent-core/types/profile');
+    const { embeddingIndexStateAtom } = await import('../../../react/atoms/embeddingIndex');
+    mocks.win = undefined;
+    vi.stubGlobal('Zotero', { locale: 'de' });
+    const store = createStore();
+    store.set(processingModeAtom as any, ProcessingMode.FRONTEND);
+    store.set(embeddingIndexStateAtom as any, { totalItems: 4, indexedItems: 3, failedItems: 1 });
+    const libraries = [{ library_id: 1 }, { library_id: 3 }];
+    mocks.summaries.mockResolvedValueOnce(libraries);
+    const context = await buildZoteroPromptContext(store.get);
+    expect(mocks.summaries).toHaveBeenCalledWith([1, 3]);
+    expect(context.application_state).toEqual({ kind: 'zotero', current_view: 'library' });
+    expect(context.library_context).toEqual({
+        libraries,
+        indexing_status: { is_complete: false, percent_complete: 75, total_items: 4, items_pending: 1, items_failed: 1 },
+    });
+    expect(context.client_context.interface_language).toBe('de');
+});
+
+it('distinguishes known empty scope from loading or incomplete library snapshots', async () => {
+    const { searchableLibraryIdsAtom, libraryScopeInitializedAtom } = await import('../../../react/atoms/profile');
+    mocks.win = undefined;
+    vi.stubGlobal('Zotero', {});
+    const store = createStore();
+    mocks.summaries.mockClear();
+    store.set(searchableLibraryIdsAtom as any, []);
+    store.set(libraryScopeInitializedAtom as any, false);
+    expect((await buildZoteroPromptContext(store.get)).library_context).not.toHaveProperty('libraries');
+    store.set(libraryScopeInitializedAtom as any, true);
+    expect((await buildZoteroPromptContext(store.get)).library_context).toEqual({ libraries: [] });
+    expect(mocks.summaries).not.toHaveBeenCalled();
+    store.set(searchableLibraryIdsAtom as any, [1, 3]);
+    mocks.summaries.mockResolvedValueOnce(undefined);
+    expect((await buildZoteroPromptContext(store.get)).library_context).not.toHaveProperty('libraries');
+});
+
+it('uses the remaining permitted libraries for prompt context after a group disappears', async () => {
+    const { processingModeAtom } = await import('../../../react/atoms/profile');
+    const { ProcessingMode } = await import('@beaver/agent-core/types/profile');
+    const { embeddingIndexStateAtom } = await import('../../../react/atoms/embeddingIndex');
+    mocks.win = undefined;
+    const store = createStore();
+    store.set(processingModeAtom as any, ProcessingMode.FRONTEND);
+    store.set(embeddingIndexStateAtom as any, { phase: 'incremental' });
+    const { getLibrarySummaries } = await vi.importActual<typeof import('../../../src/services/agentDataProvider/libraryCounts')>(
+        '../../../src/services/agentDataProvider/libraryCounts',
+    );
+    const allowed = { libraryID: 1, name: 'Library' };
+    const excluded = { libraryID: 2, name: 'Excluded' };
+    const getAll = vi.fn().mockReturnValue([allowed, excluded]);
+    const queryAsync = vi.fn(async (_sql, _params, options) => options.onRow({ getResultByIndex: () => 0 }));
+    vi.stubGlobal('Zotero', { Libraries: { getAll }, DB: { queryAsync } });
+    mocks.summaries.mockImplementationOnce(getLibrarySummaries);
+    const context = await buildZoteroPromptContext(store.get);
+    expect(context.library_context).toEqual({
+        libraries: [expect.objectContaining({ library_id: 1, name: 'Library' })],
+        indexing_status: { is_complete: true },
+    });
+    expect(getAll).toHaveBeenCalledOnce();
+
+    getAll.mockReturnValue([excluded]);
+    mocks.summaries.mockImplementationOnce(getLibrarySummaries);
+    expect((await buildZoteroPromptContext(store.get)).library_context).toEqual({ libraries: [] });
+
+    getAll.mockReturnValue([allowed, { libraryID: 3, get name() { throw new Error('unavailable'); } }]);
+    mocks.summaries.mockImplementationOnce(getLibrarySummaries);
+    expect((await buildZoteroPromptContext(store.get)).library_context).toEqual({ indexing_status: { is_complete: true } });
+});
+
+it('skips index probes on a failed count and probes only live libraries after recovery', async () => {
+    const { processingModeAtom } = await import('../../../react/atoms/profile');
+    const { ProcessingMode } = await import('@beaver/agent-core/types/profile');
+    const { embeddingIndexStateAtom } = await import('../../../react/atoms/embeddingIndex');
+    const { getLibrarySummaries } = await vi.importActual<typeof import('../../../src/services/agentDataProvider/libraryCounts')>(
+        '../../../src/services/agentDataProvider/libraryCounts',
+    );
+    mocks.win = undefined;
+    mocks.diffCheck.mockReset().mockResolvedValue({ needsDiff: false });
+    const store = createStore();
+    store.set(processingModeAtom as any, ProcessingMode.FRONTEND);
+    store.set(embeddingIndexStateAtom as any, { phase: 'initial', indexedItems: 0, totalItems: 0 });
+    const getAll = vi.fn(() => [{ libraryID: 1, name: 'Library' }]);
+    const queryAsync = vi.fn(async (_sql, _params, options) => options.onRow({ getResultByIndex: () => 0 }));
+    vi.stubGlobal('Zotero', { Libraries: { getAll }, DB: { queryAsync }, Beaver: { db: {} } });
+    const capture = async () => {
+        mocks.summaries.mockImplementationOnce(getLibrarySummaries);
+        return (await buildZoteroPromptContext(store.get)).library_context;
+    };
+
+    queryAsync.mockRejectedValueOnce(new Error('count failed'));
+    expect(await capture()).toEqual({});
+    expect(getAll).toHaveBeenCalledOnce();
+    expect(mocks.diffCheck).not.toHaveBeenCalled();
+
+    store.set(embeddingIndexStateAtom as any, { phase: 'initial', indexedItems: 3, totalItems: 4 });
+    queryAsync.mockRejectedValueOnce(new Error('count failed'));
+    expect(await capture()).toEqual({
+        indexing_status: { is_complete: false, total_items: 4, items_pending: 1, percent_complete: 75 },
+    });
+    expect(getAll).toHaveBeenCalledTimes(2);
+    expect(mocks.diffCheck).not.toHaveBeenCalled();
+
+    expect(await capture()).toMatchObject({ libraries: [{ library_id: 1 }], indexing_status: { is_complete: true } });
+    expect(getAll).toHaveBeenCalledTimes(3);
+    expect(mocks.diffCheck).toHaveBeenCalledExactlyOnceWith(1);
+});
+
 it('reports the Zotero interface language when the host exposes one', async () => {
     mocks.win = undefined;
     vi.stubGlobal('Zotero', { locale: 'de', Libraries: { get: () => null } });
-    expect((await buildZoteroApplicationState(createStore().get)).interface_language).toBe('de');
+    expect((await buildZoteroPromptContext(createStore().get)).client_context.interface_language).toBe('de');
 
     vi.stubGlobal('Zotero', { Libraries: { get: () => null } });
-    expect(await buildZoteroApplicationState(createStore().get)).not.toHaveProperty('interface_language');
+    expect((await buildZoteroPromptContext(createStore().get)).client_context).not.toHaveProperty('interface_language');
 });
 
 it('reports the system time zone, and omits it when none can be resolved', async () => {
@@ -146,13 +255,13 @@ it('reports the system time zone, and omits it when none can be resolved', async
         spy.mockImplementation((() => ({ resolvedOptions: () => ({ timeZone: resolve() }) })) as any);
     try {
         withTimeZone(() => 'America/New_York');
-        expect((await buildZoteroApplicationState(createStore().get)).time_zone).toBe('America/New_York');
+        expect((await buildZoteroPromptContext(createStore().get)).client_context.time_zone).toBe('America/New_York');
 
         withTimeZone(() => '');
-        expect(await buildZoteroApplicationState(createStore().get)).not.toHaveProperty('time_zone');
+        expect((await buildZoteroPromptContext(createStore().get)).client_context).not.toHaveProperty('time_zone');
 
         withTimeZone(() => { throw new RangeError('no time zone'); });
-        expect(await buildZoteroApplicationState(createStore().get)).not.toHaveProperty('time_zone');
+        expect((await buildZoteroPromptContext(createStore().get)).client_context).not.toHaveProperty('time_zone');
     } finally {
         spy.mockRestore();
     }

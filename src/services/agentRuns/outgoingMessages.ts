@@ -58,7 +58,7 @@ export interface WindowMessages {
     /** Start tracking a message with the message box content; returns its token. */
     begin(draft: UnsentDraft): string;
     /** Start tracking an edited message (`SessionPort.beginEdit`); returns its token. */
-    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
+    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[]; pills?: UnsentDraft['pills'] }): string;
     /** The message ended before its run was installed (`SessionPort.sendNotInstalled`). */
     notInstalled(token: string, inMessageBox: boolean, silent: boolean): NotInstalled;
     /** Whether the message may still proceed (`SessionPort.sendGoesOn`). */
@@ -168,7 +168,7 @@ function chatGoing(session: RunSession, threadId: string | null): 'here' | 'else
 }
 
 /** Rebuild message box content from an edited prompt, so an edited retry is tracked like a fresh send. */
-function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }): UnsentDraft {
+function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }, pills: UnsentDraft['pills'] = []): UnsentDraft {
     const items: UnsentDraft['items'] = [];
     const quotes: NonNullable<UnsentDraft['quotes']> = [];
     const collections: UnsentDraft['collections'] = [];
@@ -191,7 +191,7 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
     }
     return {
         content: prompt.content ?? '',
-        pills: [],
+        pills,
         items,
         quotes,
         automaticItemKeys: [],
@@ -261,7 +261,7 @@ export class OutgoingMessages {
     forWindow(chat: MessageChat, holder: string): WindowMessages {
         return {
             begin: (draft) => this.begin(chat, holder, draft),
-            beginEdit: (prompt) => this.begin(chat, holder, draftFromPrompt(prompt)),
+            beginEdit: (prompt) => this.begin(chat, holder, draftFromPrompt(prompt, prompt.pills)),
             notInstalled: (token, inMessageBox, silent) => this.notInstalled(chat, token, inMessageBox, silent),
             goesOn: (token) => this.goesOn(token),
             cancel: (token) => {
@@ -281,7 +281,12 @@ export class OutgoingMessages {
             },
             installed: (token, runId, edited) => {
                 const message = this.onItsWay(token);
-                if (message) this.records.set(token, { ...message, phase: 'installed', runId, draft: edited ? draftFromPrompt(edited) : message.draft });
+                if (message) {
+                    const draft = edited
+                        ? draftFromPrompt(edited, edited.content === message.draft.content ? message.draft.pills : [])
+                        : message.draft;
+                    this.records.set(token, { ...message, phase: 'installed', runId, draft });
+                }
                 this.host.release(chat, token);
             },
             pendingRunId: () => this.installedOf(chat)?.runId ?? null,

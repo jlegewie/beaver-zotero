@@ -143,6 +143,7 @@ async function completeConnect(
     callbacks: WSCallbacks,
     request: AgentRunRequest,
     frontendVersion?: string,
+    supportsPromptContext?: boolean,
 ): Promise<MockWebSocket> {
     const initialCount = MockWebSocket.instances.length;
     const connectPromise = service.connect(request, callbacks, frontendVersion);
@@ -163,6 +164,7 @@ async function completeConnect(
     await vi.advanceTimersByTimeAsync(50);
     socket.emitMessage({
         event: 'ready',
+        supports_prompt_context: supportsPromptContext,
         subscription_status: 'active',
         processing_mode: 'fast',
         indexing_complete: true,
@@ -194,6 +196,26 @@ describe('AgentService reconnect handling', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it.each([true, false, undefined])('serializes prompt context for the negotiated server (supports_prompt_context=%s)', async supports => {
+        const service = new AgentService('http://localhost:8000');
+        const application_state = { kind: 'zotero', current_view: 'library', current_library_excluded: true } as const;
+        const library_context = { libraries: [], indexing_status: { is_complete: true } };
+        const client_context = { interface_language: 'de', time_zone: 'Europe/Berlin' };
+        const user_prompt = { content: 'Question', application_state, library_context, client_context };
+        const request: AgentRunRequest = {
+            type: 'chat', run_id: 'run', thread_id: null, user_prompt,
+            permissions: { confirm_credits: true, credit_confirm_threshold: null },
+        };
+        const socket = await completeConnect(service, createCallbacks(), request, undefined, supports);
+        const chat = socket.send.mock.calls.map(([payload]) => JSON.parse(payload)).find(frame => frame.type === 'chat');
+        expect(chat.user_prompt).toEqual({
+            ...user_prompt,
+            application_state: supports ? application_state : { ...application_state, ...library_context, ...client_context },
+        });
+        expect(request.user_prompt.application_state).not.toHaveProperty('libraries');
+        service.close();
     });
 
     it.each([undefined, 1])(

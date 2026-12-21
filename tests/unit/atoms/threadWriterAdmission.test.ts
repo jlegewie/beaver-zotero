@@ -64,7 +64,7 @@ vi.mock("@beaver/agent-core/transport/clients/diagnosticsService", () => ({
     reportConnectionFailure: reportConnectionFailureMock,
 }));
 vi.mock("../../../react/atoms/applicationState", () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock("../../../src/services/systemNotifications", () => ({
     notifyRunComplete: vi.fn(),
@@ -82,7 +82,7 @@ vi.mock('../../../react/utils/annotationUtils', () => ({
 }));
 
 import { newThreadAtom, loadThreadAtom } from '../../../react/atoms/threads';
-import { getApplicationStateProvider } from '../../../react/atoms/applicationState';
+import { getPromptContextProvider } from '../../../react/atoms/applicationState';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import { streamingDoneRunIdsAtom, approvalResponseIntentsAtom, closeWSConnectionAtom, isWSConnectedAtom } from '../../../react/atoms/agentRunAtoms';
@@ -872,7 +872,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("gives a message back to its chat, with no card, when the chat's admission changed before it connected", async () => {
         const refused = vi.spyOn(shownSession().hooks!.messages, "refusedByServer");
         // The chat's admission is read again elsewhere while the message is prepared.
-        vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => new Promise((resolve) => setTimeout(() => {
+        vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => new Promise((resolve) => setTimeout(() => {
             chatStore().set(threadAdmissionAtom, null);
             resolve({} as any);
         }, 0)) as any);
@@ -932,7 +932,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("leaves the chat's failed message on its card when the next message fails while it is prepared", async () => {
         const failed = { id: "failed", thread_id: "t", status: "error", model_messages: [], user_prompt: { content: "first" } } as any;
         chatStore().set(activeRunAtom, failed);
-        vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => Promise.reject(new Error("no state")) as any);
+        vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => Promise.reject(new Error("no state")) as any);
         expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
         expect(connectMock).not.toHaveBeenCalled();
         expect(store.get(activeRunAtom)?.id).toBe("failed");
@@ -1271,7 +1271,7 @@ describe("a message stopped at any step of its way out", () => {
             });
         }
         if (step === "assembling the message") {
-            vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => Promise.resolve().then(() => Promise.resolve()).then(() => { interrupt(); return {} as any; }));
+            vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => Promise.resolve().then(() => Promise.resolve()).then(() => { interrupt(); return {} as any; }));
         }
         const ticket = captureSend(store.get, "my draft", true);
         const sent = await sendFromTicket(store.get, store.set, ticket, async () => {

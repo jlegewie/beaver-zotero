@@ -47,6 +47,7 @@ const {
     cancelMock: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../src/services/searchIndexState', () => ({ getSearchIndexState: vi.fn() }));
+import { getPromptContextProvider } from '../../../react/atoms/applicationState';
 import { getSearchIndexState } from '../../../src/services/searchIndexState';
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentRunService: {
@@ -79,7 +80,7 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     })),
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock('../../../src/services/systemNotifications', () => ({
     notifyRunComplete: vi.fn(),
@@ -408,6 +409,17 @@ describe('retry via synchronous truncation', () => {
                 expect(installed).toHaveBeenCalledExactlyOnceWith("send:edit", replacement, expect.objectContaining({ content: "rewritten" }));
                 expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement, "window-1", true);
             });
+        });
+        it.each([false, true, undefined])("auto-retry preserves an action's original text signal (%s)", async (flag) => {
+            const actions = [{ command: "review", action_id: "builtin-review", prompt: "Review." }];
+            const prompt = { content: "/review /review", actions, ...(flag === undefined ? {} : { has_user_text: flag }) };
+            chatStore().set(threadRunsAtom, [makeRun("a")]);
+            chatStore().set(activeRunAtom, makeRun("local", { status: "error", user_prompt: prompt }));
+            chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
+            historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
+            await store.set(autoRetryErroredRunAtom, "local");
+            expect(sentRequest().user_prompt).toMatchObject(prompt);
+            if (flag === undefined) expect(sentRequest().user_prompt).not.toHaveProperty("has_user_text");
         });
         it("auto-retry resends the feature task the failed run was sent for", async () => {
             chatStore().set(threadRunsAtom, [makeRun("a")]);
@@ -1881,8 +1893,9 @@ describe('retry via synchronous truncation', () => {
                 await store.set(sendWSMessageAtom, 'Explain this annotation');
                 expect(store.get(wsErrorAtom)).toBeNull();
                 expect(sentRequest().user_prompt.attachments).toEqual([
-                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE', include: 'fulltext' }),
+                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE' }),
                 ]);
+                expect(sentRequest().user_prompt.attachments[0]).not.toHaveProperty('include');
                 expect(destinationNote.loadDataType).not.toHaveBeenCalled();
             } finally {
                 store.set(currentReaderAttachmentAtom, null);
@@ -1892,6 +1905,20 @@ describe('retry via synchronous truncation', () => {
                 store.set(readerActionContextAtom, null);
                 store.set(localZoteroLibrariesAtom, []);
             }
+        });
+
+        it('places the captured UI, library and client snapshots beside filters on an ordinary prompt', async () => {
+            const context = {
+                application_state: { kind: 'zotero', current_view: 'library', selection_partially_excluded: true } as const,
+                library_context: { libraries: [] },
+                client_context: { interface_language: 'de', time_zone: 'Europe/Berlin' },
+            };
+            vi.mocked(getPromptContextProvider).mockReturnValueOnce(async () => context);
+            await store.set(sendWSMessageAtom, 'hello');
+            expect(sentRequest().user_prompt).toMatchObject({
+                ...context, content: 'hello', filters: { libraries: null, collections: null, tags: null },
+            });
+            expect(sentRequest().user_prompt.application_state).toEqual(context.application_state);
         });
 
         it('an ordinary send makes no POST and asserts nothing', async () => {

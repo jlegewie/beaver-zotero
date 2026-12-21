@@ -72,16 +72,11 @@ export interface ItemMetadataAttachment extends BaseMessageAttachment {
     item?: ItemStub;
 }
 
-// "source" type attachment (Zotero attachment item)
-export type SourceAttachmentInclude = "none"| "metadata" | "fulltext" | "chunks" | "custom";
+/** A Zotero attachment reference and display metadata. Tools read the file on demand. */
 export interface SourceAttachment extends BaseMessageAttachment {
     type: "source";
     attachment?: AttachmentStub;
     parent_item?: ItemStub;
-    include: SourceAttachmentInclude;
-
-    chunk_ids?: string[]; // UUIDs as strings
-    custom_content?: string;
 }
 
 // "annotation" type attachment (Zotero annotation item)

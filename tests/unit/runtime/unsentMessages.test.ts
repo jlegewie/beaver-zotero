@@ -20,6 +20,7 @@ import {
     automaticMessageCollectionsAtom,
     currentMessageCollectionsAtom,
     currentMessageContentAtom,
+    currentMessagePillsAtom,
     currentMessageItemsAtom,
 } from '../../../react/atoms/messageComposition';
 import { keepFollowedMessageBox, restoreUnsentDraftAtom, takeUnsentMessageAtom } from '../../../react/atoms/unsentMessages';
@@ -67,6 +68,7 @@ describe('a message that was not sent', () => {
         runtime.status = 'ready';
         store.set(popupMessagesAtom, []);
         store.set(currentMessageContentAtom, '');
+        store.set(currentMessagePillsAtom, []);
         store.set(currentMessageItemsAtom, []);
         store.set(currentMessageCollectionsAtom, []);
         store.set(isLoadingThreadAtom, false);
@@ -89,6 +91,25 @@ describe('a message that was not sent', () => {
 
     describe('joining text the message box holds by then', () => {
         const backNotices = () => store.get(popupMessagesAtom).filter((popup) => popup.title === 'Message not sent');
+
+        it('shifts pill positions through both kept-message and composer joins', async () => {
+            const prefix = '📄 /review ';
+            const first = '中文 /review';
+            const second = '/review /review';
+            const pill = { commandName: 'review', actionId: 'builtin-review' };
+            store.set(currentMessageContentAtom, prefix);
+            for (const content of [first, second]) {
+                const pills = [{ ...pill, offset: content.lastIndexOf('/') }];
+                kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ content, pills }) });
+            }
+            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
+            const joined = [prefix, first, second].join('\n\n');
+            expect(store.get(currentMessageContentAtom)).toBe(joined);
+            expect(store.get(currentMessagePillsAtom)).toEqual([
+                { ...pill, offset: joined.indexOf('/', prefix.length) },
+                { ...pill, offset: joined.lastIndexOf('/') },
+            ]);
+        });
 
         it('is put after it, and the user is told, when a window opens its chat and takes it', async () => {
             store.set(currentMessageContentAtom, 'typed meanwhile');

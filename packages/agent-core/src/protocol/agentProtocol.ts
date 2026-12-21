@@ -38,6 +38,8 @@ export interface WSBaseEvent {
 export interface WSReadyEvent extends WSBaseEvent {
     thread_admission_version?: number;
     event: 'ready';
+    /** Reads library_context and client_context directly from the prompt. */
+    supports_prompt_context?: boolean;
     subscription_status: SubscriptionStatus;
     processing_mode: ProcessingMode;
     indexing_complete: boolean;
@@ -3690,11 +3692,9 @@ export interface CurrentSpecialCollection {
     note_count?: number;
 }
 
-/**
- * Application state sent with messages.
- * Contains current view state and reader state if in reader view.
- */
+/** Zotero UI state captured when the message was composed. */
 export interface ApplicationStateInput {
+    kind: 'zotero';
     /** Current application view ('library', 'file_reader', 'note_editor', or 'table') */
     current_view: 'library' | 'file_reader' | 'note_editor' | 'table';
     /** Reader state when in reader view */
@@ -3755,10 +3755,16 @@ export interface ApplicationStateInput {
     library_selection?: ZoteroItemReference[];
     /** Number of items the user actually has selected, before truncation. */
     library_selection_total_count?: number;
-    /** Frontend embedding index status */
-    indexing_status?: IndexingStatus;
-    /** Per-library summary stats (counts) for searchable libraries. */
+}
+
+/** Searchable library snapshot, independent of the current view and search filters. */
+export interface LibraryContextInput {
+    /** Empty when there are no searchable libraries, omitted when unknown. */
     libraries?: LibrarySummary[];
+    indexing_status?: IndexingStatus;
+}
+
+export interface ClientContextInput {
     /**
      * Locale of the host application's user interface, as a BCP 47 tag
      * (e.g. 'en-US', 'de', 'zh-CN'). Omitted when the host does not report one.
@@ -3887,6 +3893,7 @@ export interface AgentRunRequest {
 
 /** Data received in the ready event */
 export interface WSReadyData {
+    supportsPromptContext?: boolean;
     thread_admission_version?: number;
     subscriptionStatus: SubscriptionStatus;
     processingMode: ProcessingMode;

@@ -1,12 +1,4 @@
-/**
- * Application-state builder.
- *
- * Assembles the `application_state` sent with each agent run (current view,
- * reader/note state, library/collection context, embedding-index status). This
- * is the Zotero implementation; it is exposed through an injectable provider so
- * a different host can supply its own document state via
- * `setApplicationStateProvider` without changing the run-start path.
- */
+/** Capture the host UI, searchable libraries and client environment for a prompt. */
 import { serializeCollectionReadIdentity } from '../../src/services/collections/collectionIdentity';
 import { getContextWindow } from '../runtime/windowRuntime';
 
@@ -15,6 +7,8 @@ import { NoteState, ReaderState } from '@beaver/agent-core/types/attachments/api
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import {
     ApplicationStateInput,
+    ClientContextInput,
+    LibraryContextInput,
     CurrentCollection,
     CurrentLibrary,
     CurrentSavedSearch,
@@ -41,7 +35,7 @@ import {
     getSubcollectionCounts,
 } from '../../src/services/agentDataProvider/collectionCounts';
 import { getSpecialCollectionItemCounts } from '../../src/services/agentDataProvider/specialCollectionCounts';
-import { excludedLibraryIdsAtom, searchableLibraryIdsAtom, processingModeAtom } from './profile';
+import { excludedLibraryIdsAtom, libraryScopeInitializedAtom, searchableLibraryIdsAtom, processingModeAtom } from './profile';
 import { ProcessingMode } from '@beaver/agent-core/types/profile';
 import { isLibraryTabAtom } from './ui';
 import { embeddingIndexStateAtom } from './embeddingIndex';
@@ -128,11 +122,7 @@ export function getNoteState(get: Getter, searchableLibraryIds: Set<number>): No
     };
 }
 
-/**
- * Assemble the full `application_state` for an agent run from the current
- * Zotero UI context (reader/note/library views, current library/collection,
- * embedding-index status, and per-library summaries).
- */
+/** Capture the visible view and selection before any asynchronous counts. */
 export async function buildZoteroApplicationState(get: Getter): Promise<ApplicationStateInput> {
     // Nothing identifying an excluded library (name, id, contents) may appear
     // in application state; only flags saying that one is open or selected.
@@ -377,23 +367,60 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
         }
     }
 
-    // Frontend embedding index status
-    const processingMode = get(processingModeAtom);
-    const localIndexingActive = processingMode !== ProcessingMode.BACKEND;
-    let indexingStatus: IndexingStatus | undefined;
-    if (localIndexingActive && searchableLibraryIds.length > 0) {
-        const indexState = get(embeddingIndexStateAtom);
+    return {
+        kind: 'zotero',
+        current_view: currentView,
+        ...(readerState ? { reader_state: readerState } : {}),
+        ...(noteState ? { note_state: noteState } : {}),
+        ...(tableState ? { table_state: tableState } : {}),
+        ...(currentLibrary ? { current_library: currentLibrary } : {}),
+        ...(currentLibraryExcluded ? { current_library_excluded: true } : {}),
+        ...(selectionPartiallyExcluded ? { selection_partially_excluded: true } : {}),
+        // `current_collection` (first selected) is emitted alongside the full
+        // list so a server that only reads the single-collection field still
+        // understands a multi-row selection.
+        ...(currentCollections.length > 0
+            ? { current_collection: currentCollections[0], current_collections: currentCollections }
+            : {}),
+        ...(currentLibraries.length > 0 ? { current_libraries: currentLibraries } : {}),
+        ...(currentSearches.length > 0 ? { current_searches: currentSearches } : {}),
+        ...(currentSpecialCollections.length > 0
+            ? { current_special_collections: currentSpecialCollections }
+            : {}),
+        ...(librarySelection
+            ? {
+                library_selection: librarySelection,
+                library_selection_total_count: librarySelectionTotalCount,
+            }
+            : {}),
+    };
+}
 
+async function buildLibraryContext(get: Getter): Promise<LibraryContextInput> {
+    if (!get(libraryScopeInitializedAtom)) return {};
+    const searchableLibraryIds = get(searchableLibraryIdsAtom);
+    if (!searchableLibraryIds.length) return { libraries: [] };
+
+    const indexState = get(processingModeAtom) !== ProcessingMode.BACKEND ? get(embeddingIndexStateAtom) : undefined;
+    const libraries = await getLibrarySummaries(searchableLibraryIds);
+    if (libraries?.length === 0) return { libraries };
+
+    let indexingStatus: IndexingStatus | undefined;
+    if (indexState) {
         let isComplete: boolean;
         if (indexState.phase === 'incremental') {
             isComplete = true;
+        } else if (!libraries) {
+            // Without a live scope only the indexer's own progress is known.
+            if (!(indexState.totalItems > indexState.indexedItems)) return {};
+            isComplete = false;
         } else {
             try {
                 const db = Zotero.Beaver?.db as BeaverDB | undefined;
                 if (db) {
                     const indexer = new EmbeddingIndexer(db);
                     let allUpToDate = true;
-                    for (const libId of searchableLibraryIds) {
+                    for (const { library_id: libId } of libraries) {
                         const diffCheck = await indexer.shouldRunFullDiff(libId);
                         if (diffCheck.needsDiff) {
                             logger(`indexing_status: library ${libId} not complete: ${diffCheck.reason}`, 4);
@@ -429,41 +456,16 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
         };
     }
 
-    const libraries = searchableLibraryIds.length > 0
-        ? await getLibrarySummaries(searchableLibraryIds)
-        : undefined;
-
-    // Resolved by Zotero from the requested and available UI locales.
-    const interfaceLanguage = typeof Zotero.locale === 'string' && Zotero.locale ? Zotero.locale : undefined;
-    const timeZone = getSystemTimeZone();
-
     return {
-        current_view: currentView,
-        ...(readerState ? { reader_state: readerState } : {}),
-        ...(noteState ? { note_state: noteState } : {}),
-        ...(tableState ? { table_state: tableState } : {}),
-        ...(currentLibrary ? { current_library: currentLibrary } : {}),
-        ...(currentLibraryExcluded ? { current_library_excluded: true } : {}),
-        ...(selectionPartiallyExcluded ? { selection_partially_excluded: true } : {}),
-        // `current_collection` (first selected) is emitted alongside the full
-        // list so a server that only reads the single-collection field still
-        // understands a multi-row selection.
-        ...(currentCollections.length > 0
-            ? { current_collection: currentCollections[0], current_collections: currentCollections }
-            : {}),
-        ...(currentLibraries.length > 0 ? { current_libraries: currentLibraries } : {}),
-        ...(currentSearches.length > 0 ? { current_searches: currentSearches } : {}),
-        ...(currentSpecialCollections.length > 0
-            ? { current_special_collections: currentSpecialCollections }
-            : {}),
-        ...(librarySelection
-            ? {
-                library_selection: librarySelection,
-                library_selection_total_count: librarySelectionTotalCount,
-            }
-            : {}),
-        ...(indexingStatus ? { indexing_status: indexingStatus } : {}),
-        ...(libraries ? { libraries } : {}),
+        ...(libraries !== undefined && { libraries }),
+        ...(indexingStatus && { indexing_status: indexingStatus }),
+    };
+}
+
+function buildClientContext(): ClientContextInput {
+    const interfaceLanguage = typeof Zotero.locale === 'string' ? Zotero.locale : undefined;
+    const timeZone = getSystemTimeZone();
+    return {
         ...(interfaceLanguage ? { interface_language: interfaceLanguage } : {}),
         ...(timeZone ? { time_zone: timeZone } : {}),
     };
@@ -479,17 +481,29 @@ function getSystemTimeZone(): string | undefined {
     }
 }
 
-/** Builds the `application_state` for an agent run from host UI context. */
-export type ApplicationStateProvider = (get: Getter) => Promise<ApplicationStateInput>;
-
-let applicationStateProvider: ApplicationStateProvider = buildZoteroApplicationState;
-
-/** Replace the application-state provider (e.g. a Word add-in injects its own). */
-export function setApplicationStateProvider(provider: ApplicationStateProvider): void {
-    applicationStateProvider = provider;
+interface PromptContext {
+    application_state: ApplicationStateInput;
+    library_context: LibraryContextInput;
+    client_context: ClientContextInput;
 }
 
-/** The active application-state provider. */
-export function getApplicationStateProvider(): ApplicationStateProvider {
-    return applicationStateProvider;
+export async function buildZoteroPromptContext(get: Getter): Promise<PromptContext> {
+    const client_context = buildClientContext();
+    const [application_state, library_context] = await Promise.all([
+        buildZoteroApplicationState(get),
+        buildLibraryContext(get),
+    ]);
+    return { application_state, library_context, client_context };
+}
+
+type PromptContextProvider = (get: Getter) => Promise<PromptContext>;
+
+let promptContextProvider: PromptContextProvider = buildZoteroPromptContext;
+
+export function setPromptContextProvider(provider: PromptContextProvider): void {
+    promptContextProvider = provider;
+}
+
+export function getPromptContextProvider(): PromptContextProvider {
+    return promptContextProvider;
 }

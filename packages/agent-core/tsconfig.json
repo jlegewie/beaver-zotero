@@ -37,6 +37,7 @@
     "src/protocol/artifactProtocol.ts",
     "./src/globals.d.ts",
     "./src/protocol/agentProtocol.ts",
+    "./src/protocol/promptContext.ts",
     "./src/protocol/duplicates.ts",
     "./src/protocol/wordProtocol.ts",
     "./src/protocol/prepareCitation.ts",

@@ -320,6 +320,15 @@ describe('leaveFeatureTaskAtom', () => {
         expect(store.get(currentMessagePillsAtom)).toEqual([colorCode]);
     });
 
+    it('keeps a literal instruction matching the task command when going Back', () => {
+        const content = '/color-code /color-code';
+        const action = { ...colorCode, offset: content.lastIndexOf('/') };
+        const store = storeWith(content, [action]);
+        store.set(leaveFeatureTaskAtom);
+        expect(store.get(currentMessageContentAtom)).toBe(content);
+        expect(store.get(currentMessagePillsAtom)).toEqual([action]);
+    });
+
     it('keeps the message when it holds another /command', () => {
         const summarize = pill('builtin-summarize');
         const store = storeWith('/color-code /summarize ', [colorCode, summarize]);
