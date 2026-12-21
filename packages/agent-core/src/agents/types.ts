@@ -1,4 +1,5 @@
 import { ApplicationStateInput, ContinuationOffer } from "../protocol/agentProtocol";
+import type { WordContext } from "../protocol/wordProtocol";
 import { Citation } from "../types/citations";
 import { MessageAttachment } from "../types/attachments/apiTypes";
 import { ZoteroLibrary, ZoteroCollection, ZoteroTag } from "../types/zotero";
@@ -159,6 +160,8 @@ export type RetryTrigger = 'auto' | 'user';
 export interface BeaverAgentPrompt {
     /** The message text content */
     content: string;
+    /** Included only on fresh Word turns with document context enabled. */
+    word_context?: WordContext;
     /** Files, annotations, or sources attached to the message */
     attachments?: MessageAttachment[];
     /** Current application state (view, reader state, library selection) */

@@ -204,6 +204,21 @@ describe('ProviderConnection', () => {
             expect(clientFeatures).toEqual(['portable_ids']);
         });
 
+        it('never declares or dispatches Word document reads on a provider socket', async () => {
+            const clientFeatures = ['portable_ids', 'word_context_v1'];
+            setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures }));
+            const handle = vi.fn();
+            const conn = new ProviderConnection('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.client_features).toEqual(['portable_ids']);
+            expect(clientFeatures).toContain('word_context_v1');
+            await dispatchProviderMessage(conn, { event: 'word_request', request_id: 'req', op: 'word_read' });
+            expect(handle).not.toHaveBeenCalled();
+            expect(JSON.parse(TestWebSocket.instances[0].send.mock.calls.at(-1)![0])).toMatchObject({
+                type: 'word_response', request_id: 'req', op: 'word_read', error_code: 'access_denied',
+            });
+        });
+
         it('builds the auth message from the registered client identity provider', async () => {
             const identity: ClientIdentity = {
                 frontendVersion: '0.22.5',

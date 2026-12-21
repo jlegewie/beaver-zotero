@@ -37,6 +37,8 @@ export interface WSBaseEvent {
 /** Ready event sent after connection validation completes */
 export interface WSReadyEvent extends WSBaseEvent {
     thread_admission_version?: number;
+    /** Negotiated on the Word pane's chat connection only. */
+    supports_word_context?: boolean;
     event: 'ready';
     subscription_status: SubscriptionStatus;
     processing_mode: ProcessingMode;
@@ -3125,6 +3127,7 @@ export type WSEvent =
     | WSRetryEvent
     | WSAgentActionsEvent
     | WSMissingZoteroDataEvent
+    | import('./wordProtocol').WSWordRequest
     | WSZoteroDocumentRequest
     | WSZoteroAttachmentPageImagesRequest
     | WSZoteroAttachmentImageRequest
@@ -3266,6 +3269,7 @@ export interface ZoteroInstanceWire {
  * values MUST match the backend's `FEAT_*` constants exactly.
  */
 export const CLIENT_FEATURES = {
+    WORD_CONTEXT_V1: 'word_context_v1',
     ZOTERO_DUPLICATES: 'zotero_duplicates',
     LIBRARY_MANAGEMENT: 'library_management',
     MANAGE_LIBRARY_STRUCTURE: 'manage_library_structure',
@@ -3577,7 +3581,8 @@ export const ZOTERO_AGENT_NAME = 'beaver';
  * Features the current Zotero plugin build always declares in the auth
  * handshake.
  */
-export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES);
+export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES)
+    .filter(feature => feature !== CLIENT_FEATURES.WORD_CONTEXT_V1);
 
 /** Current library context for application state */
 export interface CurrentLibrary {
@@ -3888,6 +3893,7 @@ export interface AgentRunRequest {
 /** Data received in the ready event */
 export interface WSReadyData {
     thread_admission_version?: number;
+    supports_word_context?: boolean;
     subscriptionStatus: SubscriptionStatus;
     processingMode: ProcessingMode;
     indexingComplete: boolean;

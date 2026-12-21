@@ -11,7 +11,7 @@ import { AuthCheck, authErrorType, authSnapshot } from './authTelemetry';
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
 import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
-import { AgentRun, type ParkedCardAnswer } from '../agents/types';
+import { AgentRun, isContinuationPrompt, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
 import { toAgentAction } from '../agents/agentActionTypes';
 import { ApiService } from './apiService';
@@ -29,12 +29,23 @@ import {
 } from './agentDataDispatch';
 import {
     AgentRunRequest,
+    CLIENT_FEATURES,
+    WORD_ADDIN_CLIENT_TYPE,
     ExtractSchemaVersionsWire,
     ZoteroInstanceWire,
     askUserQuestionResponse,
     batchApprovalResponse,
     deferredApprovalResponse,
 } from '../protocol/agentProtocol';
+import {
+    WORD_REQUEST_EVENT,
+    WORD_RESPONSE_TYPE,
+    checkedWordResponse,
+    isWordContext,
+    validWordParams,
+    wordError,
+    type WSWordRequest,
+} from '../protocol/wordProtocol';
 import {
     WSEvent,
     WSErrorEvent,
@@ -292,6 +303,8 @@ export class AgentService {
     private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
+    /** Belongs only to the socket that sent this turn's snapshot. Never reattached. */
+    private wordSessionId?: string;
     /** Heartbeat pings written and pongs read on the current connection. */
     private pingsSent: number = 0;
     private pongsReceived: number = 0;
@@ -386,6 +399,7 @@ export class AgentService {
         this.serverSupportsRequestKeepalive = false;
         this.serverSupportsHeartbeat = false;
         this.serverSupportsRunReattach = false;
+        this.wordSessionId = undefined;
         this.pingsSent = 0;
         this.pongsReceived = 0;
         if (this.heartbeatTimer !== null) {
@@ -681,12 +695,14 @@ export class AgentService {
         // optional connect-recovery telemetry after client-side auto-retry.
         const resolvedConnectTelemetry = connectTelemetry ?? connectRecoveryAuthFields(1, null);
         const { connect_started_at_ms: connectStartedAtMs, ...wireTelemetry } = resolvedConnectTelemetry;
+        const features = clientFeatures?.filter(feature =>
+            feature !== CLIENT_FEATURES.WORD_CONTEXT_V1 || clientType === WORD_ADDIN_CLIENT_TYPE);
         const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
             type: 'auth',
             token,
             frontend_version: frontendVersion,
             ...(clientType ? { client_type: clientType } : {}),
-            ...(clientFeatures ? { client_features: clientFeatures } : {}),
+            ...(features ? { client_features: features } : {}),
             ...(zoteroInstance ? { zotero_instance: zoteroInstance } : {}),
             ...(extractSchemaVersions ? { extract_schema_versions: extractSchemaVersions } : {}),
             ...wireTelemetry,
@@ -722,6 +738,7 @@ export class AgentService {
             const wrappedCallbacks: WSCallbacks = {
                 ...callbacks,
                 onReady: (data: WSReadyData) => {
+                    if (attempt.readyReceived) return;
                     attempt.stage = 'mid_run';
                     attempt.readyReceived = true;
                     if (reattach) {
@@ -752,9 +769,24 @@ export class AgentService {
                         this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
                         return;
                     }
+                    const context = request.user_prompt?.word_context;
+                    const wordEnabled = features?.includes(CLIENT_FEATURES.WORD_CONTEXT_V1) === true &&
+                        data.supports_word_context === true;
+                    if (context != null && (
+                        !wordEnabled || !isWordContext(context) ||
+                        isContinuationPrompt(request.user_prompt) || request.user_prompt.resumes_run_id ||
+                        request.user_prompt.resume_trigger
+                    )) {
+                        const message = 'Word document context is unavailable. Remove it to send without the document.';
+                        callbacks.onError({ event: 'error', type: 'word_context_unavailable', message, is_retryable: false });
+                        finish(new Error(message));
+                        this.closeSocket();
+                        return;
+                    }
                     logger('AgentService: Server ready, sending agent run request', 1);
                     // Call the original onReady callback first
-                    callbacks.onReady(data);
+                    callbacks.onReady({ ...data, supports_word_context: wordEnabled });
+                    if (this.ws !== wsInstance) return;
                     // Send the chat request now that server is ready. A socket
                     // that reports OPEN can still refuse the write (half-open
                     // channel); failing the connect here is what surfaces that
@@ -773,6 +805,7 @@ export class AgentService {
                         this.closeSocket(1000, 'Request could not be sent');
                         return;
                     }
+                    this.wordSessionId = context?.session_id;
                     this.startConnectionHeartbeat(wsInstance, attempt, reportClose);
                     // Resolve the connect promise
                     finish();
@@ -896,8 +929,8 @@ export class AgentService {
                         run.lastSeq = seq;
                     }
                     return this.handleMessage(parsed, receivedAt);
-                }).catch((err) => {
-                    logger(`AgentService: Unhandled error in message queue: ${err}`, 1);
+                }).catch(() => {
+                    logger('AgentService: Unhandled error in message queue', 1);
                 }).finally(() => {
                     // Entries stay until their handler settles, so the count
                     // includes the message currently being handled.
@@ -913,7 +946,8 @@ export class AgentService {
                 logger(`AgentService: WebSocket error event (close will follow)`, 1);
             };
 
-            const reportClose = (code: number, reason: string, wasClean: boolean) => {
+            const reportClose = (code: number, rawReason: string, wasClean: boolean) => {
+                const reason = this.wordSessionId ? '' : rawReason;
                 logger(`AgentService: Connection closed - code=${code}, reason=${reason}, clean=${wasClean}`, 1);
                 const evidence = attemptEvidence(attempt, {
                     stage: attempt.readyReceived ? 'mid_run' : attempt.stage,
@@ -1496,13 +1530,16 @@ export class AgentService {
         if ('type' in sanitizedData && sanitizedData.type === 'zotero_document' && 'result' in sanitizedData) {
             sanitizedData.result = '[stripped document result for log]';
         }
-        // Log the sanitized and stripped data
-        logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        if (this.wordSessionId || sanitizedData.type === WORD_RESPONSE_TYPE || sanitizedData.user_prompt?.word_context) {
+            logger(`AgentService: Sending "${sanitizedData.type}"`, 1);
+        } else {
+            logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        }
 
         try {
             this.ws.send(message);
-        } catch (error) {
-            logger(`AgentService: Send failed: ${error}`, 1);
+        } catch {
+            logger('AgentService: Send failed', 1);
             return false;
         }
         return true;
@@ -1614,6 +1651,51 @@ export class AgentService {
         this.pendingKeepalives.clear();
     }
 
+    /**
+     * Document reads belong to this exact socket. They never enter the replay
+     * cache or fall back to the library provider when the pane goes away.
+     */
+    private async handleWordRequest(request: WSWordRequest, receivedAt: number): Promise<void> {
+        const keepalive = this.takeKeepalive(request.request_id);
+        const owner = this.run;
+        const connection = this.connectionId;
+        const current = () => this.connectionId === connection && this.run === owner &&
+            !owner?.cancelRequested && !owner?.terminal;
+        try {
+            if (!current() || typeof request.request_id !== 'string' || !request.request_id ||
+                typeof request.op !== 'string') return;
+            if (request.op !== 'word_read' && request.op !== 'word_search') {
+                this.send(wordError(request, 'unsupported_op'));
+                return;
+            }
+            if (!validWordParams(request)) {
+                this.send(wordError(request, 'invalid_params'));
+                return;
+            }
+            const entry = this.dataProvider?.[WORD_REQUEST_EVENT];
+            if (!entry || !owner || !this.wordSessionId || request.params.session_id !== this.wordSessionId ||
+                request.params.run_id !== owner.runId) {
+                this.send(wordError(request, 'access_denied'));
+                return;
+            }
+            keepalive.setPhase('running');
+            const reply = await entry.handle(request, {
+                receivedAt,
+                reportPhase: phase => keepalive.setPhase(phase),
+                run: { runId: owner.runId, threadId: owner.threadId },
+                runStopped: owner.stopSignal,
+                assertCurrent: () => {
+                    if (!current()) throw new Error('Word request expired');
+                },
+            });
+            if (current()) this.send(checkedWordResponse(request, reply));
+        } catch {
+            if (current()) this.send(wordError(request, 'operation_failed'));
+        } finally {
+            keepalive.stop();
+        }
+    }
+
     /** Parse a raw socket frame; null (after reporting) when it is not a usable event. */
     private parseMessage(rawData: unknown): WSEvent | null {
         if (!this.callbacks) return null;
@@ -1624,8 +1706,8 @@ export class AgentService {
         }
         try {
             return JSON.parse(rawData) as WSEvent;
-        } catch (error) {
-            logger(`AgentService: Failed to parse message: ${error}`, 1);
+        } catch {
+            logger('AgentService: Failed to parse message', 1);
             this.callbacks.onError({
                 event: 'error',
                 type: 'parse_error',
@@ -1643,6 +1725,9 @@ export class AgentService {
      */
     private async handleMessage(event: WSEvent, receivedAt: number = Date.now()): Promise<void> {
         if (!this.callbacks) return;
+        // Questions, approvals and late callback failures may quote the document.
+        const privateTurn = !!this.wordSessionId;
+        const eventForLog = privateTurn ? null : event;
 
         try {
             // A prompt re-sent after a reattach is not shown again.
@@ -1665,6 +1750,7 @@ export class AgentService {
                     }
                     // Convert snake_case backend response to camelCase frontend data
                     const readyData: WSReadyData = {
+                        supports_word_context: event.supports_word_context === true,
                         thread_admission_version:
                             event.thread_admission_version,
                         subscriptionStatus: event.subscription_status,
@@ -1690,6 +1776,10 @@ export class AgentService {
                     this.callbacks.onRequestAck?.(ackData);
                     break;
                 }
+
+                case WORD_REQUEST_EVENT:
+                    void this.handleWordRequest(event, receivedAt);
+                    break;
 
                 case 'part':
                     await this.callbacks.onPart(event);
@@ -1806,7 +1896,7 @@ export class AgentService {
                     break;
 
                 case 'deferred_approval_request':
-                    logger("AgentService: Received deferred_approval_request", event, 1);
+                    logger("AgentService: Received deferred_approval_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onDeferredApprovalRequest) {
                         this.callbacks.onDeferredApprovalRequest(event);
@@ -1822,12 +1912,12 @@ export class AgentService {
                     break;
 
                 case 'deferred_approval_stale':
-                    logger("AgentService: Received deferred_approval_stale", event, 1);
+                    logger("AgentService: Received deferred_approval_stale", eventForLog, 1);
                     this.callbacks?.onDeferredApprovalStale?.(event);
                     break;
 
                 case 'credit_confirmation_request':
-                    logger("AgentService: Received credit_confirmation_request", event, 1);
+                    logger("AgentService: Received credit_confirmation_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onCreditConfirmationRequest) {
                         this.callbacks.onCreditConfirmationRequest(event);
@@ -1844,12 +1934,12 @@ export class AgentService {
                     break;
 
                 case 'credit_confirmation_stale':
-                    logger("AgentService: Received credit_confirmation_stale", event, 1);
+                    logger("AgentService: Received credit_confirmation_stale", eventForLog, 1);
                     this.callbacks?.onCreditConfirmationStale?.(event);
                     break;
 
                 case 'batch_approval_request':
-                    logger("AgentService: Received batch_approval_request", event, 1);
+                    logger("AgentService: Received batch_approval_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onBatchApprovalRequest) {
                         this.callbacks.onBatchApprovalRequest(event);
@@ -1872,7 +1962,7 @@ export class AgentService {
                     break;
 
                 case 'batch_approval_stale':
-                    logger("AgentService: Received batch_approval_stale", event, 1);
+                    logger("AgentService: Received batch_approval_stale", eventForLog, 1);
                     this.callbacks?.onBatchApprovalStale?.(event);
                     break;
 
@@ -1894,7 +1984,7 @@ export class AgentService {
                     break;
 
                 case 'table_card_stale':
-                    logger("AgentService: Received table_card_stale", event, 1);
+                    logger("AgentService: Received table_card_stale", eventForLog, 1);
                     this.callbacks?.onTableCardStale?.(event);
                     break;
 
@@ -1904,7 +1994,7 @@ export class AgentService {
                     break;
 
                 case 'ask_user_question_request':
-                    logger("AgentService: Received ask_user_question_request", event, 1);
+                    logger("AgentService: Received ask_user_question_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onAskUserQuestionRequest) {
                         this.callbacks.onAskUserQuestionRequest(event);
@@ -1960,7 +2050,7 @@ export class AgentService {
                         });
                         break;
                     }
-                    logger(`AgentService: Received ${eventName}`, dataEvent, 1);
+                    logger(`AgentService: Received ${eventName}`, eventForLog, 1);
                     const requestConnectionId = this.connectionId;
                     const owner = this.run;
                     // Nothing queued for a run the user stopped runs, though
@@ -2017,7 +2107,7 @@ export class AgentService {
                         return entry.handle(dataEvent, context)
                             .then((res) => respond(res))
                             .catch((err) => {
-                                logger(`AgentService: ${eventName} failed: ${err}`, 1);
+                                logger(`AgentService: ${eventName} failed`, privateTurn ? null : err, 1);
                                 respond(entry.errorResponse(dataEvent, err));
                             });
                     };
@@ -2042,14 +2132,14 @@ export class AgentService {
                 }
             }
         } catch (error) {
-            logger(`AgentService: Error handling event: ${error}`, 1);
+            logger('AgentService: Error handling event', privateTurn ? null : error, 1);
             // Only report handling errors if we're still actively listening
             if (this.callbacks) {
                 this.callbacks.onError({
                     event: 'error',
                     type: 'event_handling_error',
                     message: 'Failed to handle server event',
-                    details: String(error),
+                    details: privateTurn ? undefined : String(error),
                 });
             }
         }
@@ -2380,7 +2470,7 @@ export class AgentRunService extends ApiService {
             agent_actions?: Record<string, any>[] | null;
             tail_run_id?: string | null;
             activity?: ThreadActivity;
-        }>(endpoint, { timeoutMs: 15000, etagCache: true });
+        }>(endpoint, { timeoutMs: 15000, etagCache: true, sensitiveResponse: true });
 
         return {
             runs: response.runs,
@@ -2429,7 +2519,8 @@ export class AgentRunService extends ApiService {
             endpoint += '?include_actions=true';
         }
 
-        const response = await this.get<{ run: AgentRun; agent_actions?: Record<string, any>[] | null }>(endpoint);
+        const response = await this.get<{ run: AgentRun; agent_actions?: Record<string, any>[] | null }>(
+            endpoint, { sensitiveResponse: true });
 
         return {
             run: response.run,
@@ -2452,7 +2543,7 @@ export class AgentRunService extends ApiService {
             endpoint += `&after=${after}`;
         }
 
-        return this.get<PaginatedRunsResponse>(endpoint);
+        return this.get<PaginatedRunsResponse>(endpoint, { sensitiveResponse: true });
     }
 }
 

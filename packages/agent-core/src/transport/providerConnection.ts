@@ -33,7 +33,8 @@ import {
     type RequestKeepalive,
 } from './agentDataDispatch';
 import { getWSAuthToken } from './agentService';
-import { WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { CLIENT_FEATURES, WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { WORD_REQUEST_EVENT, WORD_RESPONSE_TYPE, wordError } from '../protocol/wordProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
     isPreparedJsonMessage,
@@ -184,14 +185,14 @@ export class ProviderConnection {
             // Resolved fresh for this attempt (not cached) — the searchable
             // library set can change between reconnects.
             const identity = resolveClientIdentity();
+            const features = identity.clientFeatures.filter(feature => feature !== CLIENT_FEATURES.WORD_CONTEXT_V1);
+            if (this.dataProvider?.prepare_citation_request) features.push(PREPARE_CITATION_FEATURE);
             const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
                 type: 'auth',
                 token,
                 frontend_version: identity.frontendVersion,
                 client_type: identity.clientType,
-                client_features: this.dataProvider?.prepare_citation_request
-                    ? [...identity.clientFeatures, PREPARE_CITATION_FEATURE]
-                    : identity.clientFeatures,
+                client_features: features,
                 zotero_instance: identity.zoteroInstance,
                 ...(identity.extractSchemaVersions
                     ? { extract_schema_versions: identity.extractSchemaVersions }
@@ -398,7 +399,7 @@ export class ProviderConnection {
         if ('result' in sanitized && sanitized.type === 'zotero_document') {
             sanitized.result = '[stripped for log]';
         }
-        if (sanitized.type !== 'prepare_citation') {
+        if (sanitized.type !== 'prepare_citation' && sanitized.type !== WORD_RESPONSE_TYPE) {
             logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
         }
         this.ws.send(
@@ -526,6 +527,14 @@ export class ProviderConnection {
                 logger(`ProviderConnection: Server error: ${event.type} - ${event.message}`, 1);
                 break;
             }
+
+            case WORD_REQUEST_EVENT:
+                // A provider socket never owns the Word pane's document.
+                this.takeKeepalive(event.request_id).stop();
+                if (typeof event.request_id === 'string' && event.request_id && typeof event.op === 'string') {
+                    this.send(wordError(event, 'access_denied'));
+                }
+                break;
 
             default: {
                 const eventName = event.event;

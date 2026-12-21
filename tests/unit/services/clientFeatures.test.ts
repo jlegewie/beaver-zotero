@@ -139,6 +139,7 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // executes, renders and undoes edit_item_tags / edit_item_collections may be
 // offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
+    'word_context_v1',
     'external_files',
     'pdf_candidates',
     'ask_user_question',
@@ -244,7 +245,7 @@ function featuresFromVersion(version: string): string[] {
 // gates and declaration-only features mirrored in this file.
 const EXPECTED_DECLARED_FEATURES = [
     ...featuresFromVersion(CURRENT_VERSION),
-    ...DECLARATION_ONLY_FEATURES,
+    ...DECLARATION_ONLY_FEATURES.filter(feature => feature !== 'word_context_v1'),
 ].sort();
 
 describe('client feature declaration (Lane C)', () => {
@@ -258,6 +259,11 @@ describe('client feature declaration (Lane C)', () => {
 
     it('declares no duplicate features', () => {
         expect(new Set(ZOTERO_PLUGIN_FEATURES).size).toBe(ZOTERO_PLUGIN_FEATURES.length);
+    });
+
+    it('reserves document context for the Word chat connection', () => {
+        expect(CLIENT_FEATURES.WORD_CONTEXT_V1).toBe('word_context_v1');
+        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CONTEXT_V1);
     });
 
     it('advertises the full feature set in the production handshake', async ({ onTestFinished }) => {
