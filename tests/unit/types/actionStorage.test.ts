@@ -521,6 +521,19 @@ describe('built-in action catalog', () => {
         expect([findPapers, related].every(a => a.locked && a.requiresPlusTools)).toBe(true);
     });
 
+    it('gives ordinary /find-papers runs scope and format rules without a first-use note', () => {
+        const prompt = byId('builtin-find-papers')!.text;
+        expect(prompt).toContain('search it immediately, even if it is broad or just one word');
+        expect(prompt).toContain('Only when /find-papers has no topic');
+        expect(prompt).toContain('whole library without a collection filter');
+        expect(prompt).toContain('only in `current_collections`');
+        expect(prompt).toContain('call `ask_user_question` on its own');
+        expect(prompt).toContain('Wait for my answer before any external search');
+        expect(prompt).toContain('view in user_attachments');
+        expect(prompt).toContain('even if also selected');
+        expect(prompt).toContain('only two titles with citation tags');
+    });
+
     it('offers a research table only Find papers and the literature review among the built-ins', () => {
         expect(BUILTIN_ACTIONS.filter(a => a.targets.includes('table')).map(a => a.id).sort()).toEqual([
             'builtin-collection-literature-review',
