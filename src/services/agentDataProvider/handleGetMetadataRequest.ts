@@ -90,7 +90,7 @@ export async function handleGetMetadataRequest(
             // list, so an unavailable library and a genuinely missing key are
             // both reported as not found.
             const resolved = await resolveItemReference(parsedRef);
-            if (resolved.status !== 'found') {
+            if (resolved.status !== 'found' || resolved.item.deleted) {
                 notFound.push(itemId);
                 continue;
             }
@@ -311,7 +311,7 @@ export async function handleGetMetadataRequest(
                     const bestAttachment = await item.getBestAttachment();
                     
                     for (const attachment of attachmentItems) {
-                        if (!attachment) continue;
+                        if (!attachment || attachment.deleted) continue;
                         
                         try {
                             const attachmentInfo = await getAttachmentInfoForItem(attachment, {

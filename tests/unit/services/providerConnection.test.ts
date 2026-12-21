@@ -12,6 +12,7 @@ import { ProviderConnection } from '@beaver/agent-core/transport/providerConnect
 import { setTransportConfig } from '@beaver/agent-core/transport/config';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { ClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
+import { registerZoteroClientIdentity } from '../../../src/services/zoteroClientIdentity';
 
 import {
     buildZoteroInstanceWire, observeZoteroSyncIdentity, watchZoteroInstance,
@@ -204,8 +205,21 @@ describe('ProviderConnection', () => {
             expect(clientFeatures).toEqual(['portable_ids']);
         });
 
+        it.each([true, false])('derives guarded reads from the provider guard (present: %s)', async guarded => {
+            const clientFeatures = ['portable_ids', 'guarded_library_reads_v1'];
+            setClientIdentityProvider(() => ({
+                frontendVersion: '1', clientType: 'zotero-plugin', clientFeatures,
+                isProviderCurrent: guarded ? () => true : undefined,
+            }));
+            const conn = new ProviderConnection('http://localhost', {});
+            const auth = await captureAuthMessage(() => conn.connect());
+            expect(auth.client_features).toEqual(guarded ? ['portable_ids', 'guarded_library_reads_v1'] : ['portable_ids']);
+            expect(clientFeatures).toEqual(['portable_ids', 'guarded_library_reads_v1']);
+            conn.close();
+        });
+
         it('never declares or dispatches Word document reads on a provider socket', async () => {
-            const clientFeatures = ['portable_ids', 'word_context_v2'];
+            const clientFeatures = ['portable_ids', 'word_context_v2', 'word_citation_catalogue_v1'];
             setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures }));
             const handle = vi.fn();
             const conn = new ProviderConnection('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
@@ -305,6 +319,75 @@ describe('ProviderConnection', () => {
             runner.enabled = false;
             notify('delete', 'api-key', []);
             expect(second.close).not.toHaveBeenCalled();
+        });
+
+        it.for(['account', 'scope', 'local key', 'stored user', 'sync', 'unavailable'])(
+            'drops simultaneous reads and final lookups after a change to %s even before notification',
+            async (change, { onTestFinished }) => {
+                const state = { generation: 1, local: 'ABCD1234', user: 42, confirmed: true };
+                const Beaver = {
+                    account: {
+                        getGeneration: () => state.generation,
+                        zoteroSyncIdentity: { confirmed: () => state.confirmed, subscribe: () => vi.fn() },
+                    },
+                    searchableLibraryIds: [], libraryScopeInitialized: true, libraryRevocations: 0,
+                };
+                vi.stubGlobal('Zotero', {
+                    Beaver, Users: { getLocalUserKey: () => state.local, getCurrentUserID: () => state.user },
+                });
+                registerZoteroClientIdentity();
+                const pending = Promise.withResolvers<{ type: string; request_id: string }>();
+                const handle = vi.fn(() => pending.promise);
+                const entry = { handle, errorResponse: vi.fn() };
+                const conn = new ProviderConnection('http://localhost', {
+                    zotero_document_request: entry, get_metadata_request: entry, zotero_data_request: entry,
+                });
+                onTestFinished(() => { conn.close(); vi.unstubAllGlobals(); });
+                const auth = await captureAuthMessage(() => conn.connect());
+                expect(auth.client_features).toContain('guarded_library_reads_v1');
+                expect(auth.zotero_instance).toMatchObject({ local_user_key: 'ABCD1234', user_id: '42', sync_enabled: true });
+                const first = TestWebSocket.instances[0];
+                const emit = (event: string) => first.onmessage?.({ data: JSON.stringify({ event, request_id: event }) });
+                emit('ready');
+                emit('zotero_document_request');
+                emit('get_metadata_request');
+                emit('zotero_data_request');
+                await vi.advanceTimersByTimeAsync(0);
+                expect(handle).toHaveBeenCalledTimes(3);
+                switch (change) {
+                    case 'account': state.generation++; break;
+                    case 'scope': Beaver.libraryRevocations++; break;
+                    case 'local key': state.local = 'WXYZ1234'; break;
+                    case 'stored user': state.user = 0; break;
+                    case 'sync': state.confirmed = false; break;
+                    case 'unavailable': Beaver.libraryScopeInitialized = false; break;
+                }
+                pending.resolve({ type: 'zotero_data', request_id: 'private' });
+                await vi.advanceTimersByTimeAsync(0);
+                emit('zotero_data_request');
+                await vi.advanceTimersByTimeAsync(0);
+                expect(handle).toHaveBeenCalledTimes(3);
+                expect(first.close).toHaveBeenCalledOnce();
+                expect(first.send).toHaveBeenCalledOnce();
+            },
+        );
+
+        it('checks live provider permission before starting a fresh request', async () => {
+            let allowed = true;
+            setClientIdentityProvider(() => ({
+                frontendVersion: '1', clientType: 'zotero-plugin', clientFeatures: [], isProviderCurrent: () => allowed,
+            }));
+            const handle = vi.fn();
+            const conn = new ProviderConnection('http://localhost', { zotero_data_request: { handle, errorResponse: vi.fn() } });
+            await captureAuthMessage(() => conn.connect());
+            const socket = TestWebSocket.instances[0];
+            socket.onmessage?.({ data: JSON.stringify({ event: 'ready' }) });
+            await vi.advanceTimersByTimeAsync(0);
+            allowed = false;
+            socket.onmessage?.({ data: JSON.stringify({ event: 'zotero_data_request', request_id: 'lookup' }) });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(handle).not.toHaveBeenCalled();
+            expect(socket.close).toHaveBeenCalledOnce();
         });
 
         it('re-resolves the identity provider on a second connect attempt', async () => {
