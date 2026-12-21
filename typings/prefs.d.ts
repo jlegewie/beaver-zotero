@@ -103,6 +103,7 @@ declare namespace _ZoteroTypes {
       "cloudPreparationConsent": string;
       "libraryAccessConfirmation": string;
       "libraryAccessDaily": string;
+      "libraryAccessTest": boolean;
       "libraryAccessPromptDismissed": boolean;
     };
   }

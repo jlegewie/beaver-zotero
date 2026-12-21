@@ -131,6 +131,9 @@ export interface LibraryAttemptOptions {
     mayLoad(): boolean;
     /** Told each step the attempt observes its page take, for the library's window to show. */
     onStep?(step: LibraryStep, details: LibraryStepDetails): void;
+    /** Optional diagnostics for the prepared library test. Never pass a page address. */
+    onResponse?(host: string | null, status: number): void;
+    onMenuLink?(host: string | null): void;
 }
 
 /** What a step is about: the publisher's host, once known, and the PDF link being opened. */
@@ -260,6 +263,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         probeReload = !response.file && (path === activeCheck?.path || (!!lastResponse && path === checkPath(lastResponse.url)))
             && isScienceDirect(response.url);
         lastResponse = response;
+        if (options.onResponse) options.onResponse(gateway.publisherHost(hostOf(response.url)), response.status);
         responseAt = Date.now();
         answeredAt = responseAt;
     }, () => { answeredAt = Date.now(); }, { cached: true });
@@ -553,7 +557,10 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 if (response.status === 200 && count < MAX_PDF_LINKS && observed !== 'empty'
                     && (observed.type === 'publisher' || observed.type === 'article')) {
                     const nextLink = accessPagePdfLink({ url: visible, html: observed.html, doi: options.doi }, article, gateway, links, options.targetHost);
-                    if (nextLink) return { detail: 'pdf_link_not_pdf', location: visible, nextLink };
+                    if (nextLink) {
+                        options.onMenuLink?.(gateway.publisherHost(hostOf(nextLink)));
+                        return { detail: 'pdf_link_not_pdf', location: visible, nextLink };
+                    }
                 }
             }
             if (settled) return { location: location || response.url, detail: response.status >= 400 ? 'pdf_link_refused' : 'pdf_link_not_pdf' };

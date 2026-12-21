@@ -309,8 +309,13 @@ describe('library attempt on the article', () => {
             if (url === file) for (const listener of fileListeners) listener(new Uint8Array([37]), url);
             else respond(url);
         });
-        expect(await runLibraryAttempt(browser, { ...options(), doi, gateway, targetBase: 'aeaweb.org', targetHost: 'www.aeaweb.org' }))
+        const onMenuLink = vi.fn();
+        const onResponse = vi.fn();
+        expect(await runLibraryAttempt(browser, { ...options(), doi, gateway, targetBase: 'aeaweb.org', targetHost: 'www.aeaweb.org',
+            onResponse, onMenuLink }))
             .toMatchObject({ status: 'pdf', url: file });
+        expect(onMenuLink).toHaveBeenCalledWith('pubs.aeaweb.org');
+        expect(onResponse).toHaveBeenCalledWith('www.aeaweb.org', 200);
         expect(openPdfLink.mock.calls.map(([, url]) => url)).toEqual([menu, file]);
         const policy = host === 'www.aeaweb.org' ? 'STRICT_ORIGIN_WHEN_CROSS_ORIGIN' : 'SAME_ORIGIN';
         expect(openPdfLink.mock.calls.map(call => call[3])).toEqual([policy, policy]);

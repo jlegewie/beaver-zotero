@@ -54,7 +54,7 @@ export class SelectionView {
 
     constructor(doc: Document, scope: string, private close: () => void, private cancel: () => void,
         private reveal?: (paper: PaperTarget) => Promise<boolean>, private institutionName: () => string | null = () => null,
-        private intent: 'single' | 'batch' = 'batch', private readonly choices = new Map<string, boolean>()) {
+        private intent: 'single' | 'batch' | 'test' = 'batch', private readonly choices = new Map<string, boolean>()) {
         this.root = doc.getElementById('pdf-selection')!;
         const heading = this.node('header');
         const logo = this.node('img');
@@ -142,7 +142,7 @@ export class SelectionView {
 
     private panel() {
         this.doc.documentElement.setAttribute('data-selection', 'panel');
-        this.doc.title = 'Beaver · Find missing PDFs';
+        this.doc.title = this.intent === 'test' ? 'Beaver · Test library access' : 'Beaver · Find missing PDFs';
     }
 
     private addReveal(description: HTMLElement, paper: PaperTarget) {
@@ -171,7 +171,7 @@ export class SelectionView {
         row.append(description);
         if (paper.outcome) {
             const status = this.node('strong', this.display(paper.outcome));
-            if (paper.outcome === 'Saved') status.className = 'saved';
+            if (paper.outcome === 'Saved' || paper.outcome === 'Matched') status.className = 'saved';
             const result = this.node('div');
             result.className = 'outcome';
             result.append(status);
@@ -427,8 +427,9 @@ export class SelectionView {
     advance(paper: Paper, done: number, saved: number, browser = false, status = 'Checking free sources', institutionTotal?: number) {
         if (this.title.textContent !== status) this.title.textContent = status;
         if (this.current !== paper) {
-            this.detail.replaceChildren(this.node('strong', 'Current paper'), this.node('cite', paper.title));
-            this.detail.title = paper.title;
+            const title = this.intent === 'test' && paper.byline ? paper.byline : paper.title;
+            this.detail.replaceChildren(this.node('strong', 'Current paper'), this.node('cite', title));
+            this.detail.title = title;
         }
         this.updateProgress(done, saved, paper, institutionTotal);
         if (browser) this.doc.documentElement.setAttribute('data-selection', 'browser');
@@ -448,7 +449,7 @@ export class SelectionView {
         // Papers still to resolve can outnumber the requests left today.
         const left = total - done;
         const progress = institutionTotal ? `${left} ${left === 1 ? 'paper' : 'papers'} left` : `${done} of ${total} checked`;
-        this.count.textContent = `${progress} · ${saved} saved`;
+        this.count.textContent = `${progress} · ${saved} ${this.intent === 'test' ? 'matched' : 'saved'}`;
         this.progress.setAttribute('aria-valuemax', String(total));
         this.progress.setAttribute('aria-valuenow', String(done));
         this.progress.setAttribute('aria-valuetext', this.count.textContent);
@@ -566,6 +567,25 @@ export class SelectionView {
         });
         footer.append(send);
         note.focus();
+    }
+
+    testResults(papers: Paper[], checked: number, matched: number, status: string, sending = false) {
+        this.panel();
+        this.progress.hidden = true;
+        this.title.textContent = `${checked} of ${papers.length} checked · ${matched} matching ${matched === 1 ? 'PDF' : 'PDFs'}`;
+        this.notice.textContent = '';
+        this.detail.className = '';
+        this.detail.textContent = status;
+        this.detail.removeAttribute('title');
+        this.body.tabIndex = 0;
+        this.body.replaceChildren(...papers.map(paper => this.row(paper)));
+        this.footer.replaceChildren();
+        if (!sending) {
+            this.root.removeAttribute('data-running');
+            const done = this.button('Done', this.close, true);
+            this.footer.append(done);
+            done.focus();
+        }
     }
 
     results(papers: Paper[], saved: number) {

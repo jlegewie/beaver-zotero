@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { hasAuthorizedAccessAtom } from '../../../atoms/profile';
+import { usePreference } from '../../../hooks/usePreference';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { AlertCircleIcon, ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from '@beaver/agent-ui/icons';
 import type { LibrarySettings } from '../../../../src/services/pdfRecovery/library/settings';
+import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
 import { pdfRequestLimitExplanation, type LibraryKind, type LibraryState, type SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
@@ -188,6 +192,8 @@ type Editor = ReturnType<LibrarySettings['editor']>;
 const LibraryAccessSection: React.FC = () => {
     const library = useLibraryAccess();
     const editor = Zotero.Beaver.pdfRecovery?.library?.settings?.editor();
+    const authorized = useAtomValue(hasAuthorizedAccessAtom);
+    const [showTest] = usePreference(() => getPref('libraryAccessTest') === true);
     useEffect(() => {
         if (canOpenCheckWindow()) void Zotero.Beaver.account?.refresh();
     }, []);
@@ -200,7 +206,29 @@ const LibraryAccessSection: React.FC = () => {
                     <SectionDescription>Library settings are unavailable. Check your connection and try again.</SectionDescription>
                     <Button variant="outline" onClick={() => void Zotero.Beaver.account?.refresh(true)}>Retry</Button>
                 </div>
-            ) : <LibraryEditor key={editor.generation} library={library} editor={editor} />}
+            ) : <LibraryEditor key={editor.generation} library={library} editor={editor} showTest={showTest} />}
+            {showTest && (
+                <div className="library-access-test">
+                    <strong>Test library access</strong>
+                    <div>
+                        {!authorized ? 'Finish setting up your Beaver account to start. '
+                            : library.kind === 'vpn' ? 'Choose a library sign-in method above. VPN reminders cannot be tested. '
+                            : !library.connected && 'Connect your university library above to start. '}
+                        Beaver will try to download up to 20 papers from 11 publishers. Sign in if prompted.
+                        Nothing is added to Zotero.
+                    </div>
+                    <div>
+                        The test sends Beaver a report linked to your account with your institution and download details.
+                        It excludes PDFs and sign-in information.
+                    </div>
+                    <Button variant="solid" disabled={!authorized || !library.connected || library.kind === 'vpn' || library.dailyLimitReached || editor?.revision === undefined
+                        || editor.pending || !!library.activity}
+                        onClick={() => Zotero.Beaver.pdfRecovery?.testLibraryAccess()}>
+                        Test and send report
+                    </Button>
+                    {library.dailyLimitReached && <div>Daily limit reached. Try again tomorrow.</div>}
+                </div>
+            )}
             <SectionLabel actions={
                 <Button variant={library.connected ? 'solid' : 'outline'}
                     disabled={!Zotero.Beaver.pdfRecovery || editor?.pending || library.activity?.step === 'sign_in'}
@@ -216,7 +244,7 @@ const LibraryAccessSection: React.FC = () => {
     );
 };
 
-const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor }> = ({ library, editor }) => {
+const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor; showTest: boolean }> = ({ library, editor, showTest }) => {
     const savedName = editor.unsupportedName ?? library.name;
     const saved = savedName !== null;
     const { prefix, generation, pending } = editor;
@@ -451,7 +479,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
                         prefix={prefix}
                         connected={library.connected}
                         state={library.state}
-                        fromCard={fromCard}
+                        fromCard={fromCard && !showTest}
                         kind={library.kind}
                         status={shownStatus}
                         onConnect={reconnect}

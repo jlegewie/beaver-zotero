@@ -210,6 +210,7 @@ interface Waiting {
 }
 
 const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
+const TEST_KEY = 'library-test';
 
 export class LibraryAccess {
     private libraryState: LibraryState = 'unknown';
@@ -435,18 +436,19 @@ export class LibraryAccess {
      * not counted toward a run's limit.
      */
     async attemptHere(
-        ref: { libraryId: number; itemKey: string },
+        // Prepared library tests have no item and must not publish an attachment outcome.
+        ref: { libraryId: number; itemKey: string } | null,
         options: Omit<LibraryFetchOptions, 'runId'>,
         browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
     ): Promise<LibraryFetchResult> {
         this.lastStep = null;
-        const key = refKey(ref);
+        const key = ref ? refKey(ref) : TEST_KEY;
         if (!this.connected() || options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
         const session = this.session;
         const targetBase = await this.targetBase(options.doi, options.onPublisher);
         if (session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         const result = await this.attemptAtTurn(key, options, targetBase, browse, false);
-        this.record(key, result, options.doi);
+        if (ref) this.record(key, result, options.doi);
         this.publish();
         return result;
     }
@@ -738,7 +740,7 @@ export class LibraryAccess {
         const refused = this.refusal(options, targetBase, hidden, link);
         if (refused) {
             // A paper the window counts on ends there too, saying why it wasn't tried.
-            if (!hidden) {
+            if (!hidden && key !== TEST_KEY) {
                 this.expected.delete(key);
                 this.recordResult(title, refused);
                 this.publish();
@@ -773,12 +775,12 @@ export class LibraryAccess {
             this.activity = null;
             this.activityKey = null;
             // Timing out at the university says nothing about the publisher's own session.
-            if (link.site && session === this.session && result.status === 'cancelled' && this.signInTimedOut() && this.allowed(options)) {
+            if (key !== TEST_KEY && link.site && session === this.session && result.status === 'cancelled' && this.signInTimedOut() && this.allowed(options)) {
                 this.record(key, { status: 'failed', reason: 'needs_sign_in', detail: 'timed_out', host: null }, options.doi);
             }
         }
         // Its window closed meanwhile: no window's session counts it as done.
-        if (windowSession === this.windowSession) this.recordResult(title, result);
+        if (key !== TEST_KEY && windowSession === this.windowSession) this.recordResult(title, result);
         this.publish();
         return result;
     }

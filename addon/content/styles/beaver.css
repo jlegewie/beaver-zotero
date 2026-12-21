@@ -7783,6 +7783,19 @@
     border: 1px solid var(--beaver-border-default);
 }
 
+.beaver-root .library-access-test {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+    line-height: 1.45;
+    border: 1px solid color-mix(in srgb, var(--accent-blue) 36%, transparent);
+    background: var(--accent-blue10);
+    border-radius: var(--beaver-radius-card);
+}
+
 .beaver-root .library-access-body {
     display: flex;
     flex-direction: column;

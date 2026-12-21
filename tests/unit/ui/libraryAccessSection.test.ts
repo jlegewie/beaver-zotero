@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getDefaultStore } from 'jotai';
+import { preferencesRevisionAtom } from '../../../react/atoms/preferences';
+import { profileProjectionAtom } from '../../../react/atoms/profile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -15,8 +18,11 @@ const mocks = vi.hoisted(() => ({
     saveVpn: vi.fn(),
     takeFocus: vi.fn(() => false),
     findMissing: vi.fn(),
+    testLibraryAccess: vi.fn(),
+    preference: vi.fn(() => false),
 }));
 
+vi.mock('../../../src/utils/prefs', () => ({ getPref: mocks.preference }));
 vi.mock('../../../react/host/zotero/components/pdfRecovery/useLibraryAccess', () => ({
     useLibraryAccess: () => mocks.snapshot,
 }));
@@ -62,11 +68,13 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(async () => {
     vi.clearAllMocks();
+    getDefaultStore().set(profileProjectionAtom, null);
+    mocks.preference.mockReturnValue(false);
     mocks.snapshot = { connected: false, name: null, activity: null };
     mocks.getInstitutions.mockResolvedValue(LIST);
     mocks.connect.mockResolvedValue('signed_in');
     mocks.editor = { prefix: '', revision: 0, generation: 1, connect: mocks.connect, disconnect: mocks.disconnect, saveVpn: mocks.saveVpn };
-    (Zotero as any).Beaver = { pdfRecovery: { findMissing: mocks.findMissing, library: { settings: {
+    (Zotero as any).Beaver = { pdfRecovery: { testLibraryAccess: mocks.testLibraryAccess, findMissing: mocks.findMissing, library: { settings: {
         editor: () => ({ ...mocks.editor }),
     } } } };
     container = document.createElement('div');
@@ -101,6 +109,38 @@ async function key(name: string, init: KeyboardEventInit = {}) {
 }
 
 describe('LibraryAccessSection', () => {
+    it('requires an explicit test preference, a connected library and a click after disclosure', async () => {
+        const test = () => button('Test and send report');
+        expect(test()).toBeUndefined();
+        mocks.preference.mockImplementation((key?: string) => key === 'libraryAccessTest');
+        await act(async () => getDefaultStore().set(preferencesRevisionAtom, n => n + 1));
+        expect(container.textContent).toContain('Finish setting up your Beaver account');
+        await act(async () => getDefaultStore().set(profileProjectionAtom, { has_authorized_free_access: true } as any));
+        expect(test().disabled).toBe(true);
+        expect(container.textContent).toContain('Connect your university library above');
+        expect(container.textContent).toContain('report linked to your account');
+        expect(container.textContent).toContain('20 papers from 11 publishers');
+        expect(container.textContent).toContain('excludes PDFs and sign-in information');
+        mocks.snapshot = { connected: false, kind: 'saml', name: 'Test University', activity: null };
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(test().disabled).toBe(true);
+        await act(async () => test().click());
+        expect(mocks.testLibraryAccess).not.toHaveBeenCalled();
+        mocks.snapshot = { connected: false, kind: 'vpn', name: 'Test University', activity: null };
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(test().disabled).toBe(true);
+        expect(container.textContent).toContain('VPN reminders cannot be tested');
+        mocks.snapshot = { connected: true, kind: 'saml', name: 'Test University', activity: null };
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(test().disabled).toBe(false);
+        expect(mocks.testLibraryAccess).not.toHaveBeenCalled();
+        await act(async () => test().click());
+        expect(mocks.testLibraryAccess).toHaveBeenCalledOnce();
+        mocks.editor.pending = true;
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(test().disabled).toBe(true);
+    });
+
     it('disables discovery while the PDF service is unavailable', async () => {
         (Zotero as any).Beaver.pdfRecovery = undefined;
         await act(async () => root.render(React.createElement(LibraryAccessSection)));

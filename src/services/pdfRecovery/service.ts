@@ -167,6 +167,7 @@ export interface CardWindow {
 }
 
 export interface PdfRecoveryDeps {
+    testLibraryAccess?(recovery: InstancePdfRecovery): Promise<void>;
     getPdfs?(key: string, items: PdfRecoveryJobItem[], recovery: InstancePdfRecovery): Promise<void>;
     closeSelection?(): void;
     findMissing?(scope: Selection | 'library', recovery: InstancePdfRecovery): Promise<void>;
@@ -236,6 +237,10 @@ export class InstancePdfRecovery {
                 && (item.state === 'waiting' || item.state === 'downloading'))) return true;
         }
         return false;
+    }
+
+    testLibraryAccess(): void {
+        if (!this.disposed) void this.deps.testLibraryAccess?.(this).catch(() => logger('Could not start library test', 1));
     }
 
     findMissing(scope: Selection | 'library'): void {

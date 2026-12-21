@@ -217,6 +217,7 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         return fetch;
     };
     return new InstancePdfRecovery({
+        testLibraryAccess: async recovery => (await import('./libraryTest')).testLibraryAccess(recovery, library),
         getPdfs: (key, items, recovery) => getCardPdfs(key, items, recovery, library),
         closeSelection: () => library.selection?.close(),
         findMissing: (scope, recovery) => findMissing(scope, recovery, library,
