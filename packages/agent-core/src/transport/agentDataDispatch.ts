@@ -36,6 +36,8 @@ export interface AgentDataRequestContext {
     reportPhase: (phase: string) => void;
     /** The chat run the request arrived on, when this client started it. */
     run?: { runId: string; threadId: string | null };
+    /** Word reads and searches can pack their page for this socket's negotiated format. */
+    wordCitationCatalogue?: boolean;
     /**
      * Aborted when the user stops that run. A handler that keeps working past
      * its reply (a fill the run waits on) stops its work then; the backend

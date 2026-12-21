@@ -74,16 +74,24 @@ export function observeZoteroSyncIdentity() {
     };
 }
 
+/** A retained numeric ID and confirmed sync are independent parts of the handshake. */
+export function matchesZoteroInstance(instance: ZoteroInstanceWire): boolean {
+    try {
+        const { localUserKey, userID } = getZoteroUserIdentifier();
+        const confirmed = Zotero.Beaver?.account?.zoteroSyncIdentity?.confirmed(userID) ?? false;
+        return localUserKey === instance.local_user_key && userID === instance.user_id &&
+            confirmed === instance.sync_enabled;
+    } catch {
+        return false;
+    }
+}
+
 /** Watch only while a socket uses this handshake. */
 export function watchZoteroInstance(instance: ZoteroInstanceWire, changed: () => void): () => void {
     const identity = Zotero.Beaver?.account?.zoteroSyncIdentity;
     if (!identity) return () => {};
     return identity.subscribe(() => {
-        const { localUserKey, userID } = getZoteroUserIdentifier();
-        if (localUserKey !== instance.local_user_key || userID !== instance.user_id
-            || identity.confirmed(userID) !== instance.sync_enabled) {
-            changed();
-        }
+        if (!matchesZoteroInstance(instance)) changed();
     });
 }
 

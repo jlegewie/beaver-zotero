@@ -9,7 +9,7 @@
 
 import { CLIENT_FEATURES, ZOTERO_PLUGIN_CLIENT_TYPE, ZOTERO_PLUGIN_FEATURES } from '@beaver/agent-core/protocol/agentProtocol';
 import { ClientIdentity, setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
-import { buildZoteroInstanceWire, watchZoteroInstance } from './zoteroInstanceWire';
+import { buildZoteroInstanceWire, matchesZoteroInstance, watchZoteroInstance } from './zoteroInstanceWire';
 import { extractSchemaVersionsDeclaration } from './documentExtraction/shared/extractionSchemaVersions';
 import { canOpenCheckWindow } from './pdfRecovery/checkWindow';
 
@@ -25,11 +25,18 @@ function zoteroClientFeatures(): string[] {
 }
 
 function resolveZoteroClientIdentity(): ClientIdentity {
+    const account = Zotero.Beaver?.account;
+    const generation = account?.getGeneration();
+    const revocations = Zotero.Beaver?.libraryRevocations;
+    const zoteroInstance = buildZoteroInstanceWire(Zotero.Beaver?.searchableLibraryIds ?? []);
     return {
         frontendVersion: Zotero.Beaver?.pluginVersion || '',
         clientType: ZOTERO_PLUGIN_CLIENT_TYPE,
         clientFeatures: zoteroClientFeatures(),
-        zoteroInstance: buildZoteroInstanceWire(Zotero.Beaver?.searchableLibraryIds ?? []),
+        zoteroInstance,
+        isProviderCurrent: () => !!account && Zotero.Beaver?.account === account &&
+            account.getGeneration() === generation && !!Zotero.Beaver.libraryScopeInitialized &&
+            Zotero.Beaver.libraryRevocations === revocations && matchesZoteroInstance(zoteroInstance),
         extractSchemaVersions: extractSchemaVersionsDeclaration(),
     };
 }

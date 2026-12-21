@@ -33,7 +33,7 @@ import {
     type RequestKeepalive,
 } from './agentDataDispatch';
 import { getWSAuthToken } from './agentService';
-import { CLIENT_FEATURES, WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { isNotWordFeature, WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
 import { WORD_REQUEST_EVENT, WORD_RESPONSE_TYPE, wordError } from '../protocol/wordProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
@@ -43,6 +43,8 @@ import {
     withPreparedJsonEnvelope,
     type PreparedJsonMessage,
 } from './preparedJsonMessage';
+
+const GUARDED_LIBRARY_READS_FEATURE = 'guarded_library_reads_v1';
 
 /** Options for opening a provider connection. */
 export interface ProviderConnectOptions {
@@ -185,7 +187,10 @@ export class ProviderConnection {
             // Resolved fresh for this attempt (not cached) — the searchable
             // library set can change between reconnects.
             const identity = resolveClientIdentity();
-            const features = identity.clientFeatures.filter(feature => feature !== CLIENT_FEATURES.WORD_CONTEXT_V2);
+            // Only this socket's live guard can authorize the declaration.
+            const features = identity.clientFeatures.filter(feature =>
+                isNotWordFeature(feature) && feature !== GUARDED_LIBRARY_READS_FEATURE);
+            if (identity.isProviderCurrent) features.push(GUARDED_LIBRARY_READS_FEATURE);
             if (this.dataProvider?.prepare_citation_request) features.push(PREPARE_CITATION_FEATURE);
             const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
                 type: 'auth',
@@ -223,13 +228,20 @@ export class ProviderConnection {
                 this.ws = new WebSocket(wsUrl);
                 const wsInstance = this.ws;
                 const connId = ++this.connectionId;
+                // Recheck at dispatch and completion even if a host notification is delayed.
+                const current = () => {
+                    if (this.connectionId !== connId || this.ws !== wsInstance) return false;
+                    if (!identity.isProviderCurrent || identity.isProviderCurrent()) return true;
+                    this.close(1000, 'Provider identity or scope changed');
+                    return false;
+                };
 
                 wsInstance.onopen = () => {
                     logger('ProviderConnection: Connection established, sending auth message', 1);
                     // Small delay so the server completes accept() before we send
                     // (same race guard as the chat connection).
                     setTimeout(() => {
-                        if (wsInstance.readyState === WebSocket.OPEN) {
+                        if (wsInstance.readyState === WebSocket.OPEN && current()) {
                             const authMessage: WSAuthMessage = {
                                 ...authMessageBase,
                                 connect_latency_ms: Math.max(0, Date.now() - connectStartedAtMs),
@@ -256,8 +268,8 @@ export class ProviderConnection {
                     const arrivals = this.queuedMessageArrivals;
                     arrivals.push(receivedAt);
                     this.messageQueue = this.messageQueue.then(() => {
-                        if (this.connectionId !== connId || this.ws !== wsInstance) return;
-                        return this.handleMessage(parsed, receivedAt, () => finish());
+                        if (!current()) return;
+                        return this.handleMessage(parsed, receivedAt, () => finish(), current);
                     }).catch(err => {
                         logger(`ProviderConnection: Unhandled error in message queue: ${err}`, 1);
                     }).finally(() => {
@@ -508,6 +520,7 @@ export class ProviderConnection {
         message: any,
         receivedAt: number,
         onReady: () => void,
+        isCurrent?: () => boolean,
     ): Promise<void> {
         // Normally called with the event `onmessage` already parsed (and
         // acked); a raw frame is still accepted for direct dispatch.
@@ -554,9 +567,10 @@ export class ProviderConnection {
                 this.requestsServed++;
                 this.lastRequestAt = Date.now();
                 const requestConnectionId = this.connectionId;
+                const current = isCurrent ?? (() => this.connectionId === requestConnectionId);
                 const context: AgentDataRequestContext = {
                     assertCurrent: () => {
-                        if (this.connectionId !== requestConnectionId) {
+                        if (!current()) {
                             throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
                         }
                     },
@@ -568,11 +582,11 @@ export class ProviderConnection {
                     return entry.handle(event, context)
                         .then(res => {
                             keepalive.stop();
-                            if (this.connectionId === requestConnectionId) this.send(res);
+                            if (current()) this.send(res);
                         })
                         .catch(err => {
                             keepalive.stop();
-                            if (this.connectionId !== requestConnectionId) return;
+                            if (!current()) return;
                             if (eventName !== 'prepare_citation_request') {
                                 logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
                             }
@@ -580,9 +594,8 @@ export class ProviderConnection {
                         });
                 };
                 if (entry.serialize) {
-                    const actionConnId = this.connectionId;
                     this.actionExecutionQueue = this.actionExecutionQueue.then(() => {
-                        if (this.connectionId !== actionConnId) {
+                        if (!current()) {
                             keepalive.stop();
                             return;
                         }

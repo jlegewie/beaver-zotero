@@ -507,7 +507,7 @@ export async function handleZoteroDocumentRequest(
             ),
             'zotero_item_lookup',
         );
-        if (!item) {
+        if (!item || item.deleted) {
             return errorResponse(
                 `Attachment does not exist in user's library: ${requestKey}`,
                 'not_found',
