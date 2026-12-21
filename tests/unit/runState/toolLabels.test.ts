@@ -14,6 +14,14 @@ function toolCall(overrides: Partial<ToolCallPart> = {}): ToolCallPart {
 }
 
 describe('getToolCallLabel', () => {
+    it.each([
+        ['word_read', 'Reading Word document'],
+        ['word_search', 'Searching Word document'],
+    ])('names %s without including manuscript text or handles', (tool_name, label) => {
+        const part = toolCall({ tool_name, args: { handle: 'p1', query: 'sample query' } });
+        expect(getToolCallLabel(part, 'completed')).toBe(label);
+    });
+
     it('names underline annotation calls by their style', () => {
         const call = (args: Record<string, unknown>) => toolCall({ tool_name: 'create_highlight_annotations', args });
 

@@ -6,14 +6,13 @@ import { Getter } from 'jotai';
 import { NoteState, ReaderState } from '@beaver/agent-core/types/attachments/apiTypes';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import {
-    ApplicationStateInput,
+    ZoteroApplicationStateInput,
     ClientContextInput,
     LibraryContextInput,
     CurrentCollection,
     CurrentLibrary,
     CurrentSavedSearch,
     CurrentSpecialCollection,
-    IndexingStatus,
     SpecialCollectionType,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { currentReaderAttachmentAtom, stagedReaderActionContextAtom } from './messageComposition';
@@ -39,10 +38,8 @@ import { excludedLibraryIdsAtom, libraryScopeInitializedAtom, searchableLibraryI
 import { ProcessingMode } from '@beaver/agent-core/types/profile';
 import { isLibraryTabAtom } from './ui';
 import { embeddingIndexStateAtom } from './embeddingIndex';
-import { BeaverDB } from '../../src/services/database';
-import { EmbeddingIndexer } from '../../src/services/embeddingIndexer';
+import { getIndexingStatus } from '../../src/services/agentDataProvider/indexingStatus';
 import { getLibrarySummaries } from '../../src/services/agentDataProvider/libraryCounts';
-import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
  * Maximum number of selected library items included in `library_selection`.
@@ -123,7 +120,7 @@ export function getNoteState(get: Getter, searchableLibraryIds: Set<number>): No
 }
 
 /** Capture the visible view and selection before any asynchronous counts. */
-export async function buildZoteroApplicationState(get: Getter): Promise<ApplicationStateInput> {
+export async function buildZoteroApplicationState(get: Getter): Promise<ZoteroApplicationStateInput> {
     // Nothing identifying an excluded library (name, id, contents) may appear
     // in application state; only flags saying that one is open or selected.
     const contextWindow = getContextWindow();
@@ -403,59 +400,7 @@ async function buildLibraryContext(get: Getter): Promise<LibraryContextInput> {
 
     const indexState = get(processingModeAtom) !== ProcessingMode.BACKEND ? get(embeddingIndexStateAtom) : undefined;
     const libraries = await getLibrarySummaries(searchableLibraryIds);
-    if (libraries?.length === 0) return { libraries };
-
-    let indexingStatus: IndexingStatus | undefined;
-    if (indexState) {
-        let isComplete: boolean;
-        if (indexState.phase === 'incremental') {
-            isComplete = true;
-        } else if (!libraries) {
-            // Without a live scope only the indexer's own progress is known.
-            if (!(indexState.totalItems > indexState.indexedItems)) return {};
-            isComplete = false;
-        } else {
-            try {
-                const db = Zotero.Beaver?.db as BeaverDB | undefined;
-                if (db) {
-                    const indexer = new EmbeddingIndexer(db);
-                    let allUpToDate = true;
-                    for (const { library_id: libId } of libraries) {
-                        const diffCheck = await indexer.shouldRunFullDiff(libId);
-                        if (diffCheck.needsDiff) {
-                            logger(`indexing_status: library ${libId} not complete: ${diffCheck.reason}`, 4);
-                            allUpToDate = false;
-                            break;
-                        }
-                    }
-                    isComplete = allUpToDate;
-                } else {
-                    isComplete = false;
-                }
-            } catch (err) {
-                logger(`indexing_status: state probe failed: ${err}`, 2);
-                isComplete = false;
-            }
-        }
-
-        let percentComplete: number | undefined;
-        let totalItems: number | undefined;
-        let itemsPending: number | undefined;
-        if (!isComplete && indexState.totalItems > 0) {
-            percentComplete = Math.min(100, Math.max(0, Math.round((indexState.indexedItems / indexState.totalItems) * 100)));
-            totalItems = indexState.totalItems;
-            itemsPending = Math.max(0, indexState.totalItems - indexState.indexedItems);
-        }
-
-        indexingStatus = {
-            is_complete: isComplete,
-            ...(!isComplete && percentComplete !== undefined ? { percent_complete: percentComplete } : {}),
-            ...(!isComplete && totalItems !== undefined ? { total_items: totalItems } : {}),
-            ...(!isComplete && itemsPending !== undefined && itemsPending > 0 ? { items_pending: itemsPending } : {}),
-            ...(indexState.failedItems > 0 ? { items_failed: indexState.failedItems } : {}),
-        };
-    }
-
+    const indexingStatus = await getIndexingStatus(libraries, indexState);
     return {
         ...(libraries !== undefined && { libraries }),
         ...(indexingStatus && { indexing_status: indexingStatus }),
@@ -482,7 +427,7 @@ function getSystemTimeZone(): string | undefined {
 }
 
 interface PromptContext {
-    application_state: ApplicationStateInput;
+    application_state: ZoteroApplicationStateInput;
     library_context: LibraryContextInput;
     client_context: ClientContextInput;
 }

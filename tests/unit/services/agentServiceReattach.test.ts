@@ -233,6 +233,50 @@ describe('AgentService run reattach', () => {
         vi.useRealTimers();
     });
 
+    it('does not transfer Word document access or cached passages to a reattached socket', async () => {
+        const session_id = 'ba5adc23-71ef-42f0-ba34-adbc4c70c988';
+        const read = {
+            event: 'word_request', request_id: 'read', op: 'word_read',
+            params: { session_id, run_id: RUN_ID, handle: 'p1' },
+        };
+        const handle = vi.fn().mockResolvedValue({
+            type: 'word_response', request_id: 'read', op: 'word_read',
+            data: { session_id, paragraphs: [{ id: 'p1', text: 'private' }], remaining: 0 },
+        });
+        const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+        const features = ['run_reattach', 'word_context_v2'];
+        setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures: features }));
+        const ready = { ...READY_WITH_REATTACH, supports_word_context: true, supports_prompt_context: true };
+        const connecting = service.connect({
+            ...CHAT_REQUEST,
+            user_prompt: {
+                content: 'Question', application_state: { kind: 'word', change_tracking_mode: 'Off' },
+                document: {
+                    kind: 'word', session_id, revision: '795d5df4-68f3-4c0c-bc35-581f753ce512',
+                    first_paragraph_id: 'p1', paragraph_count: 1, word_count: 1, citation_count: 0,
+                    incomplete_fields: false, headings: [],
+                },
+            },
+        }, createCallbacks(), '1', 'word-addin', features);
+        const first = await acceptNextSocket(ready);
+        await connecting;
+        first.emitMessage({ event: 'request_ack', run_id: RUN_ID, reattach_token: TOKEN, seq: 1 });
+        first.emitMessage(read);
+        await flush();
+        expect(first.sentOfType('word_response')[0].data.paragraphs[0].text).toBe('private');
+        first.emitClose(1006);
+
+        const { socket: second, loop } = await reattach(service, ready);
+        expect(await loop).toBe('connected');
+        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
+        second.emitMessage(read);
+        await flush();
+        expect(second.sentOfType('word_response')).toMatchObject([{ error_code: 'access_denied' }]);
+        expect(JSON.stringify(second.sent())).not.toContain('private');
+        expect(handle).toHaveBeenCalledOnce();
+        service.close();
+    });
+
     it('reattaches with fresh Zotero identity and never resends the chat after an account change', async () => {
         const service = new AgentService('https://api.example.com', {});
         const callbacks = createCallbacks();

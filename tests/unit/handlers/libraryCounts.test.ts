@@ -5,11 +5,17 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getLibraryRevocations: vi.fn(() => 0),
     getSearchableLibraryIds: vi.fn(),
     isLibraryAccessReady: vi.fn(() => true),
 }));
 
-import { getSearchableLibraryIds, isLibraryAccessReady } from '../../../src/services/agentDataProvider/utils';
+const diffCheck = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/services/embeddingIndexer', () => ({
+    EmbeddingIndexer: class { shouldRunFullDiff = diffCheck; },
+}));
+
+import { getLibraryRevocations, getSearchableLibraryIds, isLibraryAccessReady } from '../../../src/services/agentDataProvider/utils';
 import { handleListLibrariesRequest } from '../../../src/services/agentDataProvider/handleListLibrariesRequest';
 import { getLibrarySummaries } from '../../../src/services/agentDataProvider/libraryCounts';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -246,6 +252,32 @@ describe('handleListLibrariesRequest', () => {
             if (!isVersionQuery(sql)) options.onRow(rowWithCount(0));
         }) };
         zotero.Tags = { getColors: () => new Map() };
+    });
+
+    it('reports live index progress and probes only listed libraries', async ({ onTestFinished }) => {
+        const original = Zotero.Beaver;
+        onTestFinished(() => { (Zotero as any).Beaver = original; });
+        const state = { phase: 'initial', totalItems: 4, indexedItems: 3, failedItems: 1 };
+        (Zotero as any).Beaver = { db: {}, background: { getSnapshot: () => state } };
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }, { libraryID: 3 }]);
+        diffCheck.mockResolvedValue({ needsDiff: true });
+        await expect(handleListLibrariesRequest(request)).resolves.toMatchObject({
+            libraries: [{ library_id: 1 }],
+            indexing_status: { is_complete: false, percent_complete: 75, total_items: 4, items_pending: 1, items_failed: 1 },
+        });
+        expect(diffCheck.mock.calls).toEqual([[1]]);
+        state.phase = 'incremental';
+        await expect(handleListLibrariesRequest(request)).resolves.toMatchObject({
+            indexing_status: { is_complete: true, items_failed: 1 },
+        });
+        getAllLibraries.mockReturnValue([{ libraryID: 3 }]);
+        expect(await handleListLibrariesRequest(request)).not.toHaveProperty('indexing_status');
+    });
+
+    it('discards the listing and progress when access was revoked during the read', async () => {
+        getAllLibraries.mockReturnValue([{ libraryID: 1 }]);
+        vi.mocked(getLibraryRevocations).mockReturnValueOnce(0).mockReturnValueOnce(1);
+        await expect(handleListLibrariesRequest(request)).resolves.toEqual(failed);
     });
 
     it('reports a failed count as list_failed even when other libraries can be summarized', async () => {

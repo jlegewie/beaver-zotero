@@ -147,7 +147,8 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     view: 'Viewing',
 
     // Word document tools (served by the Word add-in)
-    read_word_document: 'Reading document',
+    word_read: 'Reading Word document',
+    word_search: 'Searching Word document',
 
     // Extract tool
     extract: 'Extracting',

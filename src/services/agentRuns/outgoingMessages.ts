@@ -187,7 +187,7 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
             // A table is the Zotero item its key names: `<library ref>-<item key>`.
             const split = attachment.reference.key.lastIndexOf('-');
             if (split > 0) addItem({ library_ref: attachment.reference.key.slice(0, split) }, attachment.reference.key.slice(split + 1));
-        } else addItem(attachment, attachment.zotero_key);
+        } else if (attachment.type !== 'word_selection') addItem(attachment, attachment.zotero_key);
     }
     return {
         content: prompt.content ?? '',

@@ -37,6 +37,8 @@ export interface WSBaseEvent {
 /** Ready event sent after connection validation completes */
 export interface WSReadyEvent extends WSBaseEvent {
     thread_admission_version?: number;
+    /** Negotiated on the Word pane's chat connection only. */
+    supports_word_context?: boolean;
     event: 'ready';
     /** Reads library_context and client_context directly from the prompt. */
     supports_prompt_context?: boolean;
@@ -2517,6 +2519,7 @@ export interface LibraryScopeVersions {
 export interface WSListLibrariesResponse {
     type: 'list_libraries';
     request_id: string;
+    indexing_status?: IndexingStatus;
     libraries: LibrarySummary[];
     total_count: number;
     error?: string | null;
@@ -3127,6 +3130,7 @@ export type WSEvent =
     | WSRetryEvent
     | WSAgentActionsEvent
     | WSMissingZoteroDataEvent
+    | import('./wordProtocol').WSWordRequest
     | WSZoteroDocumentRequest
     | WSZoteroAttachmentPageImagesRequest
     | WSZoteroAttachmentImageRequest
@@ -3268,6 +3272,7 @@ export interface ZoteroInstanceWire {
  * values MUST match the backend's `FEAT_*` constants exactly.
  */
 export const CLIENT_FEATURES = {
+    WORD_CONTEXT_V2: 'word_context_v2',
     ZOTERO_DUPLICATES: 'zotero_duplicates',
     LIBRARY_MANAGEMENT: 'library_management',
     MANAGE_LIBRARY_STRUCTURE: 'manage_library_structure',
@@ -3579,7 +3584,8 @@ export const ZOTERO_AGENT_NAME = 'beaver';
  * Features the current Zotero plugin build always declares in the auth
  * handshake.
  */
-export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES);
+export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES)
+    .filter(feature => feature !== CLIENT_FEATURES.WORD_CONTEXT_V2);
 
 /** Current library context for application state */
 export interface CurrentLibrary {
@@ -3692,8 +3698,10 @@ export interface CurrentSpecialCollection {
     note_count?: number;
 }
 
+export type ApplicationStateInput = ZoteroApplicationStateInput | import('./wordProtocol').WordState;
+
 /** Zotero UI state captured when the message was composed. */
-export interface ApplicationStateInput {
+export interface ZoteroApplicationStateInput {
     kind: 'zotero';
     /** Current application view ('library', 'file_reader', 'note_editor', or 'table') */
     current_view: 'library' | 'file_reader' | 'note_editor' | 'table';
@@ -3895,6 +3903,7 @@ export interface AgentRunRequest {
 export interface WSReadyData {
     supportsPromptContext?: boolean;
     thread_admission_version?: number;
+    supports_word_context?: boolean;
     subscriptionStatus: SubscriptionStatus;
     processingMode: ProcessingMode;
     indexingComplete: boolean;

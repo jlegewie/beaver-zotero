@@ -146,10 +146,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // (`threadService`, `agentActionQueue`, `attachmentLimits`). Everything else in
 // transport/ is reached from one of them.
 //
-// `protocol/wordProtocol.ts` is a root for the same reason: it declares the op
-// envelope a Word client serves and the backend mirrors, so nothing inside the
-// package imports it.
-//
 // The run-state roots follow the same rule: each is a leaf a client calls to
 // turn an agent run into render state, and nothing else in the package imports
 // them. `run-state/atoms.ts` is deliberately absent — `toolLabels` imports it,
@@ -188,7 +184,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 const entryPaths = [
   "src/globals.d.ts",
   "src/protocol/agentProtocol.ts",
-  "src/protocol/wordProtocol.ts",
   "src/transport/providerConnection.ts",
   "src/transport/connectWithRetry.ts",
   "src/transport/threadService.ts",
