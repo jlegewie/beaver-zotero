@@ -218,6 +218,7 @@ export function buildAnalysisFromDoc(
         detectPageSequences: opts.detectPageSequences,
         marginTextRows: preset.marginTextRows,
         pageNumberRuns: preset.pageNumberRuns,
+        runningHeads: preset.runningHeads,
     });
     const analysisMs = performance.now() - tAnalysisStart;
     StyleAnalyzer.logStyleProfile(styleProfile);

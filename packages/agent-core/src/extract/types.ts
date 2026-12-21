@@ -722,6 +722,18 @@ export interface MarginElement {
      * left zone's numerals for manuscript line numbering.
      */
     leftCorner?: boolean;
+    /**
+     * A header (footer) row set further from the text below (above) it than
+     * that text's own line spacing: apart from the body like a running head,
+     * not one of a paragraph's lines. Collected with running heads on
+     * (`MarginAnalysis.runningHeads`).
+     */
+    apart?: boolean;
+    /**
+     * In its zone only across the zone's edge (running heads on): its box
+     * reaches past the edge. Such rows repeat only with each other.
+     */
+    acrossEdge?: boolean;
 }
 
 /**
@@ -734,6 +746,12 @@ export interface MarginAnalysis {
     counts: Record<MarginPosition, number>;
     /** Number of pages analysed, including pages with no margin elements. */
     pageCount?: number;
+    /**
+     * Collected with running heads on (`PdfExtractionPreset.runningHeads`):
+     * header rows reaching past the zone's edge count, and rows carry
+     * `apart`. Removal and filtering follow it.
+     */
+    runningHeads?: boolean;
 }
 
 /**
@@ -747,7 +765,7 @@ export interface RemovalCandidate {
     /** Page indices where this text appears */
     pageIndices: number[];
     /** Reason for removal */
-    reason: "repeat" | "page_number" | "identifier";
+    reason: "repeat" | "page_number" | "identifier" | "running_head";
     /** Which margin zone */
     position: MarginPosition;
 }
@@ -762,6 +780,20 @@ export interface MarginRemovalResult {
     textsToRemove: Set<string>;
     /** Map of pageIndex -> set of texts to remove on that page */
     removalsByPage: Map<number, Set<string>>;
+    /** Computed from an analysis with running heads on (`MarginAnalysis.runningHeads`). */
+    runningHeads?: boolean;
+    /**
+     * Running heads found by their place rather than their text (candidates
+     * with reason `running_head`), as page index -> their boxes. Only the row
+     * at that place is removed: the same text elsewhere on the page stays.
+     */
+    runningHeadBoxes?: Map<number, BoundingBox[]>;
+    /**
+     * `pageIndex|position|text` of every text removal (running heads on): a row
+     * in a zone only across its edge is removed only for a removal found in
+     * that zone on that page.
+     */
+    removalPlaces?: Set<string>;
 }
 
 // ============================================================================

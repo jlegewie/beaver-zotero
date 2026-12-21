@@ -58,6 +58,11 @@ export interface PageAnalysisContextInput {
      * (`PdfExtractionPreset.pageNumberRuns`). Defaults to the current schema's.
      */
     pageNumberRuns?: boolean;
+    /**
+     * Read running heads that change from page to page
+     * (`PdfExtractionPreset.runningHeads`). Defaults to the current schema's.
+     */
+    runningHeads?: boolean;
 }
 
 export interface PageAnalysisContext {
@@ -94,6 +99,7 @@ export function buildPageAnalysisContext(
         detectPageSequences = true,
         marginTextRows = CURRENT_PDF_EXTRACTION_PRESET.marginTextRows,
         pageNumberRuns = CURRENT_PDF_EXTRACTION_PRESET.pageNumberRuns,
+        runningHeads = CURRENT_PDF_EXTRACTION_PRESET.runningHeads,
     } = input;
 
     const styleProfile = new StyleAnalyzer().analyze(pages, 4, 0.15, 0);
@@ -102,6 +108,7 @@ export function buildPageAnalysisContext(
         pages,
         marginZone,
         marginTextRows,
+        runningHeads,
     );
     const marginRemoval = MarginFilter.identifyElementsToRemove(
         marginAnalysis,

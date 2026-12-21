@@ -96,6 +96,12 @@ export interface FilteredParagraphContext {
      * `marginTextRows` when omitted.
      */
     marginProseRows?: boolean;
+    /**
+     * Read running heads that change from page to page when computing a
+     * missing `marginRemoval` (`PdfExtractionPreset.runningHeads`). Defaults to
+     * the current schema's.
+     */
+    runningHeads?: boolean;
     /** Forwarded to `detectParagraphs`. */
     paragraphSettings?: ParagraphDetectionSettings;
     /**
@@ -270,6 +276,7 @@ export function detectFilteredParagraphs(
             repeatThreshold: ctx.repeatThreshold,
             detectPageSequences: ctx.detectPageSequences,
             marginTextRows,
+            runningHeads: ctx.runningHeads,
         });
         analysisContextMs = performance.now() - tAnalysis;
         styleProfile = styleProfile ?? computed.styleProfile;
@@ -529,7 +536,7 @@ export function marginFilteredLines(
     for (const block of rotated.blocks) {
         if (block.type !== "text") continue;
         for (const line of block.lines ?? []) {
-            const position = MarginFilter.getMarginPosition(line.bbox, rotated.width, rotated.height, marginZone);
+            const position = MarginFilter.getMarginPosition(line.bbox, rotated.width, rotated.height, marginZone, ctx.marginRemoval.runningHeads);
             if (position !== "top" && position !== "bottom") kept.add(line);
         }
     }
@@ -562,7 +569,7 @@ export function numberedRunningLines(page: RawPageData, analysis: MarginAnalysis
         for (const block of page.blocks) {
             if (block.type !== "text") continue;
             for (const line of block.lines ?? []) {
-                if (!line.text.trim() || MarginFilter.getMarginPosition(line.bbox, page.width, page.height, marginZone) !== position) continue;
+                if (!line.text.trim() || MarginFilter.getMarginPosition(line.bbox, page.width, page.height, marginZone, analysis.runningHeads) !== position) continue;
                 if (numbered.has(runningLineShape(line.text).key)) found.add(line);
             }
         }
@@ -675,7 +682,7 @@ export function runningMarginLines(
     const band = (line: RawLine) => line.bbox.t < zone.top || line.bbox.b > page.height - zone.bottom;
     const lines = page.blocks.flatMap((b) => (b.type === "text" ? (b.lines ?? []).filter(band) : []));
     const bandPage: RawPageData = { ...page, blocks: lines.length ? [{ type: "text", bbox: lines[0].bbox, lines }] : [] };
-    const texts = MarginFilter.marginTexts(bandPage, zone, ctx.marginTextRows ?? CURRENT_PDF_EXTRACTION_PRESET.marginTextRows);
+    const texts = MarginFilter.marginTexts(bandPage, zone, ctx.marginTextRows ?? CURRENT_PDF_EXTRACTION_PRESET.marginTextRows, ctx.marginAnalysis.runningHeads === true);
     for (const position of ["top", "bottom"] as const) {
         if (!exact[position].size && !numbered[position].size) continue;
         const found = texts.filter((t) => {

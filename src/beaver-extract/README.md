@@ -308,7 +308,15 @@ DEFAULT_MARGIN_ZONE = { left: 60, top: 80, right: 60, bottom: 80 }
    - Verify strictly increasing sequence that, in schema 5, advances with
      the pages; only each page's own number is removed (a contents page
      keeps its page references)
-5. Log what was removed
+5. Running heads (schema 5, `runningHeads`):
+   - a header row whose box reaches past the zone's edge counts when it
+     starts in the zone with its middle there, stands apart from the body
+     and is set at text size; such rows repeat only with each other, on at
+     least three pages
+   - header lines carrying their own page number ("xiv Preface", "22
+     Tensors") are removed where that number steps with the pages and the
+     text recurs; they are removed by their place, not their text
+6. Log what was removed
 ```
 
 **Why both?** Simple filtering catches outliers; smart filtering removes repeating elements even if they vary slightly.

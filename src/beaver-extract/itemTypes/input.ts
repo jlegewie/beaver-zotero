@@ -73,11 +73,16 @@ export function repeatKey(text: string): string {
     return key.trim();
 }
 
-/** Pages on which each margin text occurs (`repeatKey`). */
+/**
+ * Pages on which each margin text occurs (`repeatKey`). Rows read only across
+ * the header zone's edge (`MarginElement.acrossEdge`) don't count: the model
+ * was trained on margin texts entirely in a zone.
+ */
 function marginTextPages(analysis: MarginAnalysis): Map<string, Set<number>> {
     const pages = new Map<string, Set<number>>();
     for (const elements of analysis.elements.values()) {
         for (const element of elements) {
+            if (element.acrossEdge) continue;
             const key = repeatKey(element.text);
             if (!key) continue;
             const set = pages.get(key) ?? new Set<number>();

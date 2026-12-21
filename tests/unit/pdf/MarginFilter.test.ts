@@ -16,6 +16,7 @@ import {
     parseCounter,
     parsePrefixedFolio,
     spacedRowNumber,
+    splitEdgeFolio,
 } from "../../../src/beaver-extract/MarginFilter";
 import {
     bboxFromXYWH,
@@ -2713,7 +2714,8 @@ describe("page numbers that advance with the pages (PDF schema 5)", () => {
 
     function removed(pageNumberRuns: boolean): string[] {
         const removal = MarginFilter.identifyElementsToRemove(
-            MarginFilter.collectMarginElements(buildPages(), zone),
+            // Schema 4 has neither page-number runs nor running heads.
+            MarginFilter.collectMarginElements(buildPages(), zone, true, pageNumberRuns),
             3,
             true,
             pageNumberRuns,
@@ -2727,5 +2729,221 @@ describe("page numbers that advance with the pages (PDF schema 5)", () => {
 
     it("removes every number of the zone with page-number runs off (PDF schema 4)", () => {
         expect(removed(false)).toEqual(["102", "137", "9", "93", "95"]);
+    });
+});
+
+describe("running heads that change from page to page (PDF schema 5)", () => {
+    const margins = { left: 25, top: 40, right: 25, bottom: 40 };
+    const zone = { left: 60, top: 80, right: 60, bottom: 80 };
+    const line = (text: string, x: number, y: number, w = text.length * 5) =>
+        makeStyledLine(text, x, y, w, "Times-Roman", 10);
+    /** Rows of a paragraph 12pt apart from `y` (line boxes are 9pt tall). */
+    const paragraph = (y: number, pageIndex: number, rows = 4) =>
+        Array.from({ length: rows }, (_, k) => line(`Row ${k} of the body text on page ${pageIndex}, which runs across`, 72, y + 12 * k, 460));
+
+    function buildPages(top: (pageIndex: number) => RawLine[], count = 6, bodyTop = 100): RawPageData[] {
+        return Array.from({ length: count }, (_, pageIndex) => ({
+            ...makePageWithLines([...top(pageIndex), ...paragraph(bodyTop, pageIndex)]),
+            pageIndex,
+            pageNumber: pageIndex + 1,
+        }));
+    }
+
+    function analyze(pages: RawPageData[], runningHeads = true): MarginRemovalResult {
+        return MarginFilter.identifyElementsToRemove(
+            MarginFilter.collectMarginElements(pages, zone, true, runningHeads),
+            3,
+        );
+    }
+
+    function keptText(page: RawPageData, removal: MarginRemovalResult): string[] {
+        return MarginFilter.filterPageWithSmartRemoval(page, margins, zone, removal)
+            .blocks.flatMap((b) => (b.lines ?? []).map((l) => l.text.trim()))
+            .filter((text) => !text.startsWith("Row "));
+    }
+
+    it("counts a row as in the header zone when it starts there and its middle is there", () => {
+        const box = bboxFromXYWH(100, 74, 200, 9, "top-left");
+        expect(MarginFilter.getMarginPosition(box, PAGE_W, PAGE_H, zone)).toBeNull();
+        expect(MarginFilter.getMarginPosition(box, PAGE_W, PAGE_H, zone, true)).toBe("top");
+        const lower = bboxFromXYWH(100, 77, 200, 9, "top-left");
+        expect(MarginFilter.getMarginPosition(lower, PAGE_W, PAGE_H, zone, true)).toBeNull();
+    });
+
+    it("removes a running head whose line box reaches past the header zone", () => {
+        const pages = buildPages(() => [line("The Public and Its Policies", 200, 74)]);
+        const removal = analyze(pages);
+        expect(removal.runningHeads).toBe(true);
+        for (const page of pages) expect(keptText(page, removal)).toEqual([]);
+        // Schema 4 reads only rows entirely in the zone.
+        const schema4 = analyze(pages, false);
+        expect(keptText(pages[2], schema4)).toEqual(["The Public and Its Policies"]);
+    });
+
+    it("keeps a repeated first body row that reaches past the header zone", () => {
+        // The paragraph's next row follows at its line spacing, so the row
+        // does not stand apart.
+        const pages = buildPages(() => [line("Continued from the previous page", 72, 74, 460)], 6, 86);
+        const removal = analyze(pages);
+        expect(removal.candidates).toEqual([]);
+        expect(keptText(pages[1], removal)).toEqual(["Continued from the previous page"]);
+    });
+
+    it("does not count a running head's word across the zone edge toward the body's", () => {
+        // A word-split PDF: "2000" is a word of the running head (reaching past
+        // the zone's edge) on two pages, and of the first body row on another.
+        const pages = buildPages((pageIndex) => (pageIndex === 1
+            ? [line("2000", 194, 64), line("The most read article during", 72, 64, 110)]
+            : [line("Scientometrics", 200, 74), line("2000", 300, 74)]), 3);
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toContain("2000");
+    });
+
+    it("does not read a display-size chapter number across the header zone's edge", () => {
+        // A 40pt "4" opening a chapter, its box from 60 to 100; the page
+        // numbers are the footer's.
+        const pages = Array.from({ length: 6 }, (_, pageIndex) => ({
+            ...makePageWithLines([
+                ...(pageIndex === 0 ? [{ ...makeStyledLine("4", 44, 60, 26, "Times-Roman", 40), bbox: bboxFromXYWH(44, 60, 26, 40, "top-left") }] : []),
+                ...paragraph(110, pageIndex),
+                line(`${pageIndex + 4}`, 300, 750, 6),
+            ]),
+            pageIndex,
+            pageNumber: pageIndex + 1,
+        }));
+        const analysis = MarginFilter.collectMarginElements(pages, zone, true, true);
+        expect(analysis.elements.get("top")!.map((el) => el.text)).toEqual([]);
+        expect(keptText(pages[0], analyze(pages))).toEqual(["4"]);
+    });
+
+    it("needs three pages for a repeat across the header zone's edge, also in a short document", () => {
+        // A five-page paper repeats its "Method" heading on two pages; the
+        // short-document threshold is two.
+        const pages = buildPages((pageIndex) => (pageIndex === 1 || pageIndex === 3 ? [line("Method", 72, 74)] : []), 5);
+        const removal = MarginFilter.identifyElementsToRemove(
+            MarginFilter.collectMarginElements(pages, zone, true, true),
+            getEffectiveRepeatThreshold({ totalPageCount: 5, analysisPageCount: 5 }),
+        );
+        expect(keptText(pages[3], removal)).toEqual(["Method"]);
+    });
+
+    it("keeps a caption's first line that reaches past the header zone on several pages", () => {
+        // MuPDF splits the caption's label from its text: one joined row, read
+        // with its numbers aside.
+        const pages = buildPages((pageIndex) => [
+            line(`Table ${pageIndex + 1}.`, 72, 74, 40),
+            line("Estimated positions of parties", 113, 74, 150),
+        ]);
+        const removal = analyze(pages);
+        expect(keptText(pages[2], removal)).toEqual(["Table 3.", "Estimated positions of parties"]);
+    });
+
+    it("keeps a lone lowercase word that reaches past the header zone", () => {
+        const pages = buildPages(() => [line("the", 72, 74)]);
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toEqual(["the"]);
+    });
+
+    it("keeps a heading set beside the page number", () => {
+        const titles = ["Introduction", "Background", "Methods", "Results", "Discussion", "References"];
+        const pages = buildPages((pageIndex) => [
+            line(`${pageIndex + 20}`, 520, 40, 12),
+            line(titles[pageIndex], 200, 40),
+        ]);
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toEqual(["Background"]);
+    });
+
+    it("does not take a footer's page number for a number in the header", () => {
+        // "2 Background": the section number reaches past the header zone's
+        // edge; the page number "2" is the footer's.
+        const pages = Array.from({ length: 6 }, (_, pageIndex) => ({
+            ...makePageWithLines([
+                ...(pageIndex === 1 ? [line("2", 72, 74, 8), line("Background", 96, 74)] : []),
+                ...paragraph(100, pageIndex),
+                line(`${pageIndex + 1}`, 300, 750, 6),
+            ]),
+            pageIndex,
+            pageNumber: pageIndex + 1,
+        }));
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toEqual(["2", "Background"]);
+    });
+
+    it("keeps a body row set beside the page number in the header zone", () => {
+        const pages = buildPages((pageIndex) => [
+            line(`${pageIndex + 20}`, 540, 48, 12),
+            line(`An opening row of the body on page ${pageIndex}`, 72, 48, 400),
+        ], 6, 60);
+        const removal = analyze(pages);
+        expect(removal.candidates.map((c) => c.reason)).not.toContain("running_head");
+        expect(keptText(pages[1], removal)).toEqual(["An opening row of the body on page 1"]);
+    });
+
+    it("leaves text on the page number's row in the footer zone", () => {
+        const notes = ["1 See Smith.", "2 See Jones.", "3 See Brown.", "4 See Green.", "5 See White.", "6 See Black."];
+        const pages = Array.from({ length: 6 }, (_, pageIndex) => ({
+            ...makePageWithLines([
+                ...paragraph(100, pageIndex),
+                line(notes[pageIndex], 72, 750),
+                line(`${pageIndex + 20}`, 540, 750, 12),
+            ]),
+            pageIndex,
+            pageNumber: pageIndex + 1,
+        }));
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toEqual(["2 See Jones."]);
+    });
+
+    it("removes lines that carry a page number stepping with the pages", () => {
+        const numbers = ["xi", "xii", "xiii", "xiv", "xv", "xvi"];
+        const heads = numbers.map((n, k) => (k % 2 === 0 ? `Contributors ${n}` : `${n}    Contributors`));
+        const pages = buildPages((pageIndex) => [line(heads[pageIndex], 200, 40)]);
+        // The text changes with the number: no repeat removes it.
+        expect(analyze(pages, false).candidates).toEqual([]);
+        const removal = analyze(pages);
+        for (const page of pages) expect(keptText(page, removal)).toEqual([]);
+    });
+
+    it("keeps numbered entries at the top of the page whose text never recurs", () => {
+        const topics = ["apples", "pears", "plums", "figs", "dates", "limes"];
+        const pages = buildPages((pageIndex) => [line(`${pageIndex + 5} Notes on ${topics[pageIndex]}`, 72, 40)]);
+        const removal = analyze(pages);
+        expect(keptText(pages[2], removal)).toEqual(["7 Notes on plums"]);
+    });
+
+    it("keeps numbered captions at the top of the page", () => {
+        // "Exhibit 3" on page 2, "Exhibit 4" on page 3: the number steps with
+        // the pages, and some sit on the page number's row.
+        const pages = buildPages((pageIndex) => [
+            line(`${pageIndex + 20}`, 520, 40, 12),
+            line(`Exhibit ${pageIndex + 1}`, 200, 40),
+        ]);
+        const removal = analyze(pages);
+        expect(keptText(pages[2], removal)).toEqual(["Exhibit 3"]);
+    });
+
+    it("keeps a web address that reaches past the header zone", () => {
+        const pages = buildPages((pageIndex) =>
+            pageIndex === 1 ? [line("https://github.com/example/project", 72, 74)] : []);
+        const removal = analyze(pages);
+        expect(keptText(pages[1], removal)).toEqual(["https://github.com/example/project"]);
+    });
+});
+
+describe("splitEdgeFolio", () => {
+    it.each([
+        ["xiv Preface", { value: 14, roman: true, title: "preface" }],
+        ["Notes on Contributors xiii", { value: 13, roman: true, title: "notes on contributors" }],
+        ["22 Tensors", { value: 22, roman: false, title: "tensors" }],
+        ["24 | Author Name", { value: 24, roman: false, title: "author name" }],
+        ["Contributors    \u00adxiii", { value: 13, roman: true, title: "contributors" }],
+        ["94 • GLOSSARY", { value: 94, roman: false, title: "glossary" }],
+    ])("reads %j", (text, expected) => {
+        expect(splitEdgeFolio(text)).toEqual(expected);
+    });
+
+    it.each(["2. Data and Measurement", "Chapter", "12 34", "mix of things"])("finds no page number in %j", (text) => {
+        expect(splitEdgeFolio(text)).toBeNull();
     });
 });

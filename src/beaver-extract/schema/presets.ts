@@ -88,6 +88,14 @@ export interface PdfExtractionPreset {
      */
     pageNumberRuns: boolean;
     /**
+     * Smart margin removal reads more running heads: a header row whose line
+     * box reaches past the zone's edge counts when most of it lies inside, and
+     * a header line that carries its own page number ("xiv Preface", "22
+     * Tensors") is removed where that number steps with the pages. See
+     * `MarginFilter.collectMarginElements` and `identifyElementsToRemove`.
+     */
+    runningHeads: boolean;
+    /**
      * Line detection reads each raw line in one column only, so text inside
      * two overlapping column boxes is not emitted twice
      * (`ParagraphDetectionSettings.exclusiveColumnLines`).
@@ -138,8 +146,8 @@ export interface PdfExtractionPreset {
 }
 
 const PDF_EXTRACTION_PRESETS: Record<string, PdfExtractionPreset> = {
-    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false },
-    "5": { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true },
+    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, runningHeads: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false },
+    "5": { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, runningHeads: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true },
 };
 
 /** Preset for a PDF schema version, or `undefined` when it can't be produced. */

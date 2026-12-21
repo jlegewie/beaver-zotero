@@ -34,6 +34,7 @@ import type {
     LayoutAnalysisResult,
     MarginPosition,
     InternalProcessedPage,
+    RemovalCandidate,
     SentenceItem,
 } from "@beaver/agent-core/extract/types";
 import type { PageSentenceResult } from "../ParagraphSentenceMapper";
@@ -685,7 +686,7 @@ export function buildMarginsOverlayFromAnalysis(
     let keptInZoneCount = 0;
     const pageRemovals = removal.removalsByPage.get(pageIndex) ?? new Set();
 
-    const reasonByText = new Map<string, "page_number" | "repeat" | "identifier">();
+    const reasonByText = new Map<string, RemovalCandidate["reason"]>();
     for (const c of removal.candidates) {
         if (c.pageIndices.includes(pageIndex)) {
             reasonByText.set(c.text, c.reason);
@@ -702,6 +703,7 @@ export function buildMarginsOverlayFromAnalysis(
                 targetPage.width,
                 targetPage.height,
                 marginZone,
+                removal.runningHeads,
             );
             if (!zonePosition) continue;
 
@@ -715,7 +717,7 @@ export function buildMarginsOverlayFromAnalysis(
                 color = OVERLAY_COLORS.marginCandidatePageNumber;
                 label = `PN`;
                 pageNumberCount++;
-            } else if (reason === "repeat" || reason === "identifier" || willBeRemoved) {
+            } else if (reason === "repeat" || reason === "identifier" || reason === "running_head" || willBeRemoved) {
                 color = OVERLAY_COLORS.marginCandidateRepeat;
                 label = `R`;
                 repeatCount++;

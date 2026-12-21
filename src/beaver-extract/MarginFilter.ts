@@ -976,12 +976,19 @@ function isEntirelyInMarginZone(
 
 /**
  * Determine which margin zone an element is ENTIRELY within.
+ *
+ * With `acrossEdge` (running heads on, `MarginAnalysis.runningHeads`), a box
+ * that starts in the header zone and has its middle in it counts as in the
+ * header zone: a line's box reaches past its glyphs, so a running head set
+ * just inside the zone can end just outside it. The footer zone keeps its
+ * edge: the last lines of footnotes sit there.
  */
 function getMarginPosition(
     bbox: BoundingBox,
     pageWidth: number,
     pageHeight: number,
-    margins: MarginSettings
+    margins: MarginSettings,
+    acrossEdge = false,
 ): MarginPosition | null {
     const y0 = bbox.t;
     const y1 = bbox.b;
@@ -993,13 +1000,77 @@ function getMarginPosition(
     if (x1 <= margins.left) return "left";
     if (x0 >= pageWidth - margins.right) return "right";
 
+    if (acrossEdge && y0 < margins.top && (y0 + y1) / 2 <= margins.top) return "top";
+
     return null;
+}
+
+/** Fewest pages on which a row read across the header zone's edge repeats. */
+const MIN_ACROSS_EDGE_REPEAT_PAGES = 3;
+
+/** Largest em, in typical ems (`typicalEm`), of a row read across the header zone's edge. */
+const ACROSS_EDGE_MAX_EM = 1.5;
+
+/** The median em (`emOf`) of the text lines of `pages`. */
+function typicalEm(pages: readonly RawPageData[]): number {
+    const ems: number[] = [];
+    for (const page of pages) {
+        for (const block of page.blocks) {
+            if (block.type !== "text") continue;
+            for (const line of block.lines ?? []) if ((line.text || "").trim()) ems.push(emOf(line));
+        }
+    }
+    if (ems.length === 0) return 0;
+    ems.sort((a, b) => a - b);
+    return ems[Math.floor(ems.length / 2)];
+}
+
+/** Gap, in em, beyond the body's own line spacing that sets a running head apart (`standsApart`). */
+const APART_GAP_EM = 0.3;
+
+/**
+ * Whether a header (footer) row stands apart from the page's other text: the
+ * nearest line it overlaps across below (above) it lies further from it than
+ * that line lies from the next one, by `APART_GAP_EM` em. A paragraph's lines
+ * keep their line spacing; a running head sits a line space or more from the
+ * body. Lines on the row itself don't count, nor do negative gaps (line boxes
+ * that overlap the next line's).
+ */
+function standsApart(
+    box: BoundingBox,
+    em: number,
+    position: "top" | "bottom",
+    lines: readonly RawLine[],
+): boolean {
+    // The nearest line past `from` (below it in the header, above it in the
+    // footer) that overlaps `l`–`r` across.
+    const nextPast = (from: BoundingBox, l: number, r: number): { line: RawLine; gap: number } | null => {
+        let best: { line: RawLine; gap: number } | null = null;
+        for (const line of lines) {
+            const b = line.bbox;
+            if (b === from || Math.min(b.r, r) - Math.max(b.l, l) <= 0) continue;
+            const middle = (b.t + b.b) / 2;
+            if (position === "top" ? middle <= from.b : middle >= from.t) continue;
+            const gap = position === "top" ? b.t - from.b : from.t - b.b;
+            if (!best || gap < best.gap) best = { line, gap };
+        }
+        return best;
+    };
+    const first = nextPast(box, box.l, box.r);
+    if (!first) return true;
+    const near = first.line.bbox;
+    const second = nextPast(near, Math.min(near.l, box.l), Math.max(near.r, box.r));
+    const spacing = second ? Math.max(second.gap, 0) : 0;
+    return first.gap >= spacing + APART_GAP_EM * Math.max(em, 1);
 }
 
 interface CandidateLookups {
     /** A removal text's reason (its first candidate's). */
     reasonByText: Map<string, RemovalCandidate["reason"]>;
-    /** `position|text` of candidates other than page numbers, matching a row's end line. */
+    /**
+     * `position|text` of candidates other than page numbers and running heads
+     * (both removed on their own pages only), matching a row's end line.
+     */
     endTexts: Set<string>;
     /** `position|template` of substantial ones (`rowTemplateKey`), matching a row's end run. */
     endKeys: Set<string>;
@@ -1017,7 +1088,7 @@ function candidateLookups(candidates: readonly RemovalCandidate[]): CandidateLoo
         if (!lookups.reasonByText.has(c.text)) lookups.reasonByText.set(c.text, c.reason);
     }
     for (const c of candidates) {
-        if (c.reason === "page_number") continue;
+        if (c.reason === "page_number" || c.reason === "running_head") continue;
         lookups.endTexts.add(`${c.position}|${c.text}`);
         if (isSubstantialSideMarginText(c.text)) lookups.endKeys.add(`${c.position}|${rowTemplateKey(c.text)}`);
     }
@@ -1268,12 +1339,12 @@ function paragraphBlockLines(page: RawPageData): Set<RawLine> {
  * blocks that reach a margin zone are read: other lines are never margin
  * elements.
  */
-function justifiedProseRows(page: RawPageData, marginZone: MarginSettings): RawLine[][] {
+function justifiedProseRows(page: RawPageData, marginZone: MarginSettings, acrossEdge: boolean): RawLine[][] {
     const rows: RawLine[][] = [];
     for (const block of page.blocks) {
         if (block.type !== "text" || !block.lines || block.lines.length < 2) continue;
         // Only lines in a margin zone are ever matched or removed.
-        if (!block.lines.some(line => getMarginPosition(line.bbox, page.width, page.height, marginZone))) continue;
+        if (!block.lines.some(line => getMarginPosition(line.bbox, page.width, page.height, marginZone, acrossEdge))) continue;
         const lines = block.lines.filter(line =>
             (line.text || "").trim() && line.wmode !== 1 && (line.rotation ?? 0) === 0 && line.bbox.b > line.bbox.t,
         );
@@ -1323,8 +1394,8 @@ function proseRowWords(row: RawLine[]): RawLine[] {
 }
 
 /** A prose row's zone and text, digits aside: equal for a running head on every page. */
-function proseRowKey(page: RawPageData, row: RawLine[], marginZone: MarginSettings): string {
-    const position = getMarginPosition(unionBBox(row), page.width, page.height, marginZone) ?? "body";
+function proseRowKey(page: RawPageData, row: RawLine[], marginZone: MarginSettings, acrossEdge: boolean): string {
+    const position = getMarginPosition(unionBBox(row), page.width, page.height, marginZone, acrossEdge) ?? "body";
     return `${position}|${templateKey(joinRowText(row))}`;
 }
 
@@ -1337,10 +1408,11 @@ function proseRowKey(page: RawPageData, row: RawLine[], marginZone: MarginSettin
 function proseRowLines(
     page: RawPageData,
     marginZone: MarginSettings,
+    acrossEdge: boolean,
     isRunningHead: (row: RawLine[]) => boolean = () => false,
 ): Set<RawLine> {
     const out = new Set<RawLine>();
-    for (const row of justifiedProseRows(page, marginZone)) {
+    for (const row of justifiedProseRows(page, marginZone, acrossEdge)) {
         if (isRunningHead(row)) continue;
         for (const line of proseRowWords(row)) out.add(line);
     }
@@ -1355,6 +1427,97 @@ const MAX_PAGE_NUMBER_CANDIDATES = 3;
 
 /** Smallest reported font size of a page number in such a run. */
 const MIN_PAGE_NUMBER_FONT_SIZE = 5;
+
+/** Longest running head read with its page number (`inlineFolioHeads`), in characters. */
+const RUNNING_HEAD_MAX_CHARS = 120;
+
+/**
+ * A numbered caption label ("Table 6", "Fig. 2", "Exhibit 3"): a table or
+ * figure set at the top of consecutive pages can number its captions as the
+ * pages step.
+ */
+const CAPTION_LABEL_RE =
+    /^\s*(?:(?:appendix|online|supplementary|supplemental|supporting|extended\s+data)\s+)?(?:table|tab\.|figure|fig\.?|exhibit|chart|scheme|plate|map|graph|box|panel)\s*[A-Z]?\d/iu;
+
+/** Text a running head can be: some letters, short, and no caption. */
+function isRunningHeadText(text: string): boolean {
+    const trimmed = text.trim();
+    return trimmed.length <= RUNNING_HEAD_MAX_CHARS
+        && (trimmed.match(/\p{L}/gu)?.length ?? 0) >= 2
+        && !CAPTION_LABEL_RE.test(trimmed);
+}
+
+const EDGE_FOLIO = "(\\d{1,4}|[ivxlcdm]{1,7}|[IVXLCDM]{1,7})";
+const FOLIO_SEPARATOR = "(?:\\s*[|•·]\\s*|\\s+)";
+const LEADING_FOLIO_RE = new RegExp(`^${EDGE_FOLIO}${FOLIO_SEPARATOR}(\\S.*)$`, "u");
+const TRAILING_FOLIO_RE = new RegExp(`^(.*\\S)${FOLIO_SEPARATOR}${EDGE_FOLIO}$`, "u");
+
+/**
+ * A line's page number set at its start or end ("xiv Preface", "Preface xv",
+ * "22 | Tensors") and the rest of its text, which must hold at least three
+ * letters. Roman numbers are read up to `ROMAN_MAX`. Format characters (a soft
+ * hyphen before the number) are dropped.
+ */
+export function splitEdgeFolio(text: string): { value: number; roman: boolean; title: string } | null {
+    const clean = normalizeDigits(text).replace(/\p{Cf}/gu, "").trim();
+    let folio: string;
+    let title: string;
+    const leading = LEADING_FOLIO_RE.exec(clean);
+    if (leading) {
+        [, folio, title] = leading;
+    } else {
+        const trailing = TRAILING_FOLIO_RE.exec(clean);
+        if (!trailing) return null;
+        [, title, folio] = trailing;
+    }
+    if ((title.match(/\p{L}/gu)?.length ?? 0) < 3) return null;
+    const roman = !/^\d/u.test(folio);
+    const value = roman ? parseRoman(folio) : parseInt(folio, 10);
+    return value === null ? null : { value, roman, title: normalizeText(title) };
+}
+
+/** Fewest pages that establish running heads carrying their page numbers. */
+const MIN_INLINE_FOLIO_PAGES = 3;
+
+/**
+ * Lines of a zone that carry their own page number (`splitEdgeFolio`), where
+ * that number steps with the page index: value minus page index stays the
+ * same, Roman and Arabic numbers apart. Lines standing apart from the body
+ * (`MarginElement.apart`) establish it: at least `required` pages (and
+ * `MIN_INLINE_FOLIO_PAGES`) of them, with some heading text, digits aside,
+ * recurring on two of those pages, as a chapter's running head does (numbered
+ * notes or list entries at the top of consecutive pages change their text each
+ * time). The group's other lines count when their heading text recurs in it:
+ * a page's running head can sit close above a heading or a table's title.
+ */
+function inlineFolioHeads(elements: readonly MarginElement[], required: number): MarginElement[] {
+    const groups = new Map<string, { el: MarginElement; title: string }[]>();
+    for (const el of elements) {
+        if (el.rowEndNumber || !isRunningHeadText(el.text)) continue;
+        const split = splitEdgeFolio(el.text);
+        if (!split || CAPTION_LABEL_RE.test(`${split.title} ${split.value}`)) continue;
+        const key = `${split.roman ? "r" : "a"}|${split.value - el.pageIndex}`;
+        const group = groups.get(key);
+        const entry = { el, title: templateKey(split.title) };
+        if (group) group.push(entry);
+        else groups.set(key, [entry]);
+    }
+    const out: MarginElement[] = [];
+    for (const group of groups.values()) {
+        const apart = group.filter(({ el }) => el.apart);
+        if (new Set(apart.map(({ el }) => el.pageIndex)).size < Math.max(required, MIN_INLINE_FOLIO_PAGES)) continue;
+        const titlePages = new Map<string, Set<number>>();
+        for (const { el, title } of group) {
+            const pages = titlePages.get(title) ?? new Set<number>();
+            pages.add(el.pageIndex);
+            titlePages.set(title, pages);
+        }
+        const recurs = (title: string) => (titlePages.get(title)?.size ?? 0) >= 2;
+        if (!apart.some(({ title }) => recurs(title))) continue;
+        for (const { el, title } of group) if (el.apart || recurs(title)) out.push(el);
+    }
+    return out;
+}
 
 // ============================================================================
 // Effective repeat-threshold helper
@@ -1512,14 +1675,16 @@ export class MarginFilter {
      *
      * Public surface for debug/agent endpoints — same logic the simple
      * filter uses, exposed without forcing callers to instantiate a Line.
+     * `acrossEdge` follows the margin analysis's `runningHeads`.
      */
     static getMarginPosition(
         bbox: BoundingBox,
         pageWidth: number,
         pageHeight: number,
-        margins: MarginSettings
+        margins: MarginSettings,
+        acrossEdge = false,
     ): MarginPosition | null {
-        return getMarginPosition(bbox, pageWidth, pageHeight, margins);
+        return getMarginPosition(bbox, pageWidth, pageHeight, margins, acrossEdge);
     }
 
     /**
@@ -1565,15 +1730,17 @@ export class MarginFilter {
      * A page's margin texts as `collectMarginElements` reads them (`marginTexts`):
      * its text rows (with `textRows`; otherwise every line is a row) in the margin
      * zones, before the analysis sets justified prose and lone words aside.
+     * `runningHeads` must match the analysis's (`MarginAnalysis.runningHeads`).
      */
     static marginTexts(
         page: RawPageData,
         marginZone: MarginSettings,
         textRows: boolean = CURRENT_PDF_EXTRACTION_PRESET.marginTextRows,
+        runningHeads: boolean = CURRENT_PDF_EXTRACTION_PRESET.runningHeads,
     ): MarginText[] {
         return marginTexts(
             collectTextRows(page, textRows),
-            bbox => getMarginPosition(bbox, page.width, page.height, marginZone),
+            bbox => getMarginPosition(bbox, page.width, page.height, marginZone, runningHeads),
             null,
         );
     }
@@ -1581,12 +1748,15 @@ export class MarginFilter {
     /**
      * Smart filter: Collect all elements in margin zones for analysis.
      * With `textRows` off, every line is its own row (PDF schema 4).
-     * Defaults to the current schema's `marginTextRows`.
+     * With `runningHeads`, header rows reaching past the zone's edge count
+     * (see `getMarginPosition`), and header and footer rows carry `apart`.
+     * Both default to the current schema's preset.
      */
     static collectMarginElements(
         pages: RawPageData[],
         marginZone: MarginSettings,
         textRows: boolean = CURRENT_PDF_EXTRACTION_PRESET.marginTextRows,
+        runningHeads: boolean = CURRENT_PDF_EXTRACTION_PRESET.runningHeads,
     ): MarginAnalysis {
         const elements = new Map<MarginPosition, MarginElement[]>([
             ["top", []],
@@ -1605,21 +1775,32 @@ export class MarginFilter {
         const proseRowPages = new Map<string, Set<number>>();
         if (textRows) {
             for (const page of pages) {
-                for (const row of justifiedProseRows(page, marginZone)) {
-                    const key = proseRowKey(page, row, marginZone);
+                for (const row of justifiedProseRows(page, marginZone, runningHeads)) {
+                    const key = proseRowKey(page, row, marginZone, runningHeads);
                     const seen = proseRowPages.get(key) ?? new Set<number>();
                     seen.add(page.pageIndex);
                     proseRowPages.set(key, seen);
                 }
             }
         }
+        // Running heads are set at text size: a row reaching past the zone's
+        // edge in display type (a chapter number) is not one.
+        const textEm = runningHeads ? typicalEm(pages) : 0;
         for (const page of pages) {
             const prose = textRows
-                ? proseRowLines(page, marginZone, row => (proseRowPages.get(proseRowKey(page, row, marginZone))?.size ?? 0) >= 2)
+                ? proseRowLines(page, marginZone, runningHeads, row => (proseRowPages.get(proseRowKey(page, row, marginZone, runningHeads))?.size ?? 0) >= 2)
                 : null;
             const paragraphLines = textRows ? paragraphBlockLines(page) : null;
             const positionOf = (bbox: BoundingBox) =>
-                getMarginPosition(bbox, page.width, page.height, marginZone);
+                getMarginPosition(bbox, page.width, page.height, marginZone, runningHeads);
+            let pageLines: RawLine[] | undefined;
+            const apart = (bbox: BoundingBox, line: RawLine, position: MarginPosition): boolean => {
+                if (position !== "top" && position !== "bottom") return false;
+                pageLines ??= page.blocks.flatMap(block =>
+                    block.type === "text" ? (block.lines ?? []).filter(l => (l.text || "").trim()) : [],
+                );
+                return standsApart(bbox, emOf(line), position, pageLines);
+            };
             const push = (
                 text: string,
                 position: MarginPosition,
@@ -1634,6 +1815,24 @@ export class MarginFilter {
                     isLoneLowercaseWord(text) && parseRoman(text.trim()) === null &&
                     lines.every(line => paragraphLines.has(line))
                 ) return;
+                const isApart = runningHeads && apart(bbox, lines[0], position);
+                const acrossEdge = runningHeads && getMarginPosition(bbox, page.width, page.height, marginZone) !== position;
+                // A row only partly in the zone (see `getMarginPosition`) is
+                // a running head only when it stands apart from the body: the
+                // first or last row of a page's body text reaches past the
+                // zone's edge too. A lone lowercase word there is a
+                // paragraph's last line, a lone web address a footnote (the
+                // identifier pass removes one from a single page), and a
+                // caption's first line repeats from table to table.
+                if (
+                    acrossEdge && (
+                        !isApart
+                        || emOf(lines[0]) > ACROSS_EDGE_MAX_EM * textEm
+                        || CAPTION_LABEL_RE.test(text)
+                        || (isLoneLowercaseWord(text) && parseRoman(text.trim()) === null)
+                        || isStandaloneExternalIdentifier(text)
+                    )
+                ) return;
                 elements.get(position)!.push({
                     text,
                     position,
@@ -1642,6 +1841,8 @@ export class MarginFilter {
                     line: lines[0],
                     ...(lines.length > 1 ? { lineCount: lines.length } : {}),
                     ...(rowEndNumber ? { rowEndNumber } : {}),
+                    ...(isApart ? { apart: true } : {}),
+                    ...(acrossEdge ? { acrossEdge: true } : {}),
                 });
             };
             const rows = collectTextRows(page, textRows);
@@ -1672,7 +1873,7 @@ export class MarginFilter {
             right: elements.get("right")!.length,
         };
 
-        return { elements, counts, pageCount: pages.length };
+        return { elements, counts, pageCount: pages.length, ...(runningHeads ? { runningHeads } : {}) };
     }
 
     /**
@@ -1706,6 +1907,10 @@ export class MarginFilter {
         // sequence check reads this, so runs never change what it sees.
         const textsBeforeRuns = new Set<string>();
         const removalsByPage = new Map<number, Set<string>>();
+        const runningHeads = analysis.runningHeads === true;
+        const runningHeadBoxes = new Map<number, BoundingBox[]>();
+        // `page|position|text` of every removal (see `MarginRemovalResult.removalPlaces`).
+        const removalPlaces = new Set<string>();
         // The pages the analysis read (or, for an analysis without the
         // count, those with any margin element).
         const analysedPages = analysis.pageCount ?? new Set(
@@ -1753,13 +1958,16 @@ export class MarginFilter {
                 if (key) rowKeyByText.set(normalized, key);
             }
 
+            // Rows in the zone only across its edge repeat only with each
+            // other: a word of a running head that reaches past the edge must
+            // not join the same word of the body's first row on other pages.
             for (const el of elements) {
                 const normalized = normalizeText(el.text);
-                const key = isStructuredPageNumber(el.text)
+                const key = (el.acrossEdge ? "edge|" : "") + (isStructuredPageNumber(el.text)
                     ? `tpl:${templateKey(el.text)}`
                     : el.lineCount
                         ? rowKey(el, normalized)!
-                        : rowKeyByText.get(normalized) ?? `txt:${normalized}`;
+                        : rowKeyByText.get(normalized) ?? `txt:${normalized}`);
                 let bucket = buckets.get(key);
                 if (!bucket) {
                     bucket = {
@@ -1780,7 +1988,13 @@ export class MarginFilter {
             }
 
             for (const [key, bucket] of buckets) {
-                if (bucket.pageIndices.size < requiredForPosition) continue;
+                // Rows read across the zone's edge need three pages, also in
+                // short documents: a heading repeated on two pages ("Method")
+                // reaches past the edge too.
+                const required = key.startsWith("edge|")
+                    ? Math.max(requiredForPosition, MIN_ACROSS_EDGE_REPEAT_PAGES)
+                    : requiredForPosition;
+                if (bucket.pageIndices.size < required) continue;
 
                 // Left/right repeats must clear a substance bar so common
                 // body edge words (the, of, and, …) that recur in the wide
@@ -1802,7 +2016,7 @@ export class MarginFilter {
                 // (tpl:/row:/txt:) are scoped to this function only. A
                 // joined-row bucket lists every variant, so the smart filter
                 // finds each one's reason (and spares heading-sized ones).
-                if (key.startsWith("row:")) {
+                if (key.replace(/^edge\|/u, "").startsWith("row:")) {
                     for (const [variant, variantPages] of bucket.variantPages) {
                         candidates.push({
                             text: variant,
@@ -1831,6 +2045,7 @@ export class MarginFilter {
                             removalsByPage.set(p, new Set());
                         }
                         removalsByPage.get(p)!.add(variant);
+                        removalPlaces.add(`${p}|${position}|${variant}`);
                     }
                 }
             }
@@ -1867,6 +2082,7 @@ export class MarginFilter {
                     removalsByPage.set(el.pageIndex, new Set());
                 }
                 removalsByPage.get(el.pageIndex)!.add(normalized);
+                removalPlaces.add(`${el.pageIndex}|${position}|${normalized}`);
             }
 
             for (const [text, bucket] of identifierBuckets) {
@@ -1908,6 +2124,7 @@ export class MarginFilter {
                             removalsByPage.set(el.pageIndex, new Set());
                         }
                         removalsByPage.get(el.pageIndex)!.add(normalized);
+                        removalPlaces.add(`${el.pageIndex}|${position}|${normalized}`);
                     }
                 };
 
@@ -2072,12 +2289,40 @@ export class MarginFilter {
                             removalsByPage.set(el.pageIndex, new Set());
                         }
                         removalsByPage.get(el.pageIndex)!.add(normalized);
+                        removalPlaces.add(`${el.pageIndex}|${position}|${normalized}`);
+                    }
+                }
+
+                // Running heads that carry their own page number ("xiv
+                // Preface", "22 Tensors", PDF schema 5): the number changes
+                // the text on every page, so no repeat removes them. Header
+                // zone only (see `inlineFolioHeads`). They are removed by their
+                // place (`runningHeadBoxes`): a heading lower in the zone may
+                // say the same.
+                if (runningHeads && position === "top") {
+                    for (const el of inlineFolioHeads(elements, requiredForPosition)) {
+                        if (isRemoved(el)) continue;
+                        candidates.push({
+                            text: normalizeText(el.text),
+                            originalText: el.text,
+                            pageIndices: [el.pageIndex],
+                            reason: "running_head",
+                            position,
+                        });
+                        const boxes = runningHeadBoxes.get(el.pageIndex);
+                        if (boxes) boxes.push(el.bbox);
+                        else runningHeadBoxes.set(el.pageIndex, [el.bbox]);
                     }
                 }
             }
         }
 
-        return { candidates, textsToRemove, removalsByPage };
+        return {
+            candidates,
+            textsToRemove,
+            removalsByPage,
+            ...(runningHeads ? { runningHeads, runningHeadBoxes, removalPlaces } : {}),
+        };
     }
 
     /**
@@ -2119,13 +2364,13 @@ export class MarginFilter {
 
         // Smart removal matches text rows, as the analysis collected them
         // (see `collectTextRows`), and removes or keeps a row's lines
-        // together. A heading-sized row whose text matches a `repeat`
-        // candidate is spared: a line whose font already meets the heading-
-        // size threshold cannot be a running header/footer on this page
-        // regardless of textual identity with a small-font running header
+        // together. A heading-sized row whose text matches a `repeat` or
+        // `running_head` candidate is spared: a line whose font already meets
+        // the heading-size threshold cannot be a running header/footer on this
+        // page regardless of textual identity with a small-font running header
         // elsewhere. This protects article titles and section headings whose
         // text happens to recur as a running header on subsequent pages. The
-        // spare is gated to `repeat` reasons so page-number sequences and
+        // spare is gated to those reasons so page-number sequences and
         // identifier matches (URLs, DOIs in margins) remain force-removed.
         //
         // The analysis pass reports slightly different line boxes, so it may
@@ -2157,15 +2402,32 @@ export class MarginFilter {
             }
             return pageRemovals!.has(rowTexts.get(line) ?? "");
         };
+        const acrossEdge = removalResult.runningHeads === true;
         const prose = textRows && proseRows
-            ? proseRowLines(page, marginZone, row => {
+            ? proseRowLines(page, marginZone, acrossEdge, row => {
                 if (!pageRemovals || pageRemovals.size === 0) return false;
                 const lines = row.filter(line => !/\p{N}/u.test(line.text));
                 return lines.length > 0 && lines.every(removedHere);
             })
             : null;
         const inZone = (bbox: BoundingBox) =>
-            getMarginPosition(bbox, page.width, page.height, marginZone) !== null;
+            getMarginPosition(bbox, page.width, page.height, marginZone, acrossEdge) !== null;
+        // A row in a zone only across its edge matches only what that zone
+        // removes: a section number at the top of the page is not the page
+        // number found in the footer.
+        const removable = (bbox: BoundingBox, text: string): boolean => {
+            if (!pageRemovals?.has(text)) return false;
+            const position = getMarginPosition(bbox, page.width, page.height, marginZone, acrossEdge);
+            if (!position) return false;
+            return position === getMarginPosition(bbox, page.width, page.height, marginZone)
+                || (removalResult.removalPlaces?.has(`${page.pageIndex}|${position}|${text}`) ?? false);
+        };
+        // Running heads found by their place (`runningHeadBoxes`): the row
+        // at that place, not every row with its text.
+        const headBoxes = removalResult.runningHeadBoxes?.get(page.pageIndex) ?? [];
+        const isHeadBox = (bbox: BoundingBox) => headBoxes.some(box =>
+            Math.abs(box.l - bbox.l) <= 1 && Math.abs(box.t - bbox.t) <= 1
+            && Math.abs(box.r - bbox.r) <= 1 && Math.abs(box.b - bbox.b) <= 1);
         // A joined row is judged as a heading by its whole text, set in
         // heading-sized type throughout.
         const remove = (lines: RawLine[], reason: RemovalCandidate["reason"] | undefined) => {
@@ -2173,7 +2435,7 @@ export class MarginFilter {
             if (lines.length === 0) return;
             const text = lines.length > 1 ? joinRowText(lines) : null;
             if (
-                reason === "repeat"
+                (reason === "repeat" || reason === "running_head")
                 && lines.every(line =>
                     StyleAnalyzer.isHeadingLine(text === null ? line : { ...line, text }, primaryBodyStyle),
                 )
@@ -2183,7 +2445,7 @@ export class MarginFilter {
             for (const line of lines) removedLines.add(line);
         };
         const removeEndRun = (lines: RawLine[]): boolean => {
-            const position = getMarginPosition(unionBBox(lines), page.width, page.height, marginZone);
+            const position = getMarginPosition(unionBBox(lines), page.width, page.height, marginZone, acrossEdge);
             if (!position) return false;
             const matches = lines.length === 1
                 ? endTexts.has(`${position}|${normalizeText(lines[0].text)}`)
@@ -2192,18 +2454,26 @@ export class MarginFilter {
             remove(lines, "repeat");
             return true;
         };
-        if ((pageRemovals && pageRemovals.size > 0) || endTexts.size > 0) {
+        if ((pageRemovals && pageRemovals.size > 0) || endTexts.size > 0 || headBoxes.length > 0) {
             for (const row of rows()) {
                 const normalized = normalizeText(row.text);
-                if (pageRemovals?.has(normalized) && inZone(row.bbox)) {
+                if (removable(row.bbox, normalized)) {
                     remove(row.lines, reasonByText.get(normalized));
+                    continue;
+                }
+                if (isHeadBox(row.bbox) && inZone(row.bbox)) {
+                    remove(row.lines, "running_head");
                     continue;
                 }
                 const n = row.lines.length;
                 if (n === 1) continue;
                 for (const [k, line] of row.lines.entries()) {
                     const text = normalizeText(line.text);
-                    if (!pageRemovals?.has(text) || !inZone(line.bbox)) continue;
+                    if (isHeadBox(line.bbox) && inZone(line.bbox)) {
+                        remove([line], "running_head");
+                        continue;
+                    }
+                    if (!removable(line.bbox, text)) continue;
                     // A page number only ever opens or closes a row; the
                     // same digits inside running text stay.
                     const reason = reasonByText.get(text);
