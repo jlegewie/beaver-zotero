@@ -12,7 +12,8 @@ import {
     WSListLibrariesRequest,
     WSListLibrariesResponse,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import { getSearchableLibraryIds, isLibraryAccessReady } from './utils';
+import { getLibraryRevocations, getSearchableLibraryIds, isLibraryAccessReady } from './utils';
+import { getIndexingStatus } from './indexingStatus';
 import { getLibrarySummaries } from './libraryCounts';
 
 
@@ -24,12 +25,21 @@ export async function handleListLibrariesRequest(
 
     try {
         if (!isLibraryAccessReady()) throw new Error('Library access is not ready.');
+        const revocations = getLibraryRevocations();
         const searchableLibraryIds = getSearchableLibraryIds();
+        const indexState = Zotero.Beaver?.background?.getSnapshot();
         // With versions: this is the call a client makes before deciding
         // whether its cached collections and tags for a library are still good.
         const libraries = await getLibrarySummaries(searchableLibraryIds, true);
         if (libraries === undefined) {
             throw new Error('Could not list all searchable libraries.');
+        }
+
+        const indexingStatus = await getIndexingStatus(libraries, indexState);
+        const current = new Set(getSearchableLibraryIds());
+        if (!isLibraryAccessReady() || getLibraryRevocations() !== revocations || searchableLibraryIds.length !== current.size ||
+            searchableLibraryIds.some(id => !current.has(id))) {
+            throw new Error('Library access changed while listing libraries.');
         }
 
         logger(`handleListLibrariesRequest: Returning ${libraries.length} libraries`, 1);
@@ -39,6 +49,7 @@ export async function handleListLibrariesRequest(
             request_id: request.request_id,
             libraries,
             total_count: libraries.length,
+            ...(indexingStatus && { indexing_status: indexingStatus }),
         };
     } catch (error) {
         logger(`handleListLibrariesRequest: Error: ${error}`, 1);

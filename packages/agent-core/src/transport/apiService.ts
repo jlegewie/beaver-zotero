@@ -52,13 +52,13 @@ export interface RequestOptions {
      * cached body without re-downloading it.
      */
     etagCache?: boolean;
+    /** Withhold even malformed response bodies from diagnostics. */
+    sensitiveResponse?: boolean;
 }
 
 export interface PostOptions extends RequestOptions {
     /** Bind both the initial token and any refreshed token to the originating account. */
     expectedAccountId?: string;
-    /** Withhold even malformed response bodies from diagnostics. */
-    sensitiveResponse?: boolean;
 }
 
 interface DispatchOptions extends PostOptions {
@@ -515,15 +515,16 @@ export class ApiService {
     */
     async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
+            const dispatch = { assertDispatch: options?.assertDispatch, sensitiveResponse: options?.sensitiveResponse };
             if (!options?.etagCache) {
-                const response = await this.request(endpoint, 'GET', undefined, deadline, { assertDispatch: options?.assertDispatch });
-                return await this.parseJsonResponse<T>(response, 'GET');
+                const response = await this.request(endpoint, 'GET', undefined, deadline, dispatch);
+                return await this.parseJsonResponse<T>(response, 'GET', options?.sensitiveResponse);
             }
             const generation = getCredentialGeneration();
             const cacheKey = `${this.baseUrl}${endpoint}`;
             const cached = this.readEtagCache(generation, cacheKey);
             const response = await this.request(endpoint, 'GET', undefined, deadline, {
-                assertDispatch: options.assertDispatch,
+                ...dispatch,
                 ...(cached ? { headers: { 'If-None-Match': cached.etag }, acceptNotModified: true } : {}),
             });
             if (response.status === 304 && cached) {
@@ -533,16 +534,17 @@ export class ApiService {
             const responseText = await response.text();
             const responseGen = this.responseGenerations.get(response) ?? generation;
             assertCredentialGeneration(responseGen);
-            const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
-            if (etag) {
-                this.writeEtagCache(responseGen, cacheKey, etag, responseText);
-            }
+            let parsed: T;
             try {
-                return JSON.parse(responseText) as T;
+                parsed = JSON.parse(responseText) as T;
             } catch (parseError) {
+                if (options.sensitiveResponse) throw new Error('Invalid JSON response.');
                 logger(`GET: JSON parse error. Response text: ${responseText}`);
                 throw parseError;
             }
+            const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
+            if (etag) this.writeEtagCache(responseGen, cacheKey, etag, responseText);
+            return parsed;
         });
     }
 

@@ -1,5 +1,5 @@
 import type { BeaverAgentPrompt } from '../agents/types';
-import type { ApplicationStateInput, ClientContextInput, LibraryContextInput } from './agentProtocol';
+import type { ZoteroApplicationStateInput, ClientContextInput, LibraryContextInput } from './agentProtocol';
 import type { MessageAttachment } from '../types/attachments/apiTypes';
 
 /** Retried sources can still carry obsolete content requests from saved history. */
@@ -21,7 +21,7 @@ export function promptForServer(prompt: BeaverAgentPrompt, supportsPromptContext
     if (!state || (state.kind && state.kind !== 'zotero')) return result;
 
     const { libraries, indexing_status, interface_language, time_zone, ...ui } =
-        state as ApplicationStateInput & LibraryContextInput & ClientContextInput;
+        state as ZoteroApplicationStateInput & LibraryContextInput & ClientContextInput;
 
     // Legacy snapshots also used [] when enumeration failed. Only a split
     // snapshot can positively report that no libraries are searchable.

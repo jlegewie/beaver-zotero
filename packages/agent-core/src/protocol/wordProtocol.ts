@@ -1,43 +1,100 @@
-/**
- * Word client operations.
- *
- * The backend asks a connected Word client to run a single op and answer with
- * its result. `WordOpMap` names every op together with its params and its
- * result payload; the request and response envelopes below derive from it, so
- * `op` discriminates both directions and a response cannot carry another op's
- * data. Adding an op means adding one entry to the map.
- */
-
+import { jsonBytes } from '../layouts/table';
+import type { BeaverAgentPrompt } from '../agents/types';
 import type { WSBaseEvent } from './agentProtocol';
 
-/** Event name of the request the backend sends to a Word client. */
 export const WORD_REQUEST_EVENT = 'word_request';
-
-/** Message type of the response a Word client sends back. */
 export const WORD_RESPONSE_TYPE = 'word_response';
 
-// =============================================================================
-// Op payloads
-// =============================================================================
+/** Text limits are UTF-16 code units. Byte limits apply to compact UTF-8 JSON. */
+export const WORD_CONTEXT_LIMITS = {
+    quote: 4_000, selection: 8_000, headings: 512, headingText: 256,
+    paragraphs: 5_000, manuscriptBytes: 512_000, toolBytes: 16_000, query: 200, window: 10,
+} as const;
 
-/** `read_document` takes no parameters. */
-export type WordReadDocumentParams = Record<string, never>;
-
-/** Result of `read_document` */
-export interface WordReadDocumentData {
-    /** Body of the active document as plain text */
+/** An explicitly attached quote is independent of the live selection. */
+export interface WordSelectionAttachment {
+    type: 'word_selection';
     text: string;
-    /** Document title, when the document declares one */
-    document_name?: string | null;
 }
 
-/** Every Word op, with the params it accepts and the data it returns */
+export interface WordSelection {
+    text: string;
+    start_paragraph_id: string;
+    end_paragraph_id: string;
+    partial?: boolean;
+}
+
+export interface WordState {
+    kind: 'word';
+    /** Absent when focus is outside the main document. */
+    paragraph_id?: string;
+    selection?: WordSelection;
+    change_tracking_mode: string;
+}
+
+export interface WordCitation {
+    id: string;
+    /** Zero-based UTF-16 index of the visible label in the returned text. */
+    start: number;
+    label: string;
+}
+
+export interface WordParagraph {
+    id: string;
+    text: string;
+    level?: number;
+    citations?: WordCitation[];
+    /** Only tool results can contain fragments of a paragraph. */
+    partial?: boolean;
+    offset?: number;
+}
+
+export interface WordHeading {
+    id: string;
+    level: number;
+    text: string;
+}
+
+export interface WordDocument {
+    kind: 'word';
+    session_id: string;
+    /** Identifies ordered content and handles, independent of cursor and tracking state. */
+    revision: string;
+    paragraph_count: number;
+    word_count: number;
+    citation_count: number;
+    incomplete_fields: boolean;
+    first_paragraph_id: string;
+    headings: WordHeading[];
+    headings_partial?: boolean;
+    /** Present only for a complete, ordered manuscript. */
+    paragraphs?: WordParagraph[];
+}
+
+export interface WordReadParams {
+    session_id: string;
+    run_id: string;
+    handle: string;
+    before?: number;
+    after?: number;
+}
+
+export interface WordSearchParams {
+    session_id: string;
+    run_id: string;
+    query: string;
+}
+
+export interface WordContextData {
+    session_id: string;
+    paragraphs: WordParagraph[];
+    next?: string;
+    remaining: number;
+}
+
 export interface WordOpMap {
-    /** Read the active document's plain text */
-    read_document: {
-        params: WordReadDocumentParams;
-        data: WordReadDocumentData;
-    };
+    word_read: { params: WordReadParams; data: WordContextData };
+    word_search: { params: WordSearchParams; data: WordContextData };
 }
 
 /** Identifier of a Word op */
@@ -66,6 +123,9 @@ export type WSWordRequest = { [Op in WordOp]: WSWordRequestFor<Op> }[WordOp];
 
 /** Error codes for Word op failures */
 export type WordOpErrorCode =
+    | 'document_unavailable'
+    | 'stale_target'
+    | 'access_denied'
     | 'unsupported_op'    // Client does not implement the requested op
     | 'invalid_params'    // Params are missing or malformed for the op
     | 'no_document'       // No document is open in the client
@@ -102,3 +162,154 @@ export interface WSWordErrorResponse {
 export type WSWordResponse =
     | { [Op in WordOp]: WSWordResponseFor<Op> }[WordOp]
     | WSWordErrorResponse;
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const PARAGRAPH = /^p[a-z0-9]{1,48}$/;
+const CITATION = /^c[a-z0-9]{1,48}$/;
+const NEXT = /^n[a-z0-9]{1,48}$/;
+
+function matches(value: unknown, pattern: RegExp): value is string {
+    return typeof value === 'string' && pattern.test(value);
+}
+
+function count(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function level(value: unknown): boolean {
+    return count(value) && value >= 1 && value <= 9;
+}
+
+/** Never forward host-only fields such as native IDs and citation codes. */
+function onlyKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).every(key => keys.includes(key));
+}
+
+export function isWordState(value: unknown): value is WordState {
+    if (!onlyKeys(value, ['kind', 'paragraph_id', 'change_tracking_mode', 'selection']) ||
+        value.kind !== 'word' || typeof value.change_tracking_mode !== 'string' ||
+        (value.paragraph_id !== undefined && !matches(value.paragraph_id, PARAGRAPH))) return false;
+    const s = value.selection;
+    return s === undefined || (onlyKeys(s, ['text', 'start_paragraph_id', 'end_paragraph_id', 'partial']) &&
+        typeof s.text === 'string' && s.text.length <= WORD_CONTEXT_LIMITS.selection &&
+        matches(s.start_paragraph_id, PARAGRAPH) && matches(s.end_paragraph_id, PARAGRAPH) &&
+        (s.partial === undefined || typeof s.partial === 'boolean'));
+}
+
+function validParagraphs(value: unknown, tools: boolean): value is WordParagraph[] {
+    if (!Array.isArray(value)) return false;
+    const keys = ['id', 'text', 'level', 'citations'];
+    if (tools) keys.push('partial', 'offset');
+    const handles = new Set<string>();
+    for (const p of value) {
+        if (!onlyKeys(p, keys) || !matches(p.id, PARAGRAPH) || handles.has(p.id) ||
+            typeof p.text !== 'string' || (p.level !== undefined && !level(p.level)) ||
+            (p.partial !== undefined && typeof p.partial !== 'boolean') ||
+            (p.offset !== undefined && !count(p.offset))) return false;
+        handles.add(p.id);
+        if (p.citations === undefined) continue;
+        if (!Array.isArray(p.citations)) return false;
+        let end = 0;
+        for (const c of p.citations) {
+            if (!onlyKeys(c, ['id', 'start', 'label']) || !matches(c.id, CITATION) || handles.has(c.id) ||
+                !count(c.start) || c.start < end || typeof c.label !== 'string' ||
+                !c.label || !p.text.startsWith(c.label, c.start)) return false;
+            handles.add(c.id);
+            end = c.start + c.label.length;
+        }
+    }
+    return true;
+}
+
+export function isWordDocument(value: unknown): value is WordDocument {
+    if (!onlyKeys(value, ['kind', 'session_id', 'revision', 'paragraph_count', 'word_count',
+        'citation_count', 'incomplete_fields', 'first_paragraph_id', 'headings', 'headings_partial', 'paragraphs']) ||
+        value.kind !== 'word' || !matches(value.session_id, UUID) || !matches(value.revision, UUID) ||
+        !count(value.paragraph_count) || !value.paragraph_count || !count(value.word_count) ||
+        !count(value.citation_count) || typeof value.incomplete_fields !== 'boolean' ||
+        !matches(value.first_paragraph_id, PARAGRAPH) ||
+        (value.headings_partial !== undefined && typeof value.headings_partial !== 'boolean') ||
+        !Array.isArray(value.headings) || value.headings.length > WORD_CONTEXT_LIMITS.headings) return false;
+    const headings = new Set<string>();
+    for (const h of value.headings) {
+        if (!onlyKeys(h, ['id', 'level', 'text']) || !matches(h.id, PARAGRAPH) || headings.has(h.id) ||
+            !level(h.level) || typeof h.text !== 'string' || h.text.length > WORD_CONTEXT_LIMITS.headingText) return false;
+        headings.add(h.id);
+    }
+    const paragraphs = value.paragraphs;
+    if (paragraphs === undefined) return true;
+    if (value.paragraph_count > WORD_CONTEXT_LIMITS.paragraphs || !validParagraphs(paragraphs, false) ||
+        paragraphs.length !== value.paragraph_count || paragraphs[0].id !== value.first_paragraph_id ||
+        jsonBytes(paragraphs) > WORD_CONTEXT_LIMITS.manuscriptBytes) return false;
+    const levels = new Map(paragraphs.map(p => [p.id, p.level]));
+    return value.headings.every(h => levels.get(h.id) === h.level);
+}
+
+export function hasWordContext(prompt: BeaverAgentPrompt): boolean {
+    return prompt.document != null || prompt.application_state?.kind === 'word' ||
+        prompt.attachments?.some(a => a.type === 'word_selection') === true;
+}
+
+/** A quote alone grants no document access. Library context comes from the live provider. */
+export function validWordContext(prompt: BeaverAgentPrompt): boolean {
+    if (prompt.library_context != null) return false;
+    if (prompt.document != null || prompt.application_state != null) {
+        if (!isWordDocument(prompt.document) || !isWordState(prompt.application_state)) return false;
+    }
+    return !prompt.attachments || prompt.attachments.every(a => a.type !== 'word_selection' ||
+        (onlyKeys(a, ['type', 'text']) && typeof a.text === 'string' && a.text.length > 0 && a.text.length <= WORD_CONTEXT_LIMITS.quote));
+}
+
+export function validWordParams(request: WSWordRequest): boolean {
+    const p = request.params;
+    if (!p || !matches(p.session_id, UUID) || typeof p.run_id !== 'string' || !p.run_id) return false;
+    switch (request.op) {
+        case 'word_read':
+            return onlyKeys(p, ['session_id', 'run_id', 'handle', 'before', 'after']) &&
+                (matches(p.handle, PARAGRAPH) || matches(p.handle, NEXT)) &&
+                [p.before, p.after].every(n => n === undefined || (count(n) && n <= WORD_CONTEXT_LIMITS.window));
+        case 'word_search':
+            return onlyKeys(p, ['session_id', 'run_id', 'query']) && typeof p.query === 'string' &&
+                p.query.length <= WORD_CONTEXT_LIMITS.query && p.query.trim().length > 0;
+        default:
+            return false;
+    }
+}
+
+/** Use fixed messages even when an Office error includes part of the manuscript. */
+const WORD_ERRORS: Record<WordOpErrorCode, string> = {
+    unsupported_op: 'Unsupported Word operation.',
+    invalid_params: 'Invalid Word request.',
+    no_document: 'No Word document is open.',
+    operation_failed: 'The Word operation failed.',
+    document_unavailable: 'The Word document is unavailable.',
+    stale_target: 'The Word target has changed.',
+    access_denied: 'Document access is unavailable for this run.',
+};
+
+export function wordError(request: WSWordRequest, code: WordOpErrorCode): WSWordErrorResponse {
+    return {
+        type: WORD_RESPONSE_TYPE, request_id: request.request_id, op: request.op,
+        error: WORD_ERRORS[code], error_code: code,
+    };
+}
+
+/** Accept only the requested session and operation, with no host diagnostics. */
+export function checkedWordResponse(request: WSWordRequest, result: unknown): WSWordResponseFor<WordOp> | WSWordErrorResponse {
+    const reply = result as Partial<WSWordResponseFor<WordOp>> | null;
+    if (reply?.type !== WORD_RESPONSE_TYPE || reply.request_id !== request.request_id || reply.op !== request.op) {
+        return wordError(request, 'operation_failed');
+    }
+    const { data, error_code } = reply;
+    if (typeof error_code === 'string' && Object.prototype.hasOwnProperty.call(WORD_ERRORS, error_code)) {
+        return wordError(request, error_code);
+    }
+    if (reply.error != null || error_code != null || !onlyKeys(data, ['session_id', 'paragraphs', 'next', 'remaining']) ||
+        data.session_id !== request.params.session_id || !count(data.remaining) ||
+        (data.next !== undefined && !matches(data.next, NEXT)) || !validParagraphs(data.paragraphs, true) ||
+        jsonBytes(data) > WORD_CONTEXT_LIMITS.toolBytes) {
+        return wordError(request, 'operation_failed');
+    }
+    return { type: WORD_RESPONSE_TYPE, request_id: request.request_id, op: request.op, data };
+}

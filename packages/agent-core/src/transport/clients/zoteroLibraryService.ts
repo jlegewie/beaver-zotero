@@ -20,6 +20,7 @@ import {
 import { isApiError } from '../../types/apiErrors';
 import type {
     CollectionInfo,
+    IndexingStatus,
     ItemProjectionDetail,
     ItemSearchFrontendResultItem,
     LibrarySummary,
@@ -150,6 +151,7 @@ export type ListLibrariesParams = Record<string, never>;
 
 /** Result of `list_libraries` */
 export interface ListLibrariesData {
+    indexing_status?: IndexingStatus;
     libraries: LibrarySummary[];
     total_count: number;
 }
