@@ -80,7 +80,6 @@ import {
     actionCardProgressMessage,
     createdItemsFullText,
     createItemsFullTextSummary,
-    type PdfRecoveryRowState,
     getStatusConfig,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
@@ -101,7 +100,6 @@ import {
 import { setPermissionModeAtClick } from '../../../agents/approvalVerdict';
 import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
-import { useRecoveryPapers } from './pdfRecovery/usePdfRecoveryCard';
 
 export { STATUS_CONFIGS, getOverallStatus } from './agentActionViewHelpers';
 export type { ActionStatus } from './agentActionViewHelpers';
@@ -124,8 +122,6 @@ type HeaderLinkAction = {
     onClick: () => void | Promise<void>;
 };
 
-/** Stable empty input for `useRecoveryPapers` on cards that are not imports. */
-const NO_ACTIONS: AgentAction[] = [];
 
 export const AgentActionView: React.FC<AgentActionViewProps> = ({
     toolcallId,
@@ -425,24 +421,13 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         status,
     });
 
-    // `create_items`: what full text each created item got, as the call's
-    // return reports it. Fixed once returned, except for the items the PDF
-    // recovery card covers (below).
+    // Report the returned attachments. Later downloads belong to the import card.
     const toolResult = useAtomValue(useMemo(() => toolResultAtom(toolcallId), [toolcallId]));
     const createdFullText = useMemo(
         () => (toolName === 'create_items' && hasToolReturn ? createdItemsFullText(toolResult) : null),
         [toolName, hasToolReturn, toolResult],
     );
-    // Items the PDF recovery card covers: one it offers has no PDF yet, one it
-    // got has its PDF. Live, unlike the return: follows the library and the downloads.
-    const recovery = useRecoveryPapers(toolName === 'create_items' ? actions : NO_ACTIONS);
-    const recoveryByKey = useMemo(
-        () => new Map((recovery ?? []).flatMap((paper): Array<[string, PdfRecoveryRowState]> => (
-            paper.hasPdf ? [[paper.itemKey, 'added']] : paper.needsPdf ? [[paper.itemKey, 'pending']] : []
-        ))),
-        [recovery],
-    );
-    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1, recoveryByKey);
+    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1);
     const fullTextByKey = useMemo(() => {
         const byKey = new Map<string, string | null>();
         for (const item of createdFullText ?? []) {
@@ -879,7 +864,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
                             actions={actions}
                             isCallOpen={runStatus === 'in_progress' && !hasToolReturn}
                             fullTextByKey={fullTextByKey}
-                            recoveryByKey={recoveryByKey}
                         />
                     ) : (
                         <div className="text-sm font-color-secondary">

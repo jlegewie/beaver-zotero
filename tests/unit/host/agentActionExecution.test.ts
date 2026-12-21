@@ -94,6 +94,7 @@ let accountGeneration: number;
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('Zotero', { ...Zotero, Libraries: { ...Zotero.Libraries, userLibraryID: 1 } });
     for (const operation of Object.values(operations)) operation.mockReset();
     kept = new UnrecordedResults(() => {}, null);
     signedIn = 'user-1';
@@ -114,7 +115,10 @@ beforeEach(() => {
     };
 });
 
-afterEach(() => kept.dispose());
+afterEach(() => {
+    kept.dispose();
+    vi.unstubAllGlobals();
+});
 
 const action = (): AgentAction => ({
     id: 'note-edit-1',
@@ -1097,7 +1101,7 @@ describe('a refused apply on the action card', () => {
         });
     });
 
-    it("edits a note on behalf of the run's thread, with the window's citation mappings", async () => {
+    it("edits a note on behalf of the run's thread, with the session's citation mappings", async () => {
         const pending = action();
         const store = chatWith([pending]);
         store.set(threadRunsAtom, [{ id: 'run-1', thread_id: 'thread-of-run' } as any]);

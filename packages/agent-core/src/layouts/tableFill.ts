@@ -64,7 +64,7 @@ export const ROW_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
     encrypted: "The PDF is password-protected.",
     no_text_layer: "The PDF has no text layer. It may be a scan.",
     ocr_off:
-        "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files.",
+        "Enable Read scanned PDFs in Beaver Settings → Libraries & Files (or Search & Files).",
     ocr_unavailable: "This scanned PDF can't be read: OCR is not available for it.",
     ocr_failed: "OCR could not read this scanned PDF. Try again later.",
     empty_document: NO_READABLE_TEXT,

@@ -27,6 +27,13 @@ const options = (counts: Record<string, number> = {}) => ({
 const heading = (actions: ItemCreatingAgentAction[], extra: Parameters<typeof importCardHeading>[1] = {}) =>
     importCardHeading(countImports(actions), extra);
 
+it('counts a citation matched to an existing item only once, including after acknowledgement', () => {
+    const cited = imp();
+    const matches = new Map([[cited.id, { library_id: 1, zotero_key: 'KEY' }]]);
+    expect(countImports([cited], matches)).toMatchObject({ pending: 0, inLibrary: 1, imported: 0 });
+    expect(countImports([{ ...cited, status: 'applied' }], matches)).toMatchObject({ inLibrary: 0, imported: 1 });
+});
+
 describe('importStatus', () => {
     it('tells an item already in the library, an unconfirmed one and a failed undo from a failed import', () => {
         expect(importStatus(imp({ status: 'error', error_details: { error_code: 'already_in_library' } }))).toBe('in_library');
@@ -101,9 +108,13 @@ describe('importCardHeading', () => {
             .toEqual({ headline: '2 items to import', condition: 'Not in your library yet' });
     });
 
-    it('counts every row once some are imported, and says only what is left to review', () => {
+    it('counts every row once some are imported, and says whether the imported ones have PDFs', () => {
         const actions = [imp({ status: 'applied' }), imp({ status: 'applied' }), imp({ status: 'applied' }), imp(), imp(), imp(), imp(), imp({ status: 'rejected' })];
-        expect(heading(actions)).toEqual({ headline: '3 of 8 items imported', condition: '4 to review' });
+        expect(heading(actions)).toEqual({ headline: '3 of 8 items imported' });
+        expect(heading(actions, { pdfs: { items: 3, withPdf: 3, fetching: false } }))
+            .toEqual({ headline: '3 of 8 items imported', condition: 'All with PDFs' });
+        // One imported item is gone from the library (trashed): the other two have PDFs.
+        expect(heading(actions, { pdfs: { items: 2, withPdf: 2, fetching: false } }).condition).toBe('2 of 3 with PDFs');
     });
 
     it('reports one problem, as a warning', () => {
@@ -130,10 +141,10 @@ describe('importCardHeading', () => {
         const there = imp({ status: 'error', error_details: { error_code: 'already_in_library' } });
         const actions = [imp({ status: 'applied' }), there, imp({ status: 'rejected' })];
         expect(heading(actions, { pdfs: { items: 2, withPdf: 2, fetching: false } }))
-            .toEqual({ headline: '2 items imported', condition: 'All with PDFs' });
+            .toEqual({ headline: '2 items in Zotero', condition: 'All with PDFs' });
         expect(heading(actions, { pdfs: { items: 2, withPdf: 1, fetching: false } }).condition).toBe('1 of 2 with PDFs');
         expect(heading(actions, { pdfs: { items: 2, withPdf: 0, fetching: true } }).condition).toBe('Getting PDFs…');
-        expect(heading(actions)).toEqual({ headline: '2 items imported' });
+        expect(heading(actions)).toEqual({ headline: '2 items in Zotero' });
     });
 
     it('names items that were all already in the library, and skipped ones', () => {
@@ -156,7 +167,9 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ recovery: { paper, state: 'blocked', actionable: true } })).toEqual({ kind: 'get', paper });
         expect(rowPdfView({ recovery: { paper, state: 'waiting', actionable: false } })).toEqual({ kind: 'status', label: 'Waiting…' });
         expect(rowPdfView({ recovery: { paper, state: 'downloading', actionable: false } }))
-            .toEqual({ kind: 'status', label: 'Downloading…', busy: true });
+            .toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
+        expect(rowPdfView({ recovery: { paper, state: 'added', actionable: false }, library: { fetching: false } }))
+            .toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
         expect(rowPdfView({ recovery: { paper, state: 'failed', actionable: true }, library: { fetching: false } }))
             .toEqual({ kind: 'retry', paper });
     });
@@ -166,12 +179,40 @@ describe('rowPdfView', () => {
             .toEqual({ kind: 'open', attachmentId: 7 });
         expect(rowPdfView({ recovery: { paper, state: 'blocked', actionable: false }, library: { fetching: false } }))
             .toEqual({ kind: 'status', label: 'No PDF' });
-        expect(rowPdfView({ library: { fetching: true } })).toEqual({ kind: 'status', label: 'Downloading…', busy: true });
+        expect(rowPdfView({ library: { fetching: true } })).toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
     });
 
     it('links a work not imported to its open-access PDF, and shows nothing without one', () => {
         expect(rowPdfView({ onlineUrl: 'https://example.org/a.pdf' })).toEqual({ kind: 'online', url: 'https://example.org/a.pdf' });
         expect(rowPdfView({ onlineUrl: null })).toBeNull();
+    });
+
+    it("follows a library paper: its turn, a click through the library, and the article when it gave nothing", () => {
+        const viaLibrary = { ...paper, siteHost: 'library', library: { waiting: false } };
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_waiting', actionable: false }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'status', label: 'Waiting for library…' });
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'blocked', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'get', paper: viaLibrary, tooltip: 'Get the PDF through Harvard Library' });
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'article', paper: viaLibrary, route: 'library', label: "Couldn't get the PDF through Harvard Library" });
+        const limited = { ...viaLibrary, library: { outcome: 'daily_limit' as const, waiting: false } };
+        expect(rowPdfView({ recovery: { paper: limited, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'article', paper: limited, route: 'library', label: 'Beaver reached today’s PDF request limit for Harvard Library' });
+    });
+
+    it('says why the library gave a paper no PDF, as its window did', () => {
+        const ended = (library: object) => ({ ...paper, siteHost: 'library', library: { waiting: false, ...library } });
+        const label = (library: object) => (rowPdfView({
+            recovery: { paper: ended(library), state: 'library_ended', actionable: true },
+            libraryName: 'Harvard Library',
+        }) as { label: string }).label;
+        expect(label({ outcome: 'no_pdf', detail: 'pdf_link_refused' })).toBe("The publisher didn't send a PDF");
+        expect(label({ outcome: 'no_pdf', detail: 'check_on_pdf_link' })).toBe("Stopped at the publisher's check");
+        expect(label({ outcome: 'sign_in_failed' })).toBe('The sign-in to Harvard Library went round in a loop');
+        expect(label({ outcome: 'no_pdf', detail: 'load_stalled' })).toBe('The link through Harvard Library never started loading');
+        expect(label({ outcome: 'no_pdf', detail: 'page_not_loaded' })).toBe("The article page couldn't be read");
+        // An attempt that doesn't say why names the library.
+        expect(label({ outcome: 'no_pdf' })).toBe("Couldn't get the PDF through Harvard Library");
     });
 
     it('keeps the online copy for an imported item whose PDF was not saved', () => {

@@ -15,7 +15,7 @@ import { buildImportActions } from './importCardRows';
 export function useImportReference(): (action: ItemCreatingAgentAction) => ExternalReference {
     const referenceMapping = useAtomValue(externalReferenceMappingAtom);
     return useCallback((action: ItemCreatingAgentAction): ExternalReference => (
-        isImportItemAgentAction(action) ? importActionReference(action.proposed_data, referenceMapping) : action.proposed_data.item
+        isImportItemAgentAction(action) ? importActionReference(action.proposed_data, referenceMapping) : action.proposed_data?.item ?? { source_id: '', source: '' }
     ), [referenceMapping]);
 }
 

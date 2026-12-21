@@ -90,8 +90,12 @@ function ensureDocumentRuntime(): void {
     configurePDFForBeaver({ onWorkerStartFailure: info => addon.runtime.publish('document-worker:failure', info) });
 }
 
+let stopPdfHistory: (() => void) | undefined;
+
 /** Close any check window and stop the PDF recovery jobs. */
 function disposePdfRecovery(): void {
+    stopPdfHistory?.();
+    stopPdfHistory = undefined;
     const recovery = addon.pdfRecovery;
     addon.pdfRecovery = undefined;
     try { recovery?.dispose(); } catch (error) { ztoolkit.log(`disposePdfRecovery: ${error}`); }
@@ -545,6 +549,7 @@ async function onStartup() {
         // Test connection and initialize schema
         await openPluginDatabase(dbConnection);
         await beaverDB.initDatabase(version);
+        stopPdfHistory = beaverDB.pdfHistory.observe(() => addon.pdfRecovery?.resetAccount());
 
         // -------- Initialize Document Cache --------
         const documentCache = new DocumentCache(beaverDB);
@@ -644,6 +649,7 @@ async function onStartup() {
             );
         }
     } catch (error) {
+        disposePdfRecovery();
         await disposeAccountServices();
         // If startup fails after opening the DB, close it immediately
         // to prevent AsyncShutdown timeout → FATAL ERROR crash.

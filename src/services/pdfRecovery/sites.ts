@@ -103,6 +103,34 @@ function tandfPdfLink(page: SitePage): string | null {
     return doi ? `https://www.tandfonline.com/doi/pdf/${doi}?download=true` : null;
 }
 
+export const SAGE_HOST = 'journals.sagepub.com';
+
+export function sagePdfUrl(doi: string | null): string | null {
+    return doi && /^10\.1177\/(?:\d{7}x)?\d+$/i.test(doi) ? `https://${SAGE_HOST}/doi/pdf/${doi.toUpperCase()}` : null;
+}
+
+/** SAGE advertises the reader, even on articles with no citation_pdf_url. */
+function sagePdfLink(page: SitePage): string | null {
+    const doi = page.doi?.toLowerCase();
+    const pdf = sagePdfUrl(page.doi);
+    if (!pdf) return null;
+    const origin = `https://${SAGE_HOST}`;
+    let article: URL;
+    try { article = new URL(page.url); } catch { return null; }
+    if (article.origin !== origin || article.username || article.password
+        || ![`/doi/${doi}`, `/doi/full/${doi}`, `/doi/abs/${doi}`].includes(article.pathname.toLowerCase())) return null;
+    const doc = new DOMParser().parseFromString(page.html, 'text/html');
+    for (const anchor of Array.from(doc.querySelectorAll('a[href]')) as Element[]) {
+        try {
+            const reader = new URL(anchor.getAttribute('href')!, article);
+            if (reader.origin === origin && !reader.username && !reader.password && reader.pathname.toLowerCase() === `/doi/reader/${doi}`) {
+                return `${pdf}?download=true`;
+            }
+        } catch { /* malformed link */ }
+    }
+    return null;
+}
+
 export const PDF_RECOVERY_SITES: readonly PdfRecoverySite[] = [
     {
         host: 'www.sciencedirect.com',
@@ -146,6 +174,13 @@ export const PDF_RECOVERY_SITES: readonly PdfRecoverySite[] = [
         name: 'Taylor & Francis',
         paceMs: 8_000,
         pdfLink: tandfPdfLink,
+    },
+    {
+        host: SAGE_HOST,
+        domain: SAGE_HOST,
+        name: 'SAGE',
+        paceMs: 10_000,
+        pdfLink: sagePdfLink,
     },
 ];
 
@@ -282,8 +317,12 @@ export function recoverableImportCopies(
     return [...new Set(publisherFirst(sites))].map((site) => ({ site, ...siteCopyAmong(site, data?.pdf_candidates) }));
 }
 
-/** Titles of challenge pages (Cloudflare, the site's own robot check). */
-const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check/i;
+/**
+ * Titles of challenge pages: Cloudflare's, a site's own robot check,
+ * Silverchair's crawl prevention ("Validate User", a reCAPTCHA) and Project
+ * MUSE's ("Verification required").
+ */
+const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check|validate user|verification required|client challenge/i;
 
 /** Whether a page title is a challenge page's. */
 export function isChallengeTitle(title: string): boolean {

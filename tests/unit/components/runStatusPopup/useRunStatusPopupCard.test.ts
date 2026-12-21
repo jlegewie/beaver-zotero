@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     artifactRows: [] as any[],
     changesRows: [] as any[],
     importActions: [] as any[],
+    pdfCard: null as any,
     prefs: {} as Record<string, unknown>,
 }));
 
@@ -97,18 +98,32 @@ vi.mock('../../../../react/utils/toolCallLabelEnrich', () => ({
     resolveToolCallLabelEnrich: vi.fn(async () => null),
 }));
 vi.mock('../../../../src/utils/libraryIdentity', () => ({
-    resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),
+    resolveItemReference: vi.fn(async (ref) => {
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.library_id, ref.zotero_key);
+        return item ? { status: 'found', item } : { status: 'not_found' };
+    }),
+    libraryRefForLibraryID: () => 'u',
     resolveLibraryRef: (ref: { library_id?: number | null }) => ref.library_id ?? null,
 }));
-vi.mock('../../../../src/utils/zoteroUtils', () => ({ shortItemTitle: vi.fn(async () => 'Smith 2014') }));
+vi.mock('../../../../src/utils/zoteroUtils', () => ({ shortItemTitle: vi.fn(async () => 'Smith 2014'), loadFullItemDataWithAllTypes: async () => {} }));
 vi.mock('../../../../react/host/zotero/components/reviewChanges/useRunActionRows', () => ({
     useArtifactRows: () => mocks.artifactRows,
     useChangesRows: () => mocks.changesRows,
 }));
+vi.mock('../../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard', () => ({
+    useRecoveryPapers: () => null,
+    usePdfRecoveryCard: () => mocks.pdfCard,
+}));
 vi.mock('../../../../react/host/zotero/components/importCard/useImportActions', () => ({
     useImportActions: () => mocks.importActions,
+    useImportReference: () => (action: any) => action.proposed_data.item ?? {},
 }));
 
+vi.mock('../../../../react/host/zotero/components/importCard/useItemsRevision', () => ({
+    useItemsRevision: () => 0,
+}));
+
+import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import {
     activeRunAtom,
@@ -176,6 +191,8 @@ beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     store = createStore();
     latest = null;
+    mocks.importActions = [];
+    mocks.pdfCard = null;
     mocks.artifactRows = [];
     mocks.changesRows = [];
     mocks.prefs = {};
@@ -185,6 +202,7 @@ afterEach(() => {
     act(() => { roots.forEach(({ root }) => root.unmount()); });
     roots.forEach(({ container }) => container.remove());
     roots.length = 0;
+    vi.unstubAllGlobals();
 });
 
 describe('with no run', () => {
@@ -543,6 +561,49 @@ describe('when a run finishes', () => {
         expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
         expect(mocks.storeSet).toHaveBeenCalledWith(isThreadListViewAtom, false);
+        mocks.importActions = [];
+    });
+
+    it('counts a verified citation without opening the card and updates when its match is cleared', async () => {
+        vi.stubGlobal('Zotero', { Items: { getByLibraryAndKeyAsync: async () => ({ isRegularItem: () => true }) } });
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'citations', action_type: 'create_item', status: 'pending', proposed_data: { item: { source_id: 'W1' } } },
+        ];
+        store.set(externalReferenceItemMappingAtom, { W1: { library_id: 1, zotero_key: 'ABC12345' } });
+        store.set(activeRunAtom, run());
+        mount();
+        await act(async () => { store.set(activeRunAtom, run({ status: 'completed' })); });
+        expect(latest).toMatchObject({ imports: 'Already in your library' });
+
+        set(externalReferenceItemMappingAtom, { W1: null });
+        expect(latest).toMatchObject({ imports: '1 item to import' });
+    });
+
+    it('opens Beaver on a collapsed import card when nothing waits for a decision, so its PDF tray stays in view', () => {
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'import_item', status: 'applied', proposed_data: {} },
+        ];
+        mocks.pdfCard = { cardKey: 'run-1', model: { state: 'offer', text: 'Wiley blocked 1 PDF', button: 'get', rows: [] }, connectLibrary: 0 };
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'completed' }));
+
+        expect(latest).toMatchObject({ kind: 'completed', imports: '1 item imported' });
+        act(() => { (latest as any).onReviewImports(); });
+        expect(store.get(toolExpandedAtom('imports:run-1'))).toBeFalsy();
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    });
+
+    it('opens the import card on its rows when the collapsed card would have no line to show', () => {
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'import_item', status: 'applied', proposed_data: {} },
+        ];
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'completed' }));
+
+        act(() => { (latest as any).onReviewImports(); });
+        expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
         mocks.importActions = [];
     });
 

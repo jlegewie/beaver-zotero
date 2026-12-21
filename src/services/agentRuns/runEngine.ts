@@ -106,7 +106,7 @@ import {
     wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
 import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
-import { addExternalReferencesToMappingAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { ingestCitationRecordsAtom, markExternalReferenceImportedAtom } from './citationMatches';
 import { externalReferencesOfToolReturn } from './toolReturnReferences';
 import { CAPACITY_NOTICE_ID } from './runActivity';
 import { jobWaitAtom, settleJobWait, type JobWait } from './jobWait';
@@ -116,7 +116,7 @@ import { CITATION_TAG_PATTERN } from '@beaver/agent-core/citations/citationGramm
 import { runCitations, type Citation } from '@beaver/agent-core/types/citations';
 import {
     toAgentAction,
-    isItemCreatingAgentAction,
+    createdItemRef,
     itemActionExternalId,
 } from '@beaver/agent-core/agents/agentActionTypes';
 import {
@@ -180,7 +180,6 @@ import {
     runApprovalPolicyAtom,
     setRunFullAccessAtom,
 } from './runApprovalPolicy';
-import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { appendRunIfMissing, continuationOfferFor, findResumeChainRoot, findRunForResume, hasOnlyThinkingParts, lingeringCompletedRun, resolveErrorRunId, toRunError } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { prewarmMuPDFWorker } from '../../beaver-extract';
 import { sessionOf, type RetryCommit, type RunSession, type WriterPurpose } from './runSession';
@@ -1500,8 +1499,8 @@ export function createWSCallbacks(
             if (event.part.part_kind === "tool-return") {
                 // The session keeps found references for note citations in later writes.
                 const references = externalReferencesOfToolReturn(event.part);
-                if (references.length) set(addExternalReferencesToMappingAtom, references);
-                await session.host.processToolReturn(event.part, set);
+                if (references.length) set(ingestCitationRecordsAtom, references);
+                await session.host.processToolReturn(event.part);
 
                 // Open the new table unless its fill already opened it.
                 if (event.part.tool_name === "create_table") {
@@ -1910,28 +1909,14 @@ export function createWSCallbacks(
             }, 1);
             const actions = event.actions.map(toAgentAction);
             set(upsertAgentActionsAtom, actions);
+            set(ingestCitationRecordsAtom, [], actions);
 
-            // Mark external references as imported for applied item-creating actions
-            // This handles cases where actions are applied via PendingActionsBar
             for (const action of actions) {
-                if (isItemCreatingAgentAction(action) && action.status === 'applied' && action.result_data) {
-                    const externalId = itemActionExternalId(action);
-                    const resultData = action.result_data as CreateItemResultData;
-
-                    if (externalId && resultData.library_id && resultData.zotero_key) {
-                        const imported = {
-                            library_id: resultData.library_id,
-                            zotero_key: resultData.zotero_key,
-                            library_ref: resultData.library_ref,
-                        };
-                        // The session keeps it too, for note citations in later writes.
-                        set(externalReferenceItemMappingAtom, (prev) => ({ ...prev, [externalId]: imported }));
-                        session.host.markExternalReferenceImported(set, externalId, imported);
-                        logger(`WS onAgentActions: Marked external reference ${externalId} as imported`, 1);
-                    }
-                }
+                if (action.status !== 'applied') continue;
+                const id = itemActionExternalId(action);
+                const item = createdItemRef(action);
+                if (id && item) set(markExternalReferenceImportedAtom, id, item);
             }
-
             await session.host.prepareAgentActions(actions);
         },
 

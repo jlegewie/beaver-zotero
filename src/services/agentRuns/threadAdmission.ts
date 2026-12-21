@@ -28,6 +28,7 @@ import {
     replacementNotes,
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
+import { restoreCitationRecordsAtom } from "./citationMatches";
 import { sessionAction } from "./sessionActions";
 import { syncParkedCardsAtom } from "./parkedRuns";
 import { applyLoadedAgentActionsAtom, beginAgentActionsRead, historyReadSuperseded, markHistoryReadShown, type AgentActionsRead } from "./chatAgentActions";
@@ -171,13 +172,11 @@ export async function reconcileThread(
     const id = get(currentThreadIdAtom);
     if (!id) return false;
     const ticket = history && readTicket ? readTicket : beginAgentActionsRead(get, set);
-    const guardedSet = ((...args: any[]) =>
-        isCurrent() ? (set as any)(...args) : undefined) as Setter;
     const loaded = await loadThreadRuns(id, {
         history,
         onToolReturn: async (part, args) => {
             if (!isCurrent()) return;
-            await session.host.processToolReturn(part, guardedSet);
+            await session.host.processToolReturn(part);
             if (isCurrent()) return session.host.upgradeToolReturn(part, args ?? null);
         },
     });
@@ -236,6 +235,7 @@ export async function reconcileThread(
             ...(keepLocal && local ? [local.id] : []),
         ],
     );
+    set(restoreCitationRecordsAtom);
     unrecordedResults().resume();
     set(citationsAtom, loaded.citations);
     set(

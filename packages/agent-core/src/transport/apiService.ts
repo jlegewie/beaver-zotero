@@ -6,7 +6,7 @@ import { recordBackendHttpSuccess } from './backendReachability';
 import { getApiBaseUrl, getTransportConfigurationError } from './config';
 import { getRuntimeAdapter } from '../platform/runtime';
 
-type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /**
  * The 403 details the backend's bearer scheme emits when a request arrives
@@ -55,10 +55,14 @@ export interface RequestOptions {
 }
 
 export interface PostOptions extends RequestOptions {
+    /** A non-idempotent submission must never be replayed on redirects or a 401. */
+    singleAttempt?: boolean;
     /** Bind both the initial token and any refreshed token to the originating account. */
     expectedAccountId?: string;
     /** Withhold even malformed response bodies from diagnostics. */
     sensitiveResponse?: boolean;
+    /** Discard error details that may echo private request data. */
+    privateErrors?: boolean;
 }
 
 interface DispatchOptions extends PostOptions {
@@ -309,6 +313,7 @@ export class ApiService {
                 options?.assertDispatch?.();
                 return await fetch(`${this.baseUrl}${endpoint}`, {
                     method,
+                    ...(options?.singleAttempt ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
                     headers: { ...headers, ...options?.headers },
                     // `ArrayBufferLike`-backed views do not satisfy the DOM's
                     // `BodyInit`; the bytes a caller hands `postRaw` are always
@@ -340,7 +345,7 @@ export class ApiService {
 
         let response = await makeRequest(headers);
         throwIfDeadlineExpired();
-        if (response.status === 401) {
+        if (response.status === 401 && !options?.singleAttempt) {
             logger(`${method}: Received 401 for ${endpoint}. Refreshing session and retrying once.`, 2);
             const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`, options?.expectedAccountId);
             throwIfDeadlineExpired();
@@ -356,7 +361,7 @@ export class ApiService {
 
         throwIfDeadlineExpired();
         if (!response.ok && !(options?.acceptNotModified && response.status === 304)) {
-            await this.handleApiError(response, generation, options?.sensitiveResponse);
+            await this.handleApiError(response, generation, options);
         }
 
         // Every successful REST call proves Beaver's regular HTTPS API was
@@ -373,12 +378,17 @@ export class ApiService {
         const responseText = await response.text();
         const generation = this.responseGenerations.get(response);
         if (generation !== undefined) assertCredentialGeneration(generation);
+        return this.parseJsonText<T>(responseText, method, sensitive);
+    }
+
+    private parseJsonText<T>(responseText: string, method: HttpMethod, sensitive = false): T {
         try {
             return JSON.parse(responseText) as T;
-        } catch (parseError) {
+        } catch {
             if (sensitive) throw new Error('Invalid JSON response.');
-            logger(`${method}: JSON parse error. Response text: ${responseText}`);
-            throw parseError;
+            // Native parse errors can include excerpts of private response data.
+            logger(`${method}: JSON parse error`, 2);
+            throw new SyntaxError('Invalid API response');
         }
     }
     
@@ -434,17 +444,25 @@ export class ApiService {
     /**
     * Handles API response errors and throws appropriate custom errors
     */
-    private async handleApiError(response: Response, generation: number, sensitive = false): Promise<never> {
-        let errorBody = '';
-        try {
-            errorBody = await response.text();
+    private async handleApiError(response: Response, generation: number, options?: PostOptions): Promise<never> {
+        const privateErrors = options?.privateErrors;
+        const sensitive = privateErrors || options?.sensitiveResponse;
+        // Private requests may echo sensitive fields. Read only for blocked credentials.
+        if (privateErrors && response.status !== 403) {
             assertCredentialGeneration(generation);
-            if (!sensitive) logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
+            if (response.status >= 500) throw new ServerError();
+            throw new ApiError(response.status, response.statusText);
+        }
+        if (!sensitive) logger(`API error ${response.status}`, 2);
+        try {
+            const errorBody = await response.text();
+            assertCredentialGeneration(generation);
             const errorJson = JSON.parse(errorBody);
             const detail = errorJson.detail;
             if (response.status === 403 && typeof detail === 'string' && CREDENTIALS_BLOCKED_DETAILS.has(detail)) {
                 throw new CredentialsBlockedError();
             }
+            if (privateErrors) throw new ApiError(response.status, response.statusText);
             if (typeof detail === 'object' && detail !== null && !Array.isArray(detail)) {
                 throw new ApiError(
                     response.status,
@@ -462,7 +480,6 @@ export class ApiService {
         } catch (e) {
             assertCredentialGeneration(generation);
             if (isApiError(e)) throw e;
-            if (!sensitive) logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
             if (response.status >= 500) {
                 throw new ServerError(`Server error: ${response.status} - ${response.statusText}`);
             }
@@ -528,21 +545,17 @@ export class ApiService {
             });
             if (response.status === 304 && cached) {
                 assertCredentialGeneration(generation);
-                return JSON.parse(cached.bodyText) as T;
+                return this.parseJsonText<T>(cached.bodyText, 'GET');
             }
             const responseText = await response.text();
             const responseGen = this.responseGenerations.get(response) ?? generation;
             assertCredentialGeneration(responseGen);
+            const data = this.parseJsonText<T>(responseText, 'GET');
             const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
             if (etag) {
                 this.writeEtagCache(responseGen, cacheKey, etag, responseText);
             }
-            try {
-                return JSON.parse(responseText) as T;
-            } catch (parseError) {
-                logger(`GET: JSON parse error. Response text: ${responseText}`);
-                throw parseError;
-            }
+            return data;
         });
     }
 
@@ -552,6 +565,8 @@ export class ApiService {
     async post<T>(endpoint: string, body: any, options?: PostOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             const response = await this.request(endpoint, 'POST', body, deadline, {
+                singleAttempt: options?.singleAttempt,
+                privateErrors: options?.privateErrors,
                 assertDispatch: options?.assertDispatch,
                 expectedAccountId: options?.expectedAccountId,
                 sensitiveResponse: options?.sensitiveResponse,
@@ -599,6 +614,13 @@ export class ApiService {
             const generation = this.responseGenerations.get(response);
             if (generation !== undefined) assertCredentialGeneration(generation);
             return { bytes, headers: response.headers };
+        });
+    }
+
+    protected async put<T>(endpoint: string, body: unknown, options?: RequestOptions): Promise<T> {
+        return withDeadline(options, async (deadline) => {
+            const response = await this.request(endpoint, 'PUT', body, deadline, { assertDispatch: options?.assertDispatch });
+            return await this.parseJsonResponse<T>(response, 'PUT');
         });
     }
 

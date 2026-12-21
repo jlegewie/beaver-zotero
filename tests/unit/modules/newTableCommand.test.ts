@@ -173,6 +173,60 @@ describe('the menu entries', () => {
         return { own, menuElem };
     };
 
+    it('offers PDF retrieval before Beaver Actions on items only and reads the selection when invoked', async () => {
+        initContextMenus();
+        const entries = (target: string) => registered.filter(m => m.target === target).flatMap(m => m.menus);
+        const find = (entry: any) => entry.l10nID === 'beaver-context-menu-find-pdfs';
+        const itemEntries = entries('main/library/item');
+        const [item, actions] = itemEntries;
+        expect(item).toMatchObject({
+            menuType: 'menuitem',
+            l10nID: 'beaver-context-menu-find-pdfs',
+            icon: 'chrome://beaver/content/icons/find-pdfs.svg',
+        });
+        expect(actions.l10nID).toBe('beaver-context-menu-submenu');
+        expect(itemEntries.filter(find)).toHaveLength(1);
+        expect(actions.menus.some(find)).toBe(false);
+        const collections = entries('main/library/collection').flatMap(m => [m, ...(m.menus ?? [])]);
+        expect(collections.some(find)).toBe(false);
+        expect(collections.some(entry => entry.l10nID === 'beaver-context-menu-add-action')).toBe(true);
+        const previous = Z.Beaver.pdfRecovery;
+        const account = Z.Beaver.account;
+        const findMissing = vi.fn();
+        try {
+            const menu = menuState();
+            const paper = { isRegularItem: () => true, itemType: 'journalArticle' };
+            const note = { isRegularItem: () => false };
+            const deleted = { ...paper, deleted: true };
+            const feed = { ...paper, isFeedItem: true };
+            Z.Beaver.pdfRecovery = undefined;
+            item.onShowing(null, { ...menu, items: [paper] });
+            expect(menu.state.visible).toBe(false);
+            Z.Beaver.pdfRecovery = { findMissing };
+            Z.Beaver.account = { getSnapshot: () => ({ session: null }) };
+            item.onShowing(null, { ...menu, items: [paper] });
+            expect(menu.state.visible).toBe(false);
+            Z.Beaver.account = { getSnapshot: () => ({ session: {} }) };
+            for (const items of [[paper], [note, paper], [deleted, paper], [feed, paper]]) {
+                item.onShowing(null, { ...menu, items });
+                expect(menu.state.visible).toBe(true);
+            }
+            for (const items of [[note], [deleted], [feed], [deleted, note], [{ ...paper, itemType: 'book' }]]) {
+                item.onShowing(null, { ...menu, items });
+                expect(menu.state.visible).toBe(false);
+            }
+            expect(findMissing).not.toHaveBeenCalled();
+            const items = [deleted, paper];
+            item.onCommand(null, { items });
+            const [source] = findMissing.mock.calls[0];
+            expect(source.intent).toBe('batch');
+            expect((await source.read().next()).value).toEqual(items);
+        } finally {
+            Z.Beaver.account = account;
+            Z.Beaver.pdfRecovery = previous;
+        }
+    });
+
     it('adds New Beaver Table to the File menu below New Note, for library tabs where a table can be filed', async () => {
         initContextMenus();
         expect(registered.some((m) => m.target === 'main/library/addNote')).toBe(false);
@@ -296,6 +350,7 @@ describe('the menu entries', () => {
             // Zotero 8: a random key only; the l10n id identifies the entry.
             entry(fileMenu, ['zotero-custom-menu-AbC1-4'], 'beaver-new-table'),
             entry(itemMenu, ['zotero-custom-menu-AbC1-5'], 'beaver-note-export-submenu'),
+            entry(itemMenu, ['zotero-custom-menu-AbC1-6'], 'beaver-context-menu-find-pdfs'),
         ];
         const otherPlugin = [
             entry(collectionMenu, ['zotero-custom-menu-XyZ9-1', 'other\\@plugin\\.org-its-menu'], 'other-plugin-entry'),
@@ -342,7 +397,7 @@ describe('the menu entries', () => {
         initContextMenus();
         const submenus = registered
             .filter((m) => m.menuID === 'beaver-item-context-menu' || m.menuID === 'beaver-collection-context-menu')
-            .map((m) => m.menus[0]);
+            .flatMap(m => m.menus).filter(menu => menu.menuType === 'submenu');
         expect(submenus).toHaveLength(2);
         for (const submenu of submenus) {
             expect(submenu).toMatchObject({ l10nID: 'beaver-context-menu-submenu', icon: 'chrome://beaver/content/icons/beaver-actions.svg' });

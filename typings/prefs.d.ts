@@ -101,6 +101,10 @@ declare namespace _ZoteroTypes {
       "tables.openAfterCreate": boolean;
       "tables.fillWaitSeconds": number;
       "cloudPreparationConsent": string;
+      "libraryAccessConfirmation": string;
+      "libraryAccessDaily": string;
+      "libraryAccessTest": boolean;
+      "libraryAccessPromptDismissed": boolean;
     };
   }
 }

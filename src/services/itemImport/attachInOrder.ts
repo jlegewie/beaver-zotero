@@ -23,6 +23,7 @@
 import type { ImportAttachment } from '@beaver/agent-core/types/itemImport';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
+import { documentTypeFromStoredFields } from '../../utils/attachmentFiles';
 import { coordinateLibraryMutation } from '../libraryMutations';
 import { runCommittedTransaction } from '../committedTransaction';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
@@ -32,7 +33,8 @@ import {
     saveDownloadedAttachment,
     type DownloadedFile,
 } from '../pdfAttachmentFetch';
-import { PDF_FETCH_CANCELLED_MESSAGE } from '../pdfFetchDiagnostics';
+import { automaticPdfDiagnostics, importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
+import { createPdfFetchDiagnostics, PDF_FETCH_CANCELLED_MESSAGE, type PdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { fetchRecordSnapshot, saveRecordSnapshot, type RecordSnapshotResponse } from './recordSnapshot';
 
 /** Reported as the access method of a file the record named. */
@@ -79,6 +81,7 @@ async function prepare(
     attachment: ImportAttachment,
     signal: AbortSignal,
     assertAccess: () => void,
+    diagnostics?: PdfFetchDiagnostics,
 ): Promise<Prepared | null> {
     if (attachment.kind === 'record') {
         const externalId = attachment.external_id?.trim();
@@ -91,6 +94,7 @@ async function prepare(
         [{ url: attachment.url, accessMethod: RECORD_ACCESS_METHOD }],
         signal,
         assertAccess,
+        diagnostics,
     );
     return file ? { kind: 'file', file } : null;
 }
@@ -105,21 +109,34 @@ export async function attachInOrder(
     attachments: ImportAttachment[],
     signal: AbortSignal,
     assertAccess: () => void,
+    history?: PdfFetchHistory,
 ): Promise<AttachInOrderResult> {
     const assertCurrent = () => {
         if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
     };
-    const prepared: Array<Prepared | null> = await Promise.all(attachments.map(async (attachment) => {
+    const diagnostics = attachments.map(entry => {
+        if (!history || entry.kind === 'record') return;
+        if (!entry.content_type || documentTypeFromStoredFields(entry.content_type, entry.url.split(/[?#]/, 1)[0])) {
+            return createPdfFetchDiagnostics();
+        }
+    });
+    const prepared: Array<Prepared | null> = await Promise.all(attachments.map(async (attachment, index) => {
         try {
-            return await prepare(attachment, signal, assertAccess);
-        } catch (error) {
-            const what = attachment.kind === 'record' ? `record ${attachment.external_id}` : attachment.url;
-            logger(`itemImport/attachInOrder: fetching ${what} failed: ${error}`, 1);
+            return await prepare(attachment, signal, assertAccess, diagnostics[index]);
+        } catch {
+            logger('itemImport/attachInOrder: fetch failed', 1);
             return null;
         }
     }));
 
+    // Downloads run concurrently. Keep the proposal order in the paper's history.
+    diagnostics.forEach((attempt, index) => {
+        const entry = prepared[index];
+        if (!attempt) return;
+        if (!attachments[index].content_type && !entry && attempt.failureReason({ threw: false }) === 'unsupported_type') return;
+        history?.sources(attempt, false);
+    });
     const attached: Zotero.Item[] = [];
     let previousMs: number | null = null;
     try {
@@ -147,10 +164,11 @@ export async function attachInOrder(
                 }
             } catch (error) {
                 if (signal.aborted) throw error;
-                logger(`itemImport/attachInOrder: saving ${attachments[index].url} failed: ${error}`, 1);
+                logger('itemImport/attachInOrder: save failed', 1);
                 continue;
             }
             attached.push(attachment);
+            if (diagnostics[index] && entry.kind === 'file') history?.attachment(attachment, true, RECORD_ACCESS_METHOD);
             if (previousMs === null) {
                 previousMs = dateAddedMs(attachment);
                 continue;
@@ -162,7 +180,7 @@ export async function attachInOrder(
                 );
             } catch (error) {
                 if (signal.aborted) throw error;
-                logger(`itemImport/attachInOrder: ordering ${attachment.key} after the previous attachment failed: ${error}`, 1);
+                logger('itemImport/attachInOrder: ordering failed', 1);
             }
         }
     } finally {
@@ -173,6 +191,7 @@ export async function attachInOrder(
 
 export interface AttachInOrderTaskOptions {
     actionId?: string;
+    publisherHost?: string | null;
     runId?: string;
     threadId?: string;
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
@@ -199,28 +218,28 @@ export function scheduleAttachInOrderTask(
     };
 
     scheduleBackgroundTask(generateTaskId('pdf_fetch', libraryId, itemKey), 'pdf_fetch', async (signal: AbortSignal) => {
-        const startedAt = Date.now();
         let primary: Zotero.Item | null = null;
+        const history = importPdfHistory({ publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation, options.actionId);
         try {
             assertAccess();
             const parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, itemKey);
             if (!parent) throw new Error(`Item not found: ${libraryId}-${itemKey}`);
-            ({ primary } = await attachInOrder(parent, attachments, signal, assertAccess));
-        } catch (error: any) {
-            logger(`itemImport/attachInOrder: ${itemKey} failed: ${error?.message || error}`, 1);
+            ({ primary } = await attachInOrder(parent, attachments, signal, assertAccess, history));
+        } catch {
+            logger('itemImport/attachInOrder: task failed', 1);
         } finally {
+            const result = history.finish(signal.aborted);
             if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                 && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                 const attachment = primary as Zotero.Item | null;
                 options.onAttachmentResolved?.({
+                    pdfDiagnostics: automaticPdfDiagnostics(result),
                     threadId: options.threadId,
                     actionId: options.actionId,
                     libraryId,
                     zoteroKey: itemKey,
                     attachmentStatus: attachment ? 'available' : 'failed',
                     attachmentKey: attachment ? `${libraryId}-${attachment.key}` : undefined,
-                    accessMethod: attachment ? RECORD_ACCESS_METHOD : undefined,
-                    elapsedMs: Date.now() - startedAt,
                     failureReason: attachment ? undefined : 'error',
                 });
             }

@@ -214,7 +214,6 @@ describe('a chat found gone on the server', () => {
                 getModel: () => ({ id: 'model-1', name: 'model-1', provider: 'test' }),
                 agentActions: () => [],
                 confirmUndo: () => 'skip',
-                externalReferences: () => ({ externalRefs: {}, externalItemMapping: {} }),
                 hostWindow: () => null,
                 sidebarVisible: () => false,
                 cleanupTemporaryAnnotations: async () => {},

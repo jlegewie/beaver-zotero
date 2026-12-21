@@ -9,6 +9,9 @@
 
 import { resetWindowStore, store } from '../store';
 import { resetThreadSelectorCaches } from '../atoms/threads';
+import { citationPortAtom } from '../atoms/externalReferences';
+import { accountGenerationAtom } from '../atoms/profile';
+import { externalReferenceChecksAtom, externalReferenceGenerationAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isSidebarVisibleAtom } from '../atoms/ui';
 import { getSessionPort, installSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
@@ -37,7 +40,35 @@ function show(port: SessionPort): void {
     projection?.detach();
     const runtime = attached;
     projection = attachRunProjection(port, store, sessionStateAtoms(), () => runtime?.hostWindow);
+    store.set(citationPortAtom, port);
     showDiffPreviewsOfShownChat(left);
+}
+
+/** A standalone table can import cited works without viewing a chat. */
+export function attachTableCitations(runtime: WindowRuntime): void {
+    const runs = Zotero.Beaver.agentRuns;
+    if (!runs || runs.isShutDown()) return;
+    const atoms = sessionStateAtoms().filter(([, atom]) =>
+        atom === externalReferenceChecksAtom || atom === externalReferenceGenerationAtom);
+    const attach = () => {
+        const port = runs.acquire(runtime.id, null);
+        const matches = attachRunProjection(port, store, atoms, () => runtime.hostWindow);
+        store.set(citationPortAtom, port);
+        return () => {
+            matches.detach();
+            runs.release(runtime.id, port.sessionId);
+        };
+    };
+    let release = attach();
+    const unsubscribe = store.sub(accountGenerationAtom, () => {
+        if (runs.isShutDown()) return;
+        release();
+        release = attach();
+    });
+    Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
+        unsubscribe();
+        release();
+    });
 }
 
 /**
@@ -108,7 +139,10 @@ export function showChatSession(threadId: string | null): SessionPort | null {
     if (!current || registry?.isShutDown()) return null;
     // A window that started closing keeps the chat it shows.
     if (!registry || !attached) return current;
-    if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;
+    if (threadId === null) {
+        // Account changes revoke even an idle chat's port.
+        if (isIdleNewChat(current) && registry.commandPort(attached.id, current.sessionId)) return current;
+    } else if (current.get('currentThreadId') === threadId) return current;
     const port = registry.open(attached.id, threadId);
     show(port);
     return port;

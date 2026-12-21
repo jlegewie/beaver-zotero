@@ -1,4 +1,4 @@
-import React, { useState, useRef, ReactNode, useEffect } from 'react';
+import React, { useState, useRef, ReactNode, useEffect, useLayoutEffect } from 'react';
 import ContextMenu, { MenuFooter, MenuItem, MenuPosition } from './ContextMenu';
 import Icon from '../icons/Icon';
 import Tooltip from './Tooltip';
@@ -6,6 +6,8 @@ import { getDocumentFromElement } from '../utils/windowContext';
 
 interface MenuButtonProps {
     menuItems: MenuItem[];
+    /** Close a changing menu before a different command takes the selected index. */
+    menuKey?: string;
     variant?: string;
     width?: string;
     maxWidth?: string;
@@ -47,6 +49,7 @@ interface MenuButtonProps {
 */
 const MenuButton: React.FC<MenuButtonProps> = ({
     menuItems,
+    menuKey = '',
     variant = 'surface',
     width = undefined,
     maxWidth = undefined,
@@ -71,9 +74,17 @@ const MenuButton: React.FC<MenuButtonProps> = ({
     onAfterClose,
     dataType,
 }) => {
-    const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
+    const [openedKey, setOpenedKey] = useState<string | null>(null);
+    const isMenuOpen = openedKey === menuKey;
     const [menuPosition, setMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
     const buttonRef = useRef<HTMLButtonElement | null>(null);
+
+    useLayoutEffect(() => {
+        if (openedKey !== null && openedKey !== menuKey) {
+            setOpenedKey(null);
+            buttonRef.current?.focus({ preventScroll: true });
+        }
+    }, [openedKey, menuKey]);
 
     useEffect(() => {
         if (toggleCallback) {
@@ -91,7 +102,7 @@ const MenuButton: React.FC<MenuButtonProps> = ({
                 x: align === 'end' ? rect.right : rect.left,
                 y: rect.bottom + 5
             });
-            setIsMenuOpen(true);
+            setOpenedKey(menuKey);
             
             // Remove focus from the button after opening the menu
             buttonRef.current.blur();
@@ -152,7 +163,7 @@ const MenuButton: React.FC<MenuButtonProps> = ({
                 isOpen={isMenuOpen}
                 maxWidth={maxWidth}
                 maxHeight={maxHeight}
-                onClose={() => setIsMenuOpen(false)}
+                onClose={() => setOpenedKey(null)}
                 onAfterClose={onAfterClose}
                 position={menuPosition}
                 useFixedPosition={true}

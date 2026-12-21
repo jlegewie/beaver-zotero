@@ -17,7 +17,7 @@ import { CreateAnnotationsPreview } from './CreateAnnotationsPreview';
 import { EditAnnotationsPreview } from './EditAnnotationsPreview';
 import { DeleteAnnotationsPreview } from './DeleteAnnotationsPreview';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
-import { isStaleProposal, type ActionStatus, type PdfRecoveryRowState, type PreviewData } from './agentActionViewHelpers';
+import { isStaleProposal, type ActionStatus, type PreviewData } from './agentActionViewHelpers';
 import {
     getBatchRewriteOldContent,
     getEditNotePreviewKind,
@@ -87,10 +87,7 @@ export const ActionPreview: React.FC<{
     isCallOpen?: boolean;
     /** `create_items` only: each created item's full text, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
-    /** Created items the PDF recovery card offers right now. */
-    /** The PDF recovery card's progress with created items, by item key. */
-    recoveryByKey?: ReadonlyMap<string, PdfRecoveryRowState>;
-}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey, recoveryByKey }) => {
+}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey }) => {
     if (toolName === 'merge_items') {
         // A failed undo leaves the merge in place, and the action keeps its
         // result: show it as merged, not as the proposal.
@@ -328,7 +325,7 @@ export const ActionPreview: React.FC<{
 
     if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || isImportActionType(previewData.actionType)) {
         if (actions && actions.length > 0 && isImportActionType(actions[0].action_type)) {
-            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} recoveryByKey={recoveryByKey} />;
+            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} />;
         }
         // If no actions array provided, return fallback
         if (!actions || actions.length === 0) {
@@ -341,6 +338,7 @@ export const ActionPreview: React.FC<{
 
         return (
             <CreateItemsPreview
+                isCallOpen={isCallOpen}
                 actions={actions}
                 status={status}
             />

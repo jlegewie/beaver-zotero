@@ -106,8 +106,8 @@ it.each(['scope', 'account', 'deleted', 'cancelled'])('rechecks %s after waiting
     expect(remove).toHaveBeenCalled();
 });
 
-it('uses a PDF attached during download instead of saving a duplicate', async () => {
-    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType: 'application/pdf' };
+it.each(['application/pdf', 'application/epub+zip'])('uses a %s attached during download instead of saving a duplicate', async attachmentContentType => {
+    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType };
     parent.getAttachments.mockReturnValue([2]);
     vi.mocked(Zotero.Items.getAsync).mockResolvedValue(existing as any);
     await expect(fetchPdf()).resolves.toEqual({ attachment: existing });
@@ -131,6 +131,90 @@ it('retains the queue and shutdown barrier until an admitted save settles', asyn
     await expect(fetch).resolves.toMatchObject({ attachment: { key: 'SAVEDPDF' } });
     await disposal;
     expect(remove).toHaveBeenCalled();
+});
+
+describe('Frontiers DOI redirects', () => {
+    class TimeoutException extends Error {}
+    const doi = 'https://doi.org/10.3389/fpsyg.2024.1330720';
+    const page = 'https://www.frontiersin.org/articles/10.3389/fpsyg.2024.1330720/full';
+    const canonical = page.replace('/articles/', '/journals/psychology/articles/');
+
+    // A failed redirected GET can leave Zotero holding the preceding 302. It then
+    // revisits the same page with noDelay set before moving to the next resolver.
+    async function replay(url: string, error: Error, fallback = true, itemUrl?: string) {
+        (Zotero as any).HTTP = { TimeoutException };
+        const sent: string[] = [];
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(async (_resolvers, _path, hooks) => {
+            hooks.onAccessMethodStart('doi');
+            await hooks.onBeforeRequest(doi, false);
+            await hooks.onBeforeRequest(url, false);
+            sent.push(url);
+            hooks.onRequestError(error);
+            for (let i = 0; i < 2; i++) {
+                try {
+                    await hooks.onBeforeRequest(url, true);
+                    sent.push(url);
+                    return result;
+                } catch (e) {
+                    expect(e).toBe(error);
+                    hooks.onRequestError(e);
+                }
+            }
+            if (itemUrl) {
+                hooks.onAccessMethodStart('url');
+                try {
+                    await hooks.onBeforeRequest(itemUrl, false);
+                    sent.push(itemUrl);
+                    return result;
+                } catch (e) {
+                    expect(e).toBe(error);
+                    hooks.onRequestError(e);
+                }
+            }
+            hooks.onAccessMethodStart('oa');
+            await hooks.onBeforeRequest(result.url);
+            sent.push(result.url);
+            return result;
+        });
+        const resolvers = [
+            { pageURL: doi, accessMethod: 'doi' },
+            ...(itemUrl ? [{ pageURL: itemUrl, accessMethod: 'url' }] : []),
+            ...(fallback ? [{ url: result.url, accessMethod: 'oa' }] : []),
+        ];
+        await fetchPdfAttachment(parent, [zoteroResolverSource(resolvers)], controller.signal, assertAccess, diagnostics);
+        return { sent, attempts: diagnostics.attempts() };
+    }
+
+    it.each([page, canonical])('leaves time for the next resolver after a timeout at %s', async url => {
+        const { sent, attempts } = await replay(url, new TimeoutException());
+        expect(sent).toEqual([url, result.url]);
+        expect(attempts).toEqual([
+            { accessMethod: 'doi', host: 'www.frontiersin.org', outcome: 'network_error' },
+            { accessMethod: 'oa', host: 'example.org', outcome: 'ok' },
+        ]);
+    });
+
+    it.each([
+        [page, Object.assign(new Error(), { status: 503 })],
+        [page, new Error('Request timed out')],
+        [page.replace('/full', '/pdf'), new TimeoutException()],
+        [page.replace('www.frontiersin.org', 'another.example'), new TimeoutException()],
+    ] as const)('keeps retries outside the confirmed timeout case (%s)', async (url, error) => {
+        expect((await replay(url, error)).sent).toEqual([url, url]);
+    });
+
+    it('keeps the only available route', async () => {
+        expect((await replay(page, new TimeoutException(), false)).sent).toEqual([page, page]);
+        expect((await replay(page, new TimeoutException(), false, page)).sent).toEqual([page, page]);
+    });
+
+    it('skips the identical item page only, leaving different URLs available', async () => {
+        const same = await replay(page, new TimeoutException(), true, page);
+        expect(same.sent).toEqual([page, result.url]);
+        expect(same.attempts.map(a => a.accessMethod)).toEqual(['doi', 'oa']);
+        expect((await replay(page, new TimeoutException(), true, canonical)).sent).toEqual([page, canonical]);
+    });
 });
 
 describe('failure diagnostics', () => {
@@ -232,6 +316,25 @@ describe('failure diagnostics', () => {
             setNow(CHALLENGE_COOLDOWN_MS + 1);
             await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
             expect(sent).toEqual(['https://publisher.example/article/2', 'https://repository.example/2.pdf']);
+        });
+
+        it('does not hold back a download the user asked for', async () => {
+            recovery();
+            download.mockImplementation(driveEntries([
+                { method: 'url', url: 'https://publisher.example/article/1', error: challenge },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+
+            const sent: string[] = [];
+            download.mockImplementation(async (resolvers: unknown, path: string, options: any) => driveEntries([
+                { method: 'doi', url: 'https://publisher.example/article/2', wins: true },
+            ])(resolvers, path, {
+                ...options,
+                onBeforeRequest: async (url: string) => { await options.onBeforeRequest(url); sent.push(url); },
+            }));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([], { userAsked: true })], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(sent).toEqual(['https://publisher.example/article/2']);
+            expect(download.mock.calls.at(-1)?.[2]).toMatchObject({ shouldDisplayCaptcha: false });
         });
 
         it('is told by the host the challenge came from, or else the URL that was asked for', async () => {

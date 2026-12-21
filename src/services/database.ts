@@ -1,3 +1,4 @@
+import { PdfHistoryStore } from './pdfHistoryStore';
 import { ChatDraftStore } from './threads/chatDrafts';
 import type { SearchPreparationRow } from './searchIndexState';
 import { buildUntagJobInput, indexCleanupIdentity } from './backgroundProcessing/utils';
@@ -562,6 +563,11 @@ export class BeaverDB {
         this.conn = dbConnection;
     }
 
+    readonly pdfHistory = new PdfHistoryStore(
+        (...args) => this.queryAsync(...args),
+        work => this.conn.executeTransaction(work),
+    );
+
     /**
      * Every BeaverDB query runs through here so NULL parameters are spliced
      * into the SQL rather than bound; see `inlineNullParams` for why Zotero
@@ -610,6 +616,7 @@ export class BeaverDB {
         const previousVersion = getPref('installedVersion') || '0.1';
 
         await this.queryAsync(`PRAGMA foreign_keys = ON`);
+        await this.pdfHistory.init();
 
         // Tracks the schema version of the disposable drop-and-recreate tables
         // (document cache, background queue). Created first so the version

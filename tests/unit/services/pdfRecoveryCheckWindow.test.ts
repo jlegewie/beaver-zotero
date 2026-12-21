@@ -13,6 +13,9 @@ describe('isSitePage', () => {
         expect(isSitePage(SD, ARTICLE, 'An article - ScienceDirect')).toBe(true);
         expect(isSitePage(SD, ARTICLE, 'Just a moment...')).toBe(false);
         expect(isSitePage(SD, ARTICLE, 'Are you a robot?')).toBe(false);
+        // Silverchair's crawl prevention and Project MUSE's check.
+        expect(isSitePage(SD, ARTICLE, 'Validate User')).toBe(false);
+        expect(isSitePage(SD, ARTICLE, 'Project MUSE -- Verification required!')).toBe(false);
         expect(isSitePage(SD, ARTICLE, '')).toBe(false);
         expect(isSitePage(SD, 'https://doi.org/10.1016/x', 'Redirecting')).toBe(false);
         expect(isSitePage(SD, 'about:blank', 'x')).toBe(false);
@@ -92,6 +95,23 @@ describe('openCheckWindow', () => {
         };
     });
     afterEach(() => vi.useRealTimers());
+
+    it('runs a publisher check only in the supplied browser and leaves the enclosing window open', async () => {
+        const close = vi.fn();
+        win.document.querySelector = vi.fn(() => { throw Error('wrong cookie container'); });
+        delete win.viewerOriginalURI;
+        const check = openCheckWindow(ARTICLE, SD, { win, browser: page, close });
+        expect(await check.browser()).toBe(page);
+        expect(page.loadURI).toHaveBeenCalledWith({ spec: ARTICLE }, expect.anything());
+        expect((Zotero as any).openInViewer).not.toHaveBeenCalled();
+        respond(ARTICLE, 200, {}, 'An article');
+        await vi.advanceTimersByTimeAsync(2200);
+        expect(check.looksClear()).toBe(true);
+        check.close();
+        expect(close).toHaveBeenCalledOnce();
+        expect(win.closed).toBe(false);
+        expect(observers).toHaveLength(0);
+    });
 
     it('opens the page under a plain browser identity', () => {
         openCheckWindow('https://doi.org/10.1016/x', SD);

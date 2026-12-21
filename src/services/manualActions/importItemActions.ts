@@ -4,6 +4,7 @@
  * `addon.libraryOperations`.
  */
 
+import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ImportItemProposedData, ImportItemResultData } from '@beaver/agent-core/types/itemImport';
@@ -62,18 +63,37 @@ export async function executeImportItemAction(action: AgentAction, opts: Execute
  */
 export async function importExternalReference(
     externalId: string,
-    opts: ExecuteImportItemActionOptions & { provider?: string } = {},
+    opts: ExecuteImportItemActionOptions & { provider?: string; sessionId?: string } = {},
 ): Promise<ImportItemResultData> {
-    return writeImportItem(
-        { source: { kind: 'external', input: externalId, external_id: externalId, provider: opts.provider } },
-        {
-            libraryId: opts.libraryId,
-            collectionId: opts.collectionId,
-            runId: opts.runId,
-            threadId: opts.threadId,
-            onAttachmentResolved: opts.onAttachmentResolved,
-        },
-    );
+    const runs = Zotero.Beaver?.agentRuns;
+    const generation = Zotero.Beaver?.account?.getGeneration();
+    const record = (item: ZoteroItemReference, created: boolean) => {
+        if (!opts.sessionId || !runs || generation !== Zotero.Beaver?.account?.getGeneration()) return;
+        const { library_id, library_ref, zotero_key } = item;
+        try {
+            runs.recordCitationImport(opts.sessionId, opts.threadId, externalId, { library_id, library_ref, zotero_key }, created);
+        } catch {
+            // A display failure must not turn a successful write into a retry.
+            logger('Could not update the citation after import', 2);
+        }
+    };
+    try {
+        const result = await writeImportItem(
+            { source: { kind: 'external', input: externalId, external_id: externalId, provider: opts.provider } },
+            {
+                libraryId: opts.libraryId,
+                collectionId: opts.collectionId,
+                runId: opts.runId,
+                threadId: opts.threadId,
+                onAttachmentResolved: opts.onAttachmentResolved,
+            },
+        );
+        record(result, true);
+        return result;
+    } catch (error: any) {
+        if (error?.code === 'already_in_library' && error.details?.existing_item?.zotero_key) record(error.details.existing_item, false);
+        throw error;
+    }
 }
 
 /** Erase the item an applied import created, first making an attachment it moved standalone again. */

@@ -32,6 +32,11 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import type { ZoteroDataProviderOptions } from '../../../src/services/zoteroDataProvider';
+import * as importWriter from '../../../src/services/itemImport/write';
+import { importExternalReference } from '../../../src/services/manualActions/importItemActions';
+import { createWSCallbacks } from '../../../src/services/agentRuns/runEngine';
+import { sessionIn } from '../../helpers/runSession';
+import { markExternalReferenceDeletedAtom } from '../../../src/services/agentRuns/citationMatches';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { fakeViewer } from '../../helpers/runViewer';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
@@ -353,8 +358,126 @@ describe('the instance\'s run sessions', () => {
             accountGeneration: 1,
             userId: 'user-1',
         });
-        // A window's mappings are copied, not shared.
-        expect(operation.externalRefs).toEqual({ ext: { library_id: 1, zotero_key: 'KEY' } });
+        expect(operation.externalRefs).toEqual({});
+    });
+
+    it('shares a single lookup and note snapshot between viewers, even after both leave', async () => {
+        runs.attachWindow('window-1', viewer());
+        runs.attachWindow('window-2', viewer());
+        const first = runs.open('window-1', 'thread-1');
+        const second = runs.open('window-2', 'thread-1');
+        first.set('activeRun', streaming());
+        const row = { source: 'openalex', source_id: 'W1', library_items: [] };
+        const checks = vi.fn();
+        const off = second.sub('citationChecks', checks);
+        await Promise.all([first.checkCitations([row], 'observe'), second.checkCitations([row], 'observe')]);
+        expect(first.get('citationChecks')).toBe(second.get('citationChecks'));
+        expect(checks).toHaveBeenCalledTimes(2);
+        off();
+        const mappings = () => providerOptions[0].operationContext!().externalItemMapping;
+        expect(mappings()).toEqual({ W1: null });
+        const item = { library_id: 1, zotero_key: 'NEWITEM1' };
+        runs.recordCitationImport(first.sessionId, 'thread-1', 'W1', item);
+        expect(mappings()).toEqual({ W1: item });
+        runs.detachWindow('window-1');
+        runs.detachWindow('window-2');
+        expect(mappings()).toEqual({ W1: item });
+    });
+
+    it.each(['open', 'closed', 'reopened', 'duplicate', 'account changed'])(
+        'records a delayed row import in the original chat only (%s)', async (when) => {
+            let generation = 1;
+            beaver().account.getGeneration = () => generation;
+            beaver().agentRuns = runs;
+            const item = { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP001' };
+            const local = { libraryID: 12, key: item.zotero_key, deleted: false, isRegularItem: () => true };
+            vi.stubGlobal('Zotero', {
+                ...Zotero, Libraries: { userLibraryID: 1 }, Groups: { getLibraryIDFromGroupID: () => 12 },
+                Items: { getByLibraryAndKeyAsync: vi.fn(async () => local), loadDataTypes: vi.fn() },
+            });
+            onTestFinished(() => vi.unstubAllGlobals());
+            const row = { source: 'openalex', source_id: 'W1', library_items: [] };
+            runs.attachWindow('one', viewer());
+            runs.attachWindow('two', viewer());
+            const first = runs.open('one', 'original');
+            if (when === 'open' || when === 'duplicate') runs.open('two', 'original');
+            await first.checkCitations([row]);
+            let finish!: () => void;
+            vi.spyOn(importWriter, 'writeImportItem').mockImplementationOnce(() => new Promise((resolve, reject) => {
+                finish = () => when === 'duplicate'
+                    ? reject({ code: 'already_in_library', details: { existing_item: item } }) : resolve(item as any);
+            }));
+            const result = importExternalReference('W1', { sessionId: first.sessionId, threadId: 'original' });
+            const other = runs.open('one', 'other');
+            if (when === 'reopened') runs.open('two', 'original');
+            if (when === 'account changed') generation++;
+            finish();
+            if (when === 'duplicate') await expect(result).rejects.toMatchObject({ code: 'already_in_library' });
+            else await result;
+            expect(other.get('citationChecks')).toEqual(new Map());
+            const current = runs.open('two', 'original');
+            if (when === 'closed' || when === 'account changed') {
+                expect(current.sessionId).not.toBe(first.sessionId);
+                expect((current.get('citationChecks') as Map<string, any>).get('W1')?.item).toBeUndefined();
+            }
+            await current.checkCitations([row], 'observe');
+            const check = (current.get('citationChecks') as Map<string, any>).get('W1');
+            if (when === 'account changed') expect(check.status).toBe('miss');
+            else expect(check).toMatchObject({ status: 'found', item });
+            if (when === 'closed') expect(Zotero.Items.getByLibraryAndKeyAsync).toHaveBeenCalledWith(12, item.zotero_key);
+        },
+    );
+
+    it('rechecks a group key after disposal, trash and restore without a viewer', async () => {
+        vi.useFakeTimers();
+        const item = { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP001' };
+        const local = { libraryID: 12, key: item.zotero_key, deleted: true, isRegularItem: () => true };
+        let notify!: _ZoteroTypes.Notifier.Notify;
+        const unregisterObserver = vi.fn();
+        vi.stubGlobal('Zotero', {
+            ...Zotero, Libraries: { userLibraryID: 1 }, Groups: { getLibraryIDFromGroupID: () => 12 },
+            Items: { get: () => local, getByLibraryAndKeyAsync: async () => local, loadDataTypes: vi.fn() },
+            Notifier: { registerObserver: (observer: any) => { notify = observer.notify; return 'matches'; }, unregisterObserver },
+        });
+        onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+        runs.start(fakeAccount().account);
+        runs.attachWindow('one', viewer());
+        const first = runs.open('one', 'original');
+        runs.recordCitationImport(first.sessionId, 'original', 'W1', item);
+        runs.detachWindow('one');
+        expect(runs.portOf(first.sessionId)).toBeNull();
+        const reopened = runs.acquire('background', 'original');
+        await reopened.checkCitations([{ source_id: 'W1', source: 'openalex', library_items: [] }]);
+        const matches = () => providerOptions[1].operationContext!().externalItemMapping;
+        expect(matches()).toEqual({ W1: null });
+        local.deleted = false;
+        notify('modify', 'item', [10], {});
+        await vi.advanceTimersByTimeAsync(260);
+        expect(matches()).toEqual({ W1: item });
+        local.deleted = true;
+        notify('trash', 'item', [10], {});
+        await vi.advanceTimersByTimeAsync(260);
+        expect(matches()).toEqual({ W1: null });
+        runs.dispose('done');
+        expect(unregisterObserver).toHaveBeenCalledWith('matches');
+    });
+
+    it('keeps citation changes with their chat after its window moves on', () => {
+        const shown = viewer();
+        runs.attachWindow('window-1', shown);
+        const port = runs.open('window-1', 'thread-1');
+        port.set('activeRun', streaming());
+        const session = sessionIn(runs, port.sessionId)!;
+        runs.open('window-1', 'thread-2');
+
+        const item = { library_id: 1, zotero_key: 'CITED001' };
+        runs.recordCitationImport(port.sessionId, 'thread-1', 'W1', item);
+        expect(providerOptions[0].operationContext!().externalItemMapping).toEqual({ W1: item });
+        expect(providerOptions[1].operationContext!().externalItemMapping).toEqual({});
+
+        session.store.set(markExternalReferenceDeletedAtom, 'W1');
+        expect(providerOptions[0].operationContext!().externalItemMapping).toEqual({ W1: null });
+        expect(providerOptions[1].operationContext!().externalItemMapping).toEqual({});
     });
 
     it('grants a created note to the run that is still running, with or without a window', () => {
@@ -2894,14 +3017,22 @@ describe('the instance\'s run sessions', () => {
         expect(record).toHaveBeenCalledExactlyOnceWith(info, { userId: null, libraries: [] }, 'thread-1');
     });
 
-    it('keeps the reference mappings of a window that stops showing a running chat', () => {
+    it('matches streamed references for note writes after the last viewer leaves', async () => {
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
         port.set('activeRun', streaming());
         runs.detachWindow('window-1');
 
-        const operation = providerOptions[0].operationContext!();
-        expect(operation.externalRefs).toEqual({ ext: { library_id: 1, zotero_key: 'KEY' } });
+        const session = sessionIn(runs, port.sessionId)!;
+        const callbacks = createWSCallbacks(session.store.set, session);
+        const row = { source_id: 'W1', source: 'openalex', library_items: [] };
+        await callbacks.onToolReturn({ run_id: 'run-1', message_index: 0, part: {
+            part_kind: 'tool-return', tool_name: 'search_external', tool_call_id: 'call', content: 'ok',
+            metadata: { view: { view_type: 'external_reference_list', tool_name: 'search_external', references: [row] } },
+        } } as any);
+        await vi.waitFor(() => expect(providerOptions[0].operationContext!()).toMatchObject({
+            externalRefs: { W1: row }, externalItemMapping: { W1: null },
+        }));
     });
 
     it('settles a blocked chat once for all the windows that show it, keeping what the server never saved', async () => {
@@ -3019,6 +3150,7 @@ describe('the host of a session', () => {
             issuer: () => null,
             owner: () => 'run:s1',
             threadId: () => 'thread-1',
+            references: () => ({ externalRefs: { ext: { source: 'openalex', source_id: 'ext' } }, externalItemMapping: {} }),
             live: () => true,
             model: () => ({ id: 'session-model' }) as any,
             notifyInput: options.notifyInput,
@@ -3050,6 +3182,7 @@ describe('the host of a session', () => {
             issuer: () => (shown ? pressing : null),
             owner: () => 'run:s1',
             threadId: () => 'thread-1',
+            references: () => ({ externalRefs: { ext: { source: 'openalex', source_id: 'ext' } }, externalItemMapping: {} }),
             live: () => true,
             model: () => null,
             unrecorded: () => new UnrecordedResults(),
@@ -3075,6 +3208,7 @@ describe('the host of a session', () => {
             issuer: () => (issuerShows ? pressing : null),
             owner: () => 'run:s1',
             threadId: () => 'thread-1',
+            references: () => ({ externalRefs: { ext: { source: 'openalex', source_id: 'ext' } }, externalItemMapping: {} }),
             live: () => true,
             model: () => null,
             unrecorded: () => new UnrecordedResults(),
@@ -3156,6 +3290,7 @@ describe('the host of a session', () => {
             viewer: (windowId) => (windowId === 'pressing' ? pressing : null),
             owner: () => 'run:s1',
             threadId: () => 'thread-1',
+            references: () => ({ externalRefs: { ext: { source: 'openalex', source_id: 'ext' } }, externalItemMapping: {} }),
             live: () => true,
             model: () => null,
             unrecorded: () => new UnrecordedResults(),
@@ -3178,7 +3313,7 @@ describe('the host of a session', () => {
         const run = beaver().libraryOperations.run as ReturnType<typeof vi.fn>;
         expect(run.mock.calls.map((call) => call[0])).toEqual(['undoCreateNoteAction', 'undoEditNoteAction']);
         expect(run.mock.calls[0][2]).toMatchObject({ owner: 'run:s1' });
-        expect(run.mock.calls[1][1][1]).toMatchObject({ threadId: 'thread-1', externalRefs: { ext: { library_id: 1, zotero_key: 'KEY' } } });
+        expect(run.mock.calls[1][1][1]).toMatchObject({ threadId: 'thread-1', externalRefs: { ext: { source_id: 'ext' } } });
     });
 
     it('undoes an import that moved a library attachment through the import undo', async () => {

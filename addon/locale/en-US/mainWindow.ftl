@@ -14,6 +14,9 @@ item-pane-status = Beaver Status
 beaver-context-menu-submenu =
     .label = Beaver Actions
 
+beaver-context-menu-find-pdfs =
+    .label = Find Missing PDFs with Beaver…
+
 beaver-context-menu-context-header =
     .label = { $context }
 

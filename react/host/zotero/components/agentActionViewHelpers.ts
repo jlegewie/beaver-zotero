@@ -117,28 +117,17 @@ export function createdItemsFullText(result: ToolResult | null | undefined): Cre
 export function createItemsFullTextSummary(
     created: CreatedItemFullText[] | null,
     single: boolean,
-    /** Where the PDF recovery card stands with items the return left without full text. */
-    recovery: ReadonlyMap<string, PdfRecoveryRowState> = new Map(),
 ): string | null {
     if (!created || created.length === 0 || created.some((item) => item.kind === undefined)) return null;
-    const stateOf = (item: CreatedItemFullText) => (item.kind === null && item.zoteroKey ? recovery.get(item.zoteroKey) : undefined);
-    const withFullText = created.filter((item) => item.kind !== null || stateOf(item) === 'added').length;
-    if (withFullText === 0) {
-        return created.every((item) => stateOf(item) === 'pending') ? 'no PDF yet' : 'no full text';
-    }
+    const withFullText = created.filter((item) => item.kind !== null).length;
+    if (withFullText === 0) return 'no full text';
     return single ? 'with full text' : `${withFullText} with full text`;
 }
 
-/**
- * Where the PDF recovery card stands with an item the return left without
- * full text: it still offers to get its PDF, or it got it.
- */
-export type PdfRecoveryRowState = 'pending' | 'added';
-
-/** What an expanded row says about a created item's full text, the recovery card's progress included. */
-export function fullTextRowLabel(kind: string | null, recovery?: PdfRecoveryRowState): string {
+/** The attachment the tool reported for one created item. */
+export function fullTextRowLabel(kind: string | null): string {
     switch (kind) {
-        case null: return recovery === 'added' ? 'PDF attached' : recovery === 'pending' ? 'No PDF yet' : 'No full text';
+        case null: return 'No full text';
         case 'pdf': return 'PDF attached';
         case 'epub': return 'EPUB attached';
         case 'snapshot': return 'Snapshot saved';

@@ -3,6 +3,7 @@ import {
     MAX_PDF_FETCH_ATTEMPTS,
     PDF_FAILURE_PRIORITY,
     PDF_FETCH_CANCELLED_MESSAGE,
+    LIBRARY_ACCESS_METHOD,
     PdfFetchFailure,
     classifyRequestError,
     createPdfFetchDiagnostics,
@@ -119,6 +120,20 @@ describe('attempt tracking', () => {
         diagnostics.onRequestError(new ChallengeUrlSkipped('https://www.sciencedirect.com/science/article/pii/S1'));
         expect(diagnostics.attempts().map((attempt) => attempt.host)).toEqual(['repository.example.org']);
         expect([...diagnostics.challengedHosts()].sort()).toEqual(['repository.example.org', 'www.sciencedirect.com']);
+    });
+
+    it("leaves a check met through the user's library out of the challenged hosts", () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        diagnostics.recordSourceAttempt(LIBRARY_ACCESS_METHOD, 'www.sciencedirect.com', new PdfFetchFailure('bot_challenge', 'Library: needs_check'));
+        expect(diagnostics.challengedHosts().size).toBe(0);
+        expect(diagnostics.attempts()).toEqual([expect.objectContaining({ accessMethod: 'library', host: 'www.sciencedirect.com', outcome: 'bot_challenge' })]);
+    });
+
+    it("reports the library's own reason as its attempt's outcome", () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        diagnostics.recordSourceAttempt(LIBRARY_ACCESS_METHOD, 'www.pnas.org', new PdfFetchFailure('bot_challenge', 'Library: needs_check'), 'consent_page');
+        expect(diagnostics.challengedHosts().size).toBe(0);
+        expect(diagnostics.attempts()).toEqual([{ accessMethod: 'library', host: 'www.pnas.org', outcome: 'consent_page' }]);
     });
 
     it('reports a page that loads without yielding a file as no_pdf_found', () => {

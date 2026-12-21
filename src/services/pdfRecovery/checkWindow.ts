@@ -25,15 +25,10 @@ const READY_POLL_MS = 50;
 /** How long the site's page must stay put without a challenge to look clear. */
 const SETTLE_MS = 1_000;
 
-export interface CheckWindow {
+/** A window Beaver shows a site's pages in, for the user. */
+export interface PageWindow {
     /** Aborts when the window goes (the user closed it, its time ran out, or Beaver closed it): it ends the downloads in it. */
     signal: AbortSignal;
-    /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
-    looksClear(): boolean;
-    /** Whether the page the window was sent to led to another site's page, and has stayed there for a while. */
-    landedElsewhere(): boolean;
-    /** Show another site's page, for its check. */
-    show(url: string, site: PdfRecoverySite): void;
     /** The window's `<browser>` to download in, once the window is set up; null once it is gone. */
     browser(): Promise<any>;
     /** Give the window its full time again: it is making progress. */
@@ -44,6 +39,15 @@ export interface CheckWindow {
     close(): void;
 }
 
+export interface CheckWindow extends PageWindow {
+    /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
+    looksClear(): boolean;
+    /** Whether the page the window was sent to led to another site's page, and has stayed there for a while. */
+    landedElsewhere(): boolean;
+    /** Show another site's page, for its check. */
+    show(url: string, site: PdfRecoverySite): void;
+}
+
 /** Whether this Zotero can show a check under a plain browser identity (Zotero 9 and later). */
 export function canOpenCheckWindow(): boolean {
     return typeof (Zotero as any).VersionHeader?.getPlainFirefoxUA === 'function'
@@ -51,7 +55,7 @@ export function canOpenCheckWindow(): boolean {
 }
 
 /** Open `url` for the user to pass `site`'s check. */
-export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckWindow {
+export function openCheckWindow(url: string, firstSite: PdfRecoverySite, embedded?: { win: Window; browser: any; close(): void }): CheckWindow {
     const timers = getSystemTimers();
     let site = firstSite;
     const gone = new AbortController();
@@ -73,7 +77,8 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
         timers.clearTimeout(deadline);
         stopWatching?.();
         try {
-            if (win && !win.closed) win.close();
+            if (embedded) embedded.close();
+            else if (win && !win.closed) win.close();
         } catch { /* already gone */ }
         gone.abort();
     };
@@ -86,11 +91,11 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     const element = (): any => {
         // A window the user closed ends at once, not at the next look.
         if (!done && win?.closed) finish();
-        return done || !win ? null : win.document?.querySelector('browser') ?? null;
+        return done || !win ? null : embedded?.browser ?? win.document?.querySelector('browser') ?? null;
     };
 
     try {
-        win = (Zotero as any).openInViewer(url, {
+        win = embedded?.win ?? (Zotero as any).openInViewer(url, {
             customUserAgent: (Zotero as any).VersionHeader.getPlainFirefoxUA(),
         }) as Window;
     } catch (error) {
@@ -108,7 +113,7 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
         if (page) stopWatching = watchPageResponses(page, (response) => { lastResponse = response; });
     };
     const ready = (async () => {
-        while (!done && !(win && (win as any).viewerOriginalURI !== undefined && element())) {
+        while (!done && !embedded && !(win && (win as any).viewerOriginalURI !== undefined && element())) {
             watch();
             if (!win || win.closed) finish();
             else await systemDelay(READY_POLL_MS);
@@ -191,7 +196,8 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
         });
     };
 
-    focus();
+    if (embedded) show(url, firstSite);
+    else focus();
     return {
         signal: gone.signal,
         looksClear: () => !done && clearSince !== null && Date.now() - clearSince >= SETTLE_MS,

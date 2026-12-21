@@ -1,4 +1,4 @@
-import { batchFindByRecordIdentifiers } from '../../src/utils/batchFindExistingReferences';
+import { batchFindByRecordIdentifiers } from './batchFindExistingReferences';
 
 /**
  * Data for finding existing references in Zotero library

@@ -43,7 +43,10 @@ import {
 } from '../../host/zotero/components/reviewChangeRows';
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
 import { useImportActions } from '../../host/zotero/components/importCard/useImportActions';
-import { countImports, importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
+import { useCurrentImports } from '../../host/zotero/components/importCard/useCurrentImports';
+import { importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
+import { usePdfRecoveryCard, useRecoveryPapers } from '../../host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+import { importCardLine } from '../../host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import { previewBackgroundCard } from './runStatusStack';
 import { unseenLabel } from '../../atoms/runActivity';
@@ -132,6 +135,12 @@ interface CompletedDetails {
     hiddenArtifactCount: number;
     changes: string | null;
     imports: string | null;
+    /**
+     * Review imports opens the card on its rows, unless nothing waits for a
+     * decision and the collapsed card has a line to keep in view (its PDF tray,
+     * or the library prompt).
+     */
+    expandImports: boolean;
     /** The answer's first run, which keys its import card. */
     firstRunId: string | null;
 }
@@ -150,6 +159,10 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
     const artifactRows = useArtifactRows(runIds);
     const changesRows = useChangesRows(runIds);
     const importActions = useImportActions(runIds);
+    const { counts, checking, importedPdfs } = useCurrentImports(importActions, true);
+    // The line under the collapsed import card, as the card works it out.
+    const pdfCard = usePdfRecoveryCard(chain[0]?.id, useRecoveryPapers(importActions, importedPdfs, { libraryProspects: true }));
+    const importLine = importCardLine(pdfCard?.model ?? null, pdfCard?.connectLibrary ?? 0, pdfCard?.linkDisabled);
 
     return useMemo(() => {
         const run = chain.length > 0 ? chain[chain.length - 1] : null;
@@ -164,10 +177,11 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
             })),
             hiddenArtifactCount: artifactRows.length - shown.length,
             changes: changesRows.length > 0 ? (getChangesCardHeading(changesRows).trail ?? '') : null,
-            imports: importActions.length > 0 ? importCardHeading(countImports(importActions)).headline : null,
+            imports: importActions.length > 0 ? importCardHeading(counts, { checking }).headline : null,
+            expandImports: counts.pending + counts.failed + counts.unconfirmed > 0 || importLine === null,
             firstRunId: chain[0]?.id ?? null,
         };
-    }, [chain, artifactRows, changesRows, importActions]);
+    }, [chain, artifactRows, changesRows, importActions, importLine, counts, checking]);
 }
 
 /**
@@ -225,10 +239,13 @@ function useLiveCard(): RunStatusPopupCard | null {
     // The import card keys its expansion by the answer's first run.
     const setToolExpanded = useSetAtom(setToolExpandedAtom);
     const importCardKey = completed.firstRunId;
+    // A collapsed card with a PDF tray or library prompt and nothing to decide
+    // stays as it is, so that line stays in view.
+    const expandImports = completed.expandImports;
     const onReviewImports = useCallback(() => {
-        if (importCardKey) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
+        if (importCardKey && expandImports) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
         openShownChat();
-    }, [importCardKey, setToolExpanded]);
+    }, [importCardKey, expandImports, setToolExpanded]);
 
     if (!enabled) return null;
     if (live) return dismissed.has(live.signature) ? null : live.card;
