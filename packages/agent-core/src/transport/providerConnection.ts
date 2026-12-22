@@ -33,7 +33,7 @@ import {
     type RequestKeepalive,
 } from './agentDataDispatch';
 import { getWSAuthToken } from './agentService';
-import { isNotWordFeature, WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
 import { WORD_REQUEST_EVENT, WORD_RESPONSE_TYPE, wordError } from '../protocol/wordProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
@@ -188,8 +188,7 @@ export class ProviderConnection {
             // library set can change between reconnects.
             const identity = resolveClientIdentity();
             // Only this socket's live guard can authorize the declaration.
-            const features = identity.clientFeatures.filter(feature =>
-                isNotWordFeature(feature) && feature !== GUARDED_LIBRARY_READS_FEATURE);
+            const features = identity.clientFeatures.filter(feature => feature !== GUARDED_LIBRARY_READS_FEATURE);
             if (identity.isProviderCurrent) features.push(GUARDED_LIBRARY_READS_FEATURE);
             if (this.dataProvider?.prepare_citation_request) features.push(PREPARE_CITATION_FEATURE);
             const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {

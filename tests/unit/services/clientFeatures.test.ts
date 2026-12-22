@@ -139,9 +139,6 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // executes, renders and undoes edit_item_tags / edit_item_collections may be
 // offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
-    'word_context_v2',
-    'word_citation_catalogue_v1',
-    'word_structure_v1',
     'external_files',
     'pdf_candidates',
     'ask_user_question',
@@ -247,7 +244,7 @@ function featuresFromVersion(version: string): string[] {
 // gates and declaration-only features mirrored in this file.
 const EXPECTED_DECLARED_FEATURES = [
     ...featuresFromVersion(CURRENT_VERSION),
-    ...DECLARATION_ONLY_FEATURES.filter(feature => !feature.startsWith('word_')),
+    ...DECLARATION_ONLY_FEATURES,
 ].sort();
 
 describe('client feature declaration (Lane C)', () => {
@@ -263,13 +260,8 @@ describe('client feature declaration (Lane C)', () => {
         expect(new Set(ZOTERO_PLUGIN_FEATURES).size).toBe(ZOTERO_PLUGIN_FEATURES.length);
     });
 
-    it('reserves document context for the Word chat connection', () => {
-        expect(CLIENT_FEATURES.WORD_CONTEXT_V2).toBe('word_context_v2');
-        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CONTEXT_V2);
-        expect(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1).toBe('word_citation_catalogue_v1');
-        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1);
-        expect(CLIENT_FEATURES.WORD_STRUCTURE_V1).toBe('word_structure_v1');
-        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_STRUCTURE_V1);
+    it('keeps Word document access out of the plugin feature vocabulary', () => {
+        expect(ZOTERO_PLUGIN_FEATURES.some(feature => feature.startsWith('word_'))).toBe(false);
     });
 
     it('advertises the full feature set in the production handshake', async ({ onTestFinished }) => {

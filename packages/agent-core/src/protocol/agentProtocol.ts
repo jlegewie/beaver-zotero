@@ -1,8 +1,7 @@
 export type { DuplicatesRequest, DuplicatesResponse } from './duplicates';
-import { WORD_CITATION_CATALOGUE_FEATURE, WORD_STRUCTURE_FEATURE } from './wordProtocol';
 export {
-    WORD_CITATION_CATALOGUE_FEATURE, WORD_STRUCTURE_FEATURE, isWordCitationRecord, isWordCitationItem,
-    type WordStructure, type WordCell, type WordSpan,
+    isWordCitationRecord, isWordCitationItem,
+    type WordStructure, type WordCell, type WordSpan, type WordNote,
     type WordCitationRecord, type WordCitationItem, type WordCitation,
 } from './wordProtocol';
 export { validateArtifactRequest } from './artifactProtocol';
@@ -43,10 +42,6 @@ export interface WSBaseEvent {
 /** Ready event sent after connection validation completes */
 export interface WSReadyEvent extends WSBaseEvent {
     thread_admission_version?: number;
-    /** Negotiated on the Word pane's chat connection only. */
-    supports_word_context?: boolean;
-    supports_word_citation_catalogue?: boolean;
-    supports_word_structure?: boolean;
     event: 'ready';
     /** Reads library_context and client_context directly from the prompt. */
     supports_prompt_context?: boolean;
@@ -3280,9 +3275,6 @@ export interface ZoteroInstanceWire {
  * values MUST match the backend's `FEAT_*` constants exactly.
  */
 export const CLIENT_FEATURES = {
-    WORD_CONTEXT_V2: 'word_context_v2',
-    WORD_CITATION_CATALOGUE_V1: WORD_CITATION_CATALOGUE_FEATURE,
-    WORD_STRUCTURE_V1: WORD_STRUCTURE_FEATURE,
     ZOTERO_DUPLICATES: 'zotero_duplicates',
     LIBRARY_MANAGEMENT: 'library_management',
     MANAGE_LIBRARY_STRUCTURE: 'manage_library_structure',
@@ -3594,12 +3586,7 @@ export const ZOTERO_AGENT_NAME = 'beaver';
  * Features the current Zotero plugin build always declares in the auth
  * handshake.
  */
-export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES).filter(isNotWordFeature);
-
-export function isNotWordFeature(feature: string): boolean {
-    return feature !== CLIENT_FEATURES.WORD_CONTEXT_V2 && feature !== WORD_CITATION_CATALOGUE_FEATURE &&
-        feature !== WORD_STRUCTURE_FEATURE;
-}
+export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES);
 
 /** Current library context for application state */
 export interface CurrentLibrary {
@@ -3917,9 +3904,6 @@ export interface AgentRunRequest {
 export interface WSReadyData {
     supportsPromptContext?: boolean;
     thread_admission_version?: number;
-    supports_word_context?: boolean;
-    supports_word_citation_catalogue?: boolean;
-    supports_word_structure?: boolean;
     subscriptionStatus: SubscriptionStatus;
     processingMode: ProcessingMode;
     indexingComplete: boolean;

@@ -218,18 +218,17 @@ describe('ProviderConnection', () => {
             conn.close();
         });
 
-        it('never declares or dispatches Word document reads on a provider socket', async () => {
-            const clientFeatures = ['portable_ids', 'word_context_v2', 'word_citation_catalogue_v1', 'word_structure_v1'];
+        it.each(['word_read', 'word_search'])('never dispatches %s on a provider socket', async op => {
+            const clientFeatures = ['portable_ids'];
             setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures }));
             const handle = vi.fn();
             const conn = new ProviderConnection('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
             const auth = await captureAuthMessage(() => conn.connect());
             expect(auth.client_features).toEqual(['portable_ids']);
-            expect(clientFeatures).toContain('word_context_v2');
-            await dispatchProviderMessage(conn, { event: 'word_request', request_id: 'req', op: 'word_read' });
+            await dispatchProviderMessage(conn, { event: 'word_request', request_id: 'req', op });
             expect(handle).not.toHaveBeenCalled();
             expect(JSON.parse(TestWebSocket.instances[0].send.mock.calls.at(-1)![0])).toMatchObject({
-                type: 'word_response', request_id: 'req', op: 'word_read', error_code: 'access_denied',
+                type: 'word_response', request_id: 'req', op, error_code: 'access_denied',
             });
         });
 

@@ -244,9 +244,9 @@ describe('AgentService run reattach', () => {
             data: { session_id, paragraphs: [{ id: 'p1', text: 'private' }], remaining: 0 },
         });
         const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-        const features = ['run_reattach', 'word_context_v2'];
+        const features = ['run_reattach'];
         setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures: features }));
-        const ready = { ...READY_WITH_REATTACH, supports_word_context: true, supports_prompt_context: true };
+        const ready = { ...READY_WITH_REATTACH, supports_prompt_context: true };
         const connecting = service.connect({
             ...CHAT_REQUEST,
             user_prompt: {

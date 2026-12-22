@@ -29,8 +29,6 @@ import {
 } from './agentDataDispatch';
 import {
     AgentRunRequest,
-    CLIENT_FEATURES,
-    isNotWordFeature,
     WORD_ADDIN_CLIENT_TYPE,
     ExtractSchemaVersionsWire,
     ZoteroInstanceWire,
@@ -43,7 +41,7 @@ import {
     WORD_RESPONSE_TYPE,
     checkedWordResponse,
     hasWordContext,
-    wordPromptForServer,
+    validWordContext,
     validWordParams,
     wordError,
     type WSWordRequest,
@@ -307,7 +305,7 @@ export class AgentService {
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
     /** Belongs only to the socket that sent this turn's snapshot. Never reattached. */
-    private wordSession?: { id: string; catalogue: boolean; structured: boolean };
+    private wordSessionId?: string;
     /** Even a turn without a snapshot can quote a document from chat history. */
     private wordConnection = false;
     /** Heartbeat pings written and pongs read on the current connection. */
@@ -404,7 +402,7 @@ export class AgentService {
         this.serverSupportsRequestKeepalive = false;
         this.serverSupportsHeartbeat = false;
         this.serverSupportsRunReattach = false;
-        this.wordSession = undefined;
+        this.wordSessionId = undefined;
         this.wordConnection = false;
         this.pingsSent = 0;
         this.pongsReceived = 0;
@@ -702,16 +700,12 @@ export class AgentService {
         const resolvedConnectTelemetry = connectTelemetry ?? connectRecoveryAuthFields(1, null);
         const { connect_started_at_ms: connectStartedAtMs, ...wireTelemetry } = resolvedConnectTelemetry;
         this.wordConnection = clientType === WORD_ADDIN_CLIENT_TYPE;
-        const declaresWord = this.wordConnection && clientFeatures?.includes(CLIENT_FEATURES.WORD_CONTEXT_V2) === true;
-        const declaresCatalogue = declaresWord && clientFeatures?.includes(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1) === true;
-        const features = clientFeatures?.filter(feature => isNotWordFeature(feature) ||
-            (declaresWord && (feature !== CLIENT_FEATURES.WORD_STRUCTURE_V1 || declaresCatalogue)));
         const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
             type: 'auth',
             token,
             frontend_version: frontendVersion,
             ...(clientType ? { client_type: clientType } : {}),
-            ...(features ? { client_features: features } : {}),
+            ...(clientFeatures ? { client_features: clientFeatures } : {}),
             ...(zoteroInstance ? { zotero_instance: zoteroInstance } : {}),
             ...(extractSchemaVersions ? { extract_schema_versions: extractSchemaVersions } : {}),
             ...wireTelemetry,
@@ -778,16 +772,10 @@ export class AgentService {
                         this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
                         return;
                     }
-                    const wordEnabled = declaresWord &&
-                        data.supports_word_context === true && data.supportsPromptContext === true;
-                    const catalogue = wordEnabled && declaresCatalogue && data.supports_word_citation_catalogue === true;
-                    const structured = catalogue && features?.includes(CLIENT_FEATURES.WORD_STRUCTURE_V1) === true &&
-                        data.supports_word_structure === true;
-                    const original = request.user_prompt;
-                    const usesWord = original && (hasWordContext(original) || (this.wordConnection && original.library_context != null));
-                    const prompt = usesWord ? wordPromptForServer(original, catalogue, structured) : original;
+                    const prompt = request.user_prompt;
+                    const usesWord = prompt && (hasWordContext(prompt) || (this.wordConnection && prompt.library_context != null));
                     if (usesWord && (
-                        !wordEnabled || !prompt ||
+                        !this.wordConnection || data.supportsPromptContext !== true || !validWordContext(prompt) ||
                         isContinuationPrompt(prompt) || prompt.resumes_run_id != null || prompt.resume_trigger != null ||
                         prompt.continuation != null || request.retry_run_id != null || request.retry_trigger != null ||
                         request.retry_keep_run_ids != null
@@ -800,10 +788,7 @@ export class AgentService {
                     }
                     logger('AgentService: Server ready, sending agent run request', 1);
                     // Call the original onReady callback first
-                    callbacks.onReady({
-                        ...data, supports_word_context: wordEnabled, supports_word_citation_catalogue: catalogue,
-                        supports_word_structure: structured,
-                    });
+                    callbacks.onReady(data);
                     if (this.ws !== wsInstance) return;
                     // Send the chat request now that server is ready. A socket
                     // that reports OPEN can still refuse the write (half-open
@@ -826,10 +811,7 @@ export class AgentService {
                         this.closeSocket(1000, 'Request could not be sent');
                         return;
                     }
-                    // A pane can fall back to an unstructured snapshot even on a capable socket.
-                    this.wordSession = prompt?.document ? {
-                        id: prompt.document.session_id, catalogue, structured: structured && prompt.document.structured === true,
-                    } : undefined;
+                    this.wordSessionId = this.wordConnection ? prompt?.document?.session_id : undefined;
                     this.startConnectionHeartbeat(wsInstance, attempt, reportClose);
                     // Resolve the connect promise
                     finish();
@@ -1697,8 +1679,8 @@ export class AgentService {
                 return;
             }
             const entry = this.dataProvider?.[WORD_REQUEST_EVENT];
-            const session = this.wordSession;
-            if (!entry || !owner || !session || request.params.session_id !== session.id ||
+            const session = this.wordSessionId;
+            if (!entry || !owner || !session || request.params.session_id !== session ||
                 request.params.run_id !== owner.runId) {
                 this.send(wordError(request, 'access_denied'));
                 return;
@@ -1708,14 +1690,12 @@ export class AgentService {
                 receivedAt,
                 reportPhase: phase => keepalive.setPhase(phase),
                 run: { runId: owner.runId, threadId: owner.threadId },
-                wordCitationCatalogue: session.catalogue,
-                wordStructure: session.structured,
                 runStopped: owner.stopSignal,
                 assertCurrent: () => {
                     if (!current()) throw new Error('Word request expired');
                 },
             });
-            if (current()) this.send(checkedWordResponse(request, reply, session.catalogue, session.structured));
+            if (current()) this.send(checkedWordResponse(request, reply));
         } catch {
             if (current()) this.send(wordError(request, 'operation_failed'));
         } finally {
@@ -1777,9 +1757,6 @@ export class AgentService {
                     }
                     // Convert snake_case backend response to camelCase frontend data
                     const readyData: WSReadyData = {
-                        supports_word_context: event.supports_word_context === true,
-                        supports_word_citation_catalogue: event.supports_word_citation_catalogue === true,
-                        supports_word_structure: event.supports_word_structure === true,
                         supportsPromptContext: event.supports_prompt_context,
                         thread_admission_version:
                             event.thread_admission_version,
