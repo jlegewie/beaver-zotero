@@ -179,8 +179,8 @@ describe('citation hover preview', () => {
         openPreview(mountOne());
 
         expect(tooltipText()).toContain('Beavers build dams.');
-        expect(tooltipText()).toContain('Page 12');
-        expect(tooltipText()).toContain('Opens PDF on page 12');
+        expect(tooltipText()).toContain('PDF page 12');
+        expect(tooltipText()).toContain('Opens at PDF page 12');
     });
 
     it('swaps to the full reference while the modifier is held', () => {
@@ -191,7 +191,7 @@ describe('citation hover preview', () => {
         expect(tooltipText()).toContain('Reveals item in library');
         // The passage and its locator describe what the *unmodified* click does.
         expect(tooltipText()).not.toContain('Beavers build dams.');
-        expect(tooltipText()).not.toContain('Page 12');
+        expect(tooltipText()).not.toContain('PDF page 12');
     });
 
     it('restores the passage preview when the modifier is released', () => {

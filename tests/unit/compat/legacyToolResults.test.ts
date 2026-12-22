@@ -389,7 +389,7 @@ describe('buildLegacyView — item-list target-centric (zotero_search / list_ite
 // ===========================================================================
 
 describe('buildLegacyView — parent-centric content tools (P)', () => {
-    it('fulltext_search headlines the parent with a "Page …" label (chunks are 0-indexed)', async () => {
+    it('fulltext_search headlines the parent with a physical PDF label (chunks are 0-indexed)', async () => {
         installItems([
             { id: 40, key: 'PARENT04', firstCreator: 'Adams', date: '2020', title: 'Findings', displayTitle: 'Findings' },
             { id: 41, key: 'ATTACH04', kind: 'attachment', parentItemID: 40, isPDF: true },
@@ -412,7 +412,7 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
             attachment_label: null, // no attachment title/filename set on the mock
             item_type: 'attachment',
             content_kind: 'pdf',
-            location_label: 'Page 1-3, 5',
+            location_label: 'PDF p. 1-3, PDF p. 5',
         });
     });
 
@@ -434,7 +434,7 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
             display_name: 'Brown 2021',
             subtitle: 'Methods',
             attachment_label: 'main.pdf',
-            location_label: 'Page 1-2',
+            location_label: 'PDF p. 1-2',
         });
     });
 
@@ -482,7 +482,7 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
                 { library_id: 1, zotero_key: 'ATTACH08', page_number: 4, format: 'png', width: 1, height: 1 },
             ],
         }))) as ItemListView;
-        expect(itemRows(pdfView)[0].location_label).toBe('Page 3-4');
+        expect(itemRows(pdfView)[0].location_label).toBe('PDF p. 3-4');
 
         const imgView = (await buildLegacyView(returnPart('view', {
             tool_name: 'view', kind: 'image', result_count: 1,
@@ -520,7 +520,7 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
             ],
         }))) as ItemListView;
         const rows = itemRows(view);
-        expect(rows[0]).toMatchObject({ display_name: 'Webb 2018', location_label: 'Page 4-5' });
+        expect(rows[0]).toMatchObject({ display_name: 'Webb 2018', location_label: 'PDF p. 4-5' });
     });
 
     it('read (text) builds a multi-range line label with plural "Lines"', async () => {
@@ -547,7 +547,7 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
             tool_name: 'view_page_images', result_count: 1,
             pages: [{ library_id: 1, zotero_key: 'ATTACH10', page_number: 7, format: 'png', width: 1, height: 1 }],
         }))) as ItemListView;
-        expect(itemRows(view)[0].location_label).toBe('Page 7');
+        expect(itemRows(view)[0].location_label).toBe('PDF p. 7');
     });
 
     it('groups pages per attachment across multiple documents', async () => {
@@ -568,8 +568,8 @@ describe('buildLegacyView — parent-centric content tools (P)', () => {
         }))) as ItemListView;
         const rows = itemRows(view);
         expect(rows).toHaveLength(2);
-        expect(rows[0]).toMatchObject({ display_name: 'Gray 2020', location_label: 'Page 1-2' });
-        expect(rows[1]).toMatchObject({ display_name: 'Hill 2021', location_label: 'Page 9-10' });
+        expect(rows[0]).toMatchObject({ display_name: 'Gray 2020', location_label: 'PDF p. 1-2' });
+        expect(rows[1]).toMatchObject({ display_name: 'Hill 2021', location_label: 'PDF p. 9-10' });
     });
 });
 
@@ -591,7 +591,7 @@ describe('buildLegacyView — discontinued search tools', () => {
             ],
         }))) as ItemListView;
         expect(view.tool_name).toBe('search_in_attachment');
-        expect(itemRows(view)[0].location_label).toBe('Page 3-4');
+        expect(itemRows(view)[0].location_label).toBe('PDF p. 3-4');
     });
 
     it('search_in_documents maps chunks (0-indexed) to parent-centric rows', async () => {
@@ -603,7 +603,7 @@ describe('buildLegacyView — discontinued search tools', () => {
             tool_name: 'search_in_documents', result_count: 1,
             chunks: [{ library_id: 1, zotero_key: 'ATT12', page: 0 }],
         }))) as ItemListView;
-        expect(itemRows(view)[0].location_label).toBe('Page 1');
+        expect(itemRows(view)[0].location_label).toBe('PDF p. 1');
     });
 });
 

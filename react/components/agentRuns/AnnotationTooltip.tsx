@@ -41,7 +41,9 @@ export const AnnotationTooltip: React.FC<AnnotationTooltipProps> = ({
                 </span>
                 <span className="flex-1" />
                 {pageDisplay && (
-                    <span className="font-color-secondary text-sm">{`Page ${pageDisplay}`}</span>
+                    <span className="font-color-secondary text-sm" style={{ overflowWrap: 'anywhere' }}>
+                        {pageDisplay}
+                    </span>
                 )}
             </span>
             {tooltipBody && (

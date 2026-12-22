@@ -24,6 +24,7 @@ import {
     ExtractionErrorCode,
     isWorkerDeadlineError,
 } from '../../beaver-extract';
+import { printedPageLabelsFromMetadata } from '../documentExtraction/pageLabels';
 import { makeRemoteFilePath } from '../documentFileIdentity';
 import { createWorkerDispatchFlag, withWorkerDiagnostics } from './workerDiagnostics';
 import { PdfRequestWorker } from '../documentExtraction/pdfRequestWorker';
@@ -292,9 +293,10 @@ export async function handleZoteroAttachmentSearchRequest(
         totalPages = searchResult.totalPages;
 
         // 9. Convert to response format
+        const printed = printedPageLabelsFromMetadata(cachedMeta);
         const pages: WSPageSearchResult[] = searchResult.pages.map((page) => ({
             page_index: page.pageIndex,
-            label: page.label,
+            label: printed?.[page.pageIndex],
             match_count: page.matchCount,
             score: page.score,
             text_length: page.textLength,

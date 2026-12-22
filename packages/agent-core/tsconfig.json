@@ -67,6 +67,7 @@
     "./src/types/zotero.ts",
     "./src/citations/citationGrammar.ts",
     "./src/citations/atoms.ts",
+    "./src/citations/pageDisplay.ts",
     "./src/citations/externalReferences.ts",
     "./src/citations/externalRecords.ts",
     "./src/citations/externalRecordDisplay.ts",

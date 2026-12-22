@@ -74,6 +74,7 @@ function normalizeItem(raw: any): NoteAnnotationItem {
             y: 0,
         },
         page_label: raw?.page_label ?? raw?.pageLabel ?? null,
+        ...(typeof raw?.printed_page_label === 'string' && { printed_page_label: raw.printed_page_label }),
         text: raw?.text != null ? String(raw.text) : undefined,
         section_href: raw?.section_href ?? raw?.sectionHref ?? null,
         section_ordinal: raw?.section_ordinal ?? raw?.sectionOrdinal ?? null,

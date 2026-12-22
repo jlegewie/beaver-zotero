@@ -72,9 +72,10 @@ import {
     type SelectOption,
     type TableSpec,
 } from '@beaver/agent-core/layouts/table';
-import { citationForEvidence } from '@beaver/agent-core/layouts/tableCitations';
+import { formatPdfPages } from '@beaver/agent-core/citations/pageDisplay';
+import { citationForEvidence, hasPdfPages } from '@beaver/agent-core/layouts/tableCitations';
 import { baseCitationKey } from '@beaver/agent-core/citations/citationGrammar';
-import { getCitationPages, type Citation } from '@beaver/agent-core/types/citations';
+import { getCitationAnchorPage, getCitationPages, type Citation } from '@beaver/agent-core/types/citations';
 import { countTopLevelCssRules, escapeHtml } from '../../utils/html';
 
 /**
@@ -349,7 +350,7 @@ class CitationNumbering {
         if (citation?.citation_type === 'item') {
             return `zotero://select/${scope}/items/${ref.zotero_key}`;
         }
-        const page = getCitationPages(citation)[0];
+        const page = getCitationAnchorPage(citation);
         const base = `zotero://open/${scope}/items/${ref.zotero_key}`;
         return page ? `${base}?page=${page}` : base;
     }
@@ -421,7 +422,7 @@ class CitationNumbering {
         if (!citation) return '';
         const marker = this.numberFor(citation);
         const href = this.hrefFor(citation);
-        const title = citationTitle(citation);
+        const title = citationTitle(citation, evidence);
         const attrs = `class="bt-cite bt-cite--${citationTone(citation)}"${
             title ? ` title="${escapeHtml(title)}"` : ''
         }`;
@@ -465,13 +466,10 @@ function citationTone(citation: Citation | undefined): 'locator' | 'external' | 
  * names them. Sentence citations carry their pages in `locations`; the printed
  * label is what the reader shows, so it is what the tooltip names.
  */
-function citationTitle(citation: Citation): string | undefined {
+function citationTitle(citation: Citation, evidence: Evidence): string | undefined {
     const name = citation.display_name ?? citation.formatted_citation;
-    const pages = getCitationPages(citation).map(
-        (page) => citation.page_labels?.[page - 1] ?? String(page)
-    );
-    const locator = pages.length
-        ? `${pages.length > 1 ? 'Pages' : 'Page'} ${pages.join(', ')}`
+    const locator = hasPdfPages(evidence)
+        ? formatPdfPages(getCitationPages(citation), citation.page_labels, 'prose')
         : undefined;
     return [name, locator].filter(Boolean).join(' — ') || undefined;
 }

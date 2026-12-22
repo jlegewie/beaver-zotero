@@ -1,10 +1,11 @@
+import { printedLabel } from '@beaver/agent-core/citations/pageDisplay';
 import type { ContentKind } from '@beaver/agent-core/types/citations';
 
 function cleanLabel(label: string | null | undefined): string {
-    return (label ?? '').trim();
+    return printedLabel(label) ?? '';
 }
 
-function isSyntheticEpubSectionLabel(label: string): boolean {
+export function isSyntheticEpubSectionLabel(label: string): boolean {
     return /^section\s+\d+$/i.test(label);
 }
 

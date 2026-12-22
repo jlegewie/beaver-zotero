@@ -223,6 +223,7 @@ const entryPaths = [
   "src/run-state/runStatusVisibility.ts",
   "src/run-state/streamActivity.ts",
   "src/citations/atoms.ts",
+  "src/citations/pageDisplay.ts",
   "src/citations/externalReferences.ts",
   "src/layouts/table.ts",
   "src/layouts/tableMutations.ts",

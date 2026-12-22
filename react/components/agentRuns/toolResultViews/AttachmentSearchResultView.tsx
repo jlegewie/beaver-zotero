@@ -1,3 +1,4 @@
+import { formatPdfPage } from '@beaver/agent-core/citations/pageDisplay';
 import React, { useState } from 'react';
 import { CSSItemTypeIcon, ArrowDownIcon, ArrowRightIcon, ExternalLinkIcon, Icon } from '../../icons/icons';
 import { itemTypeToIconName, ContentKind } from '@beaver/agent-core/types/citations';
@@ -137,6 +138,7 @@ function matchPageText(row: AttachmentSearchRowView, match: AttachmentMatchView)
     // Snapshots are a continuous scroll view with no page model; any page
     // number on the wire is meaningless to the reader, so never label it.
     if (row.content_kind === 'snapshot') return '';
+    if (row.content_kind === 'pdf') return formatPdfPage(match.page_number, match.page_label);
     const page = match.page_label ?? (match.page_number != null ? String(match.page_number) : null);
     return page ? `Page ${page}` : '';
 }

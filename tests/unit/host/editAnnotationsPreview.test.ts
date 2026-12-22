@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
+import { toAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+    EditAnnotationsPreview,
     annotationTagDelta,
     commentPillPreview,
     netSummary,
@@ -13,6 +15,13 @@ import {
     deleteAnnotationRow,
     deleteAnnotationSnapshots,
 } from '../../../react/host/zotero/components/DeleteAnnotationsPreview';
+
+vi.mock('../../../react/components/agentRuns/AnnotationTooltip', () => ({
+    AnnotationTooltip: ({ children, pageDisplay }: { children: React.ReactNode; pageDisplay: string }) =>
+        React.createElement('div', { title: pageDisplay }, children),
+    getAnnotationTooltipIcon: vi.fn(),
+    getAnnotationTypeLabel: vi.fn(),
+}));
 
 const snapshot = (key: string, tags: string[] = []) =>
     ({
@@ -26,6 +35,72 @@ const snapshot = (key: string, tags: string[] = []) =>
     }) as any;
 
 describe('EditAnnotationsPreview', () => {
+    it.each([['note', 7], ['highlight', 3]] as const)('uses the %s destination in the chip, row and tooltip', (type, page) => {
+        const preview = { ...snapshot('AAAAAAA1'), annotation_type: type, page_label: 'old' };
+        const relocation = {
+            content_kind: 'pdf', page_label: 'native', note_position: { page_index: 6 },
+            page_locations: [{ page_idx: 2, page_label: 'declared' }],
+        };
+        const html = renderToStaticMarkup(React.createElement(EditAnnotationsPreview, {
+            actionData: { edits: [{ annotation_refs: [preview], relocation }], annotation_previews: [preview] },
+            status: 'pending',
+        }));
+        expect(html).toContain(`Move → PDF p. ${page}`);
+        expect(html).toContain(`title="PDF p. ${page}"`);
+        expect(html).toContain(`>PDF p. ${page}<`);
+        expect(html).not.toMatch(/Page (?:-|old|PDF)/);
+    });
+
+    it('keeps the destination print on a completed move with a different source label', () => {
+        const before = { ...snapshot('AAAAAAA1'), annotation_type: 'note', page_number: 1, printed_page_label: 'iv' };
+        const relocation = {
+            content_kind: 'pdf', page_label: 'native', note_position: { page_index: 6, side: 'right' },
+            attachment_ref: snapshot('ATTACH01'), loc_raw: 'page7',
+        };
+        const action = toAgentAction({
+            action_type: 'edit_annotations', status: 'applied',
+            proposed_data: {
+                edits: [{ annotation_refs: [before], relocation }],
+                annotation_previews: [{ ...before, destination_printed_page_label: 'A-3' }],
+            },
+            result_data: { before: [before] },
+        }) as any;
+        expect(action.proposed_data.edits[0].relocation).not.toHaveProperty('destination_printed_page_label');
+        expect(action.result_data.before[0]).toMatchObject({ page_number: 1, printed_page_label: 'iv' });
+        const html = renderToStaticMarkup(React.createElement(EditAnnotationsPreview, {
+            actionData: action.proposed_data, resultData: action.result_data, status: action.status,
+        }));
+        expect(html).toContain('Move → p. A-3');
+        expect(html).toContain('title="p. A-3"');
+        expect(html).not.toMatch(/Page (?:iv|native)|PDF p. 7/);
+    });
+
+    it.each(['rejected', 'undone', 'applied'])('keeps normalized delete labels when %s', status => {
+        const row = { ...snapshot('AAAAAAA1'), annotation_type: 'highlight', page_number: 3, page_label: 'native' };
+        for (const printed of ['v', undefined]) {
+            const preview = { ...row, printed_page_label: printed };
+            const action = toAgentAction({
+                action_type: 'edit_annotations', status,
+                proposed_data: { operation: 'delete', annotation_refs: [row], annotation_previews: [preview] },
+                result_data: status === 'applied' ? { before: [preview] } : undefined,
+            }) as any;
+            const html = renderToStaticMarkup(React.createElement(DeleteAnnotationsPreview, {
+                actionData: action.proposed_data, resultData: action.result_data, status: action.status,
+            }));
+            expect(html).toContain(printed ? 'p. v' : 'PDF p. 3');
+            expect(html).not.toContain('native');
+        }
+    });
+
+    it('hides an unnumbered snapshot without a physical index', () => {
+        const preview = { ...snapshot('AAAAAAA1'), page_label: '-' };
+        const html = renderToStaticMarkup(React.createElement(EditAnnotationsPreview, {
+            actionData: { edits: [{ annotation_refs: [preview] }], annotation_previews: [preview] },
+            status: 'pending',
+        }));
+        expect(html).not.toMatch(/Page -|PDF p\./);
+    });
+
     describe('note tooltip comment', () => {
         it('prefers and truncates the proposed comment', () => {
             const oldComment = 'Old comment';
@@ -176,12 +251,12 @@ describe('EditAnnotationsPreview', () => {
             });
         });
 
-        it('renders only the shared compact annotation list', () => {
+        it.each(['4', '-'])('renders the compact annotation list for page label %s', pageLabel => {
             const preview = {
                 ...snapshot('AAAAAAA1'),
                 annotation_type: 'highlight',
                 text: 'Highlighted passage',
-                page_label: '4',
+                page_label: pageLabel,
             };
             const markup = renderToStaticMarkup(
                 React.createElement(DeleteAnnotationsPreview, {
@@ -195,7 +270,9 @@ describe('EditAnnotationsPreview', () => {
             );
 
             expect(markup).toContain('Highlighted passage');
-            expect(markup).toContain('Page 4');
+            if (pageLabel === '4') expect(markup).toContain('Page 4');
+            expect(markup).not.toContain('Page -');
+            expect(preview.page_label).toBe(pageLabel);
             expect(markup).not.toContain('Move to trash');
             expect(markup).not.toContain('edit-annotations-preview-list');
             expect(markup).not.toContain('text-decoration');

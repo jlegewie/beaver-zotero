@@ -20,7 +20,9 @@ import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentit
 import type { TableState } from '@beaver/agent-core/types/attachments/apiTypes';
 import { selectedTableTabItemID } from '../../src/ui/tableTabContextPane';
 import { currentNoteItemAtom } from './zoteroContext';
-import { getCurrentPage, getCurrentReader, getEpubReaderPage } from '../utils/readerUtils';
+import { getCurrentReader } from '../utils/readerUtils';
+import { createPrintedPageLookup, type PrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
+import { captureReaderActionLocation } from '../../src/runtime/readerActionLocation';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import {
     getCollectionTreeRows,
@@ -83,20 +85,16 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
     // A table open in its Beaver tab is reported as table state, not a reader.
     if (!staged && isTableAttachment(readerAttachment)) return null;
 
-    const activeReader = getCurrentReader();
-    const reader = !staged && activeReader?.itemID === readerAttachment.id ? activeReader : undefined;
-    const contentKind = staged?.location?.contentKind ?? (reader?.type === 'pdf' || reader?.type === 'epub' || reader?.type === 'snapshot'
-        ? reader.type
-        : undefined);
-    const currentPage = staged ? staged.location?.currentPage ?? null
-        : !reader ? null : contentKind === 'epub' ? getEpubReaderPage(reader) : getCurrentPage(reader);
+    const activeReader = staged ? undefined : getCurrentReader();
+    const location = staged ? staged.location
+        : activeReader?.itemID === readerAttachment.id ? captureReaderActionLocation(activeReader) : undefined;
 
     return {
         library_id: readerAttachment.libraryID,
         zotero_key: readerAttachment.key,
         library_ref: libraryRefForLibraryID(readerAttachment.libraryID) ?? undefined,
-        current_page: currentPage,
-        ...(contentKind && { content_kind: contentKind }),
+        current_page: location?.currentPage ?? null,
+        ...(location && { content_kind: location.contentKind }),
     } as ReaderState;
 }
 
@@ -120,7 +118,7 @@ export function getNoteState(get: Getter, searchableLibraryIds: Set<number>): No
 }
 
 /** Capture the visible view and selection before any asynchronous counts. */
-export async function buildZoteroApplicationState(get: Getter): Promise<ZoteroApplicationStateInput> {
+export async function buildZoteroApplicationState(get: Getter, labelsFor = createPrintedPageLookup()): Promise<ZoteroApplicationStateInput> {
     // Nothing identifying an excluded library (name, id, contents) may appear
     // in application state; only flags saying that one is open or selected.
     const contextWindow = getContextWindow();
@@ -364,6 +362,11 @@ export async function buildZoteroApplicationState(get: Getter): Promise<ZoteroAp
         }
     }
 
+    if (readerState?.content_kind === 'pdf' && readerState.current_page) {
+        const printed = (await labelsFor(readerState))?.[readerState.current_page - 1];
+        if (printed) readerState.printed_page_label = printed;
+    }
+
     return {
         kind: 'zotero',
         current_view: currentView,
@@ -432,16 +435,16 @@ interface PromptContext {
     client_context: ClientContextInput;
 }
 
-export async function buildZoteroPromptContext(get: Getter): Promise<PromptContext> {
+export async function buildZoteroPromptContext(get: Getter, labelsFor?: PrintedPageLookup): Promise<PromptContext> {
     const client_context = buildClientContext();
     const [application_state, library_context] = await Promise.all([
-        buildZoteroApplicationState(get),
+        buildZoteroApplicationState(get, labelsFor),
         buildLibraryContext(get),
     ]);
     return { application_state, library_context, client_context };
 }
 
-type PromptContextProvider = (get: Getter) => Promise<PromptContext>;
+type PromptContextProvider = (get: Getter, labelsFor?: PrintedPageLookup) => Promise<PromptContext>;
 
 let promptContextProvider: PromptContextProvider = buildZoteroPromptContext;
 

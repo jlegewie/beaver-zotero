@@ -240,6 +240,8 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(readAttachmentTool?.description).toContain('PDF or EPUB');
             expect(readAttachmentTool?.description).toContain('EPUB sections');
+            expect(readAttachmentTool?.description).toContain('“p. N” is the printed label');
+            expect(readAttachmentTool?.description).toContain('“PDF p. N”, page arguments and <pageN> tags use 1-based physical pages');
             expect(readAttachmentTool?.description).not.toContain('Only PDF attachments');
             expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('section ordinal');
             expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('section ordinal');
@@ -909,6 +911,38 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 },
             },
             error,
+        });
+
+        it('keeps physical page tags and shows only derived PDF labels', async () => {
+            const getMetadata = vi.fn().mockResolvedValue({
+                pageCount: 3, pageLabels: { 0: 'i' }, derivedPageLabels: { 1: '2', 2: '105' },
+            });
+            zotero.Beaver.documentCache = { getMetadata };
+            zotero.Items.getByLibraryAndKeyAsync.mockResolvedValue({
+                isAttachment: () => true, attachmentContentType: 'application/pdf',
+                getFilePathAsync: async () => '/mock/paper.pdf',
+            });
+            mockHandleZoteroDocumentRequest.mockResolvedValue({ resolved_attachment: {
+                library_id: 1, zotero_key: 'ATTACH01',
+            }, result: {
+                content_kind: 'pdf', mode: 'markdown', document: {
+                    pageCount: 3, pageLabels: { 0: 'i', 1: 'ii' },
+                    pages: [0, 1, 2].map(index => ({ index, label: 'declared', markdown: 'Text' })),
+                },
+            } });
+            const response = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
+            const text = response.content[0].text;
+            expect(text).toContain('<page1>\nPDF p. 1\nText');
+            expect(text).toContain('<page2>\np. 2\nText');
+            expect(text).toContain('<page3>\np. 105\nText');
+            expect(text).not.toContain('declared');
+            expect(getMetadata).toHaveBeenCalledWith({ libraryId: 1, zoteroKey: 'ATTACH01' }, '/mock/paper.pdf', { keepOtherSource: true });
+            expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledOnce();
+            getMetadata.mockResolvedValue(null);
+            const miss = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
+            expect(miss.content[0].text).toContain('<page2>\nPDF p. 2\nText');
+            expect(miss.content[0].text).not.toContain('Printed');
+            expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledTimes(2);
         });
 
         it('parses attachment_id correctly', async () => {
@@ -2857,6 +2891,21 @@ describe('MCP libraries and annotations', () => {
         expect(result.annotations[0].zotero_uri).toContain('ANNOT001');
     });
 
+    it('returns only the printed label for PDF annotation results while preserving EPUB labels', async () => {
+        mockHandleFindAnnotationsRequest.mockResolvedValue({ annotations: [
+            { annotation_id: 'u-ANNOT001', page: 2, page_label: 'native', printed_page_label: 'ii' },
+            { annotation_id: 'u-ANNOT002', page: 4, page_label: 'native' },
+            { annotation_id: 'u-ANNOT003', page: null, page_label: 'chapter', printed_page_label: 'iv' },
+            { annotation_id: 'u-ANNOT004', page: null, page_label: 'native' },
+        ], total_count: 4 });
+        const result = JSON.parse((await callTool(endpoint, 'find_annotations', {})).content[0].text);
+        expect(result.annotations[0]).toMatchObject({ page: 2, page_label: 'ii' });
+        expect(result.annotations[0]).not.toHaveProperty('printed_page_label');
+        expect(result.annotations[1]).not.toHaveProperty('page_label');
+        expect(result.annotations[2].page_label).toBe('iv');
+        expect(result.annotations[3]).not.toHaveProperty('page_label');
+    });
+
     it('supplies search defaults and terminates pagination on an empty page', async () => {
         mockHandleFindAnnotationsRequest.mockResolvedValue({ annotations: [], total_count: 0 });
         const result = JSON.parse((await callTool(endpoint, 'find_annotations', { tag: 'missing' })).content[0].text);
@@ -2973,10 +3022,29 @@ describe('MCP libraries and annotations', () => {
         expect(mockExecuteAnnotationNotes).not.toHaveBeenCalled();
     });
 
+    it.each([undefined, { 0: '1' }])('keeps native labels confined to highlight locations (derived %j)', async derivedPageLabels => {
+        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: {
+            pageCount: 2, derivedPageLabels, pages: [
+                { index: 0, items: [] },
+                { index: 1, label: 'iv', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30] }] },
+            ],
+        } } });
+        const response = await callTool(endpoint, 'read_attachment', {
+            attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true,
+        });
+        const page = JSON.parse(response.content[0].text).pages[0];
+        expect(page.page).toBe(2);
+        expect(page).not.toHaveProperty('page_label');
+        expect(page.passages[0]).not.toHaveProperty('page_label');
+        expect(page.passages[0].page_locations[0]).toEqual({
+            page_idx: 1, boxes: [box], page_label: derivedPageLabels ? '-' : 'iv',
+        });
+    });
+
     it('returns copyable PDF geometry from read_attachment', async () => {
-        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: { pageCount: 2, pages: [
+        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: { pageCount: 2, derivedPageLabels: { 1: 'iii' }, pages: [
             { index: 0, items: [] },
-            { index: 1, label: 'iii', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
+            { index: 1, label: 'declared', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
         ] } } });
         const result = JSON.parse((await callTool(endpoint, 'read_attachment', { attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true })).content[0].text);
         expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(
@@ -2984,6 +3052,7 @@ describe('MCP libraries and annotations', () => {
             { fileDownloadRunId: expect.stringMatching(/^mcp-/) },
         );
         expect(result.pages).toHaveLength(1);
+        expect(result.pages[0]).toMatchObject({ page: 2, page_label: 'iii' });
         expect(result.pages[0].passages[0]).toEqual({ text: 'Source.', page_label: 'iii', page_locations: [{ page_idx: 1, page_label: 'iii', boxes: [box] }], note_position: { ...note.note_position, page_index: 1 } });
     });
 });

@@ -33,7 +33,7 @@ import { clearAllPendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/
 import { clearAllPendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { selectedModelAtom } from './models';
 import { getPref } from '../../src/utils/prefs';
-import { toMessageAttachment, toValidatedMessageAttachment, externalFileRecordToAttachment } from '../types/attachments/converters';
+import { toMessageAttachment, toValidatedMessageAttachment, withPrintedQuoteLabel, externalFileRecordToAttachment } from '../types/attachments/converters';
 import { serializeCollection, serializeZoteroLibrary } from '../../src/utils/zoteroSerializers';
 import { searchableLibraryIdsAtom } from './profile';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
@@ -53,6 +53,7 @@ import {
 import { keepFeatureTaskModelAtom } from './featureCreditRuns';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
+import { createPrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
 import { getPromptContextProvider } from './applicationState';
 import { uint8ArrayToBase64 } from '../utils/fileUtils';
 import { userIdAtom } from './auth';
@@ -125,7 +126,8 @@ export interface SendTicket {
 function readSendInputs(get: Getter, ownsBox: boolean) {
     const readState: Getter = ownsBox ? get : (((atom: Parameters<Getter>[0]) =>
         (atom === stagedReaderActionContextAtom ? null : get(atom))) as Getter);
-    const promptContext = getPromptContextProvider()(readState);
+    const labelsFor = createPrintedPageLookup();
+    const promptContext = getPromptContextProvider()(readState, labelsFor);
     // Handle rejection now: a refused send never awaits it.
     void promptContext.catch(() => {});
     return {
@@ -145,6 +147,7 @@ function readSendInputs(get: Getter, ownsBox: boolean) {
         webSearch: get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom),
         allUserAttachmentKeys: attachmentKeysOf(get(allRunsAtom)),
         promptContext,
+        labelsFor,
     };
 }
 
@@ -562,7 +565,7 @@ const sendWSMessage = async (
         }
 
         let attachments: MessageAttachment[] =
-            (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item))))
+            (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item, inputs.labelsFor))))
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
         attachments = await processImageAnnotations(attachments);
         assertSendGoesOn(ticket);
@@ -576,7 +579,8 @@ const sendWSMessage = async (
             });
             return;
         }
-        attachments.push(...quotes);
+        attachments.push(...await Promise.all(quotes.map(quote => withPrintedQuoteLabel(quote, inputs.labelsFor))));
+        assertSendGoesOn(ticket);
 
         // Add collection attachments if set
         const messageCollections = inputs.collections

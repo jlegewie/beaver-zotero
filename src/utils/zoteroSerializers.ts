@@ -1,3 +1,4 @@
+import { annotationPageNumber, epubAnnotationPageLabel } from '../runtime/readerActionLocation';
 import { isBeaverAuthoredAnnotation } from '../constants/annotations';
 import { serializeCollectionReadIdentity } from '../services/collections/collectionIdentity';
 import type { ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
@@ -679,13 +680,12 @@ export function serializeNote(
  * Callers pass it in as `itemInfo`. The PDF attachment is `attachmentInfo`.
  *
  * `page` is the 1-based page number derived from the annotation's stored
- * position; the agent reasons in 1-based page numbers. `page_label` carries the
- * document's printed label (e.g. roman numerals) for UI rendering only — the
- * backend keeps it out of the agent-facing tool result.
+ * position. Keep the saved annotation label separate from any printed label
+ * derived independently from the PDF.
  */
 export function serializeAnnotation(
     annotation: Zotero.Item,
-    attachmentInfo?: { item_id: string } | null,
+    attachmentInfo?: { item_id: string; attachment?: Zotero.Item; printedLabels?: Record<string, string> | null } | null,
     itemInfo?: {
         item_id: string;
         item_type?: string | null;
@@ -704,20 +704,11 @@ export function serializeAnnotation(
         annotationPageLabel?: string;
     };
 
-    // Derive 1-based page from the annotation's position. Zotero stores
-    // annotationPosition as a JSON string with a 0-based pageIndex.
-    let page: number | null = null;
-    if (typeof ann.annotationPosition === 'string' && ann.annotationPosition) {
-        try {
-            const parsed = JSON.parse(ann.annotationPosition);
-            if (parsed && typeof parsed.pageIndex === 'number' && parsed.pageIndex >= 0) {
-                page = parsed.pageIndex + 1;
-            }
-        } catch {
-            // Malformed position is non-fatal — page stays null.
-        }
-    }
-
+    const page = annotationPageNumber(ann.annotationPosition);
+    const marker = page == null
+        ? epubAnnotationPageLabel(attachmentInfo?.attachment ?? safeStub(() => annotation.parentItem || null), ann.annotationPageLabel)
+        : undefined;
+    const printed = page != null ? attachmentInfo?.printedLabels?.[page - 1] : marker;
     const tagObjects = annotation.getTags?.() ?? [];
     const tags = tagObjects
         .map((t: any) => (typeof t === 'string' ? t : t?.tag))
@@ -732,7 +723,8 @@ export function serializeAnnotation(
         comment: ann.annotationComment ?? null,
         color: ann.annotationColor ?? null,
         page,
-        page_label: ann.annotationPageLabel ?? null,
+        ...(marker && { page_label: marker }),
+        ...(printed && { printed_page_label: printed }),
         tags,
         author: ann.annotationAuthorName || null,
         created_by: isBeaverAuthoredAnnotation(ann.annotationAuthorName) ? 'beaver' : 'user',

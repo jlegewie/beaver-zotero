@@ -8,6 +8,7 @@ import {
     selectedExternalReferenceAtom,
 } from '../../atoms/ui';
 import {
+    getCitationAnchorPage,
     getCitationPages,
     getCitationBoundingBoxes,
     getContentKind,
@@ -419,8 +420,8 @@ export async function activateCitation(activation: CitationActivation): Promise<
     // resolved to parent items even though the raw tag includes page
     // locators; those should navigate to the item's PDF attachment.
     const boundingBoxData = getCitationBoundingBoxes(metadata);
-    const pages = getCitationPages(metadata);
-    const hasPdfLocator = boundingBoxData.length > 0 || pages.length > 0;
+    const page = boundingBoxData[0]?.page ?? getCitationAnchorPage(metadata);
+    const hasPdfLocator = page != null;
     let pdfItem = item;
 
     // Handle regular items
@@ -452,9 +453,9 @@ export async function activateCitation(activation: CitationActivation): Promise<
         return;
     }
 
-    logger(`Citation activation: Citation Location (boundingBoxData.length: ${boundingBoxData.length}, pages.length: ${pages.length})`);
+    logger(`Citation activation: Citation Location (boundingBoxData.length: ${boundingBoxData.length}, page: ${page})`);
 
-    if (pdfItem.isAttachment() && boundingBoxData.length == 0 && pages.length == 0) {
+    if (pdfItem.isAttachment() && !hasPdfLocator) {
         logger(`Citation activation: Selecting attachment (${pdfItem.id})`);
         await selectItemById(pdfItem.id);
         return;
@@ -462,8 +463,7 @@ export async function activateCitation(activation: CitationActivation): Promise<
 
     try {
         // Open the PDF at the first cited page
-        const page = boundingBoxData[0]?.page ?? pages[0] ?? 1;
-        const reader = await openCitationReader(pdfItem.id, { pageIndex: page - 1 }, readerTarget);
+        const reader = await openCitationReader(pdfItem.id, { pageIndex: (page ?? 1) - 1 }, readerTarget);
 
         // Handle the three scenarios
         if (boundingBoxData.length > 0) {
@@ -498,12 +498,9 @@ export async function activateCitation(activation: CitationActivation): Promise<
                     await flashHighlightBoundingBoxes(reader, highlightLocations);
                 }
             }
-        } else if (pages.length > 0) {
-            logger(`Citation activation: Navigating to page ${pages[0]}`);
-            // Scenario 2: With pages only - navigate to page
-            if (reader) {
-                reader.navigate({ pageIndex: pages[0] - 1 });
-            }
+        } else if (reader && page != null) {
+            logger(`Citation activation: Navigating to page ${page}`);
+            reader.navigate({ pageIndex: page - 1 });
         }
         // Scenario 3: No locators - PDF is already open, nothing more needed
 

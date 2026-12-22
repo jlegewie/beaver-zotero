@@ -99,6 +99,10 @@ export interface AnnotationPreviewSnapshot extends ZoteroItemReference {
     comment: string;
     tags: string[];
     page_label?: string;
+    page_number?: number;
+    printed_page_label?: string;
+    /** Printed label of a proposed PDF move, stored on the preview only. */
+    destination_printed_page_label?: string;
     /** `annotationText` — highlights only. */
     text?: string;
 }

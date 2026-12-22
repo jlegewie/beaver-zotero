@@ -5,28 +5,17 @@
  * render-time maps so React/static rendering does not need to read mutable
  * cache state directly.
  *
- * Two conventions coexist in the codebase:
- * - Citation tag `page` attribute / model-provided page numbers: 1-based page numbers
- * - `getCitationPages()` return values: 1-based page numbers (page_idx + 1)
- *
- * The resolver functions translate physical page numbers to visible page
- * labels for display and Zotero note export.
- *
- * All callers resolve labels up-front (via the `preload*` functions) and pass
- * an explicit `PageLabelsByAttachmentId` map into the `*FromLabels` resolvers,
- * so no rendering path reads mutable cache state synchronously.
- *
  * Each preload names its label namespace (`documentExtraction/pageLabels`):
  * the chat shows printed labels; a Zotero note export writes locator labels.
  */
 
 import { makeRemoteFilePath } from '../../src/services/documentFileIdentity';
 import { getAttachmentFileStatus, isRemoteAccessAvailable } from '../../src/services/agentDataProvider/utils';
-import type { DocumentCacheMetadata, PageLabels } from '../../src/services/documentCache';
-import { loadPageLabelsForMetadata, type PageLabelNamespace } from '../../src/services/documentExtraction/pageLabels';
+import type { DocumentCacheMetadata } from '../../src/services/documentCache';
+import { loadPageLabelsForMetadata, printedPageLabelsFromMetadata, type PageLabelNamespace } from '../../src/services/documentExtraction/pageLabels';
 import type { Citation } from '@beaver/agent-core/types/citations';
 import { getBestPDFAttachmentAsync } from '../../src/utils/zoteroItemHelpers';
-import { linkCitationPageLabelNamespace } from '../../src/utils/zoteroLinkCitation';
+import { linkCitationPageLabelNamespace, standaloneAnnotationPdf } from '../../src/utils/zoteroLinkCitation';
 import { getParentItemAsync } from '../../src/utils/zoteroDataLoading';
 import { UNRESOLVED_LIBRARY_ID, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import {
@@ -53,9 +42,7 @@ async function addPageLabels(
     namespace: PageLabelNamespace,
     filePath: string,
 ): Promise<void> {
-    // A link citation that cannot carry its page writes the suffix in declared labels.
-    const effective = namespace === 'locator' ? linkCitationPageLabelNamespace(item) : namespace;
-    const labels = await loadPageLabelsForMetadata(record, effective, filePath);
+    const labels = await loadPageLabelsForMetadata(record, namespace, filePath);
     const itemId = item.id;
     if (!hasPageLabels(labels)) return;
     target[itemId] = { ...labels };
@@ -83,30 +70,6 @@ export async function getCitationPreloadFilePath(item: Zotero.Item): Promise<Pre
 }
 
 /**
- * Translate a page number string against an explicit page-label map.
- *
- * Only translates strings that are purely numeric page references (digits with
- * optional whitespace/range separators like "-", "–", ","). Non-page locators
- * such as "§3.2", "fn. 5", or "xii" are returned unchanged.
- */
-export function translatePageNumberToLabelFromLabels(
-    pageLabels: PageLabels | null | undefined,
-    pageStr: string,
-): string {
-    if (!hasPageLabels(pageLabels)) return pageStr;
-
-    if (!/^\s*\d[\d\s,\-–]*$/.test(pageStr)) return pageStr;
-
-    return pageStr.replace(/\d+/g, (numStr) => {
-        const pageIndex = parseInt(numStr, 10) - 1;
-        if (isNaN(pageIndex) || pageIndex < 0) return numStr;
-        const label = pageLabels[pageIndex];
-        if (label == null || label.trim() === '') return numStr;
-        return label;
-    });
-}
-
-/**
  * Pre-load attachment page labels of one namespace for all citations in the
  * given content string. Must be called (and awaited) before synchronous
  * rendering with `renderToHTML`.
@@ -129,6 +92,7 @@ export async function preloadPageLabelsForContent(
     if (!cache) return {};
 
     const seen = new Set<number>();
+    const seenAnnotations = new Set<number>();
     const labelsByAttachmentId: PageLabelsByAttachmentId = {};
     const regex = new RegExp(CITATION_REGEX.source, CITATION_REGEX.flags);
     let match: RegExpExecArray | null;
@@ -144,26 +108,36 @@ export async function preloadPageLabelsForContent(
             const item = await Zotero.Items.getByLibraryAndKeyAsync(normalized.ref.library_id, normalized.ref.zotero_key);
             if (!item) continue;
 
-            const preloadPath = await getCitationPreloadFilePath(item);
+            const target = item.isAnnotation?.() ? await standaloneAnnotationPdf(item) : item;
+            if (!target) continue;
+            const preloadPath = await getCitationPreloadFilePath(target);
             if (!preloadPath) continue;
             const preloadItem = preloadPath.item;
             if (seen.has(preloadItem.id)) continue;
-            seen.add(preloadItem.id);
+            // A metadata-only miss must still allow a page citation to recover older cached labels.
+            if (target !== item && seenAnnotations.has(preloadItem.id)) continue;
+            (target !== item ? seenAnnotations : seen).add(preloadItem.id);
+            const effective = namespace === 'locator' ? linkCitationPageLabelNamespace(preloadItem) : namespace;
 
             // Cache hit → page_labels already in memory cache
             const record = await cache.getMetadata({
                 libraryId: preloadItem.libraryID,
                 zoteroKey: preloadItem.key,
             }, preloadPath.filePath);
+            if (target !== item) {
+                const labels = printedPageLabelsFromMetadata(record);
+                if (labels) labelsByAttachmentId[preloadItem.id] = labels;
+                continue;
+            }
             if (record) {
-                await addPageLabels(labelsByAttachmentId, preloadItem, record, namespace, preloadPath.filePath);
+                await addPageLabels(labelsByAttachmentId, preloadItem, record, effective, preloadPath.filePath);
                 continue;
             }
 
             // Do not download remote-only PDFs just to preload labels. A later
             // explicit content request will populate the cache if needed. The
             // analysis below records no printed labels, so it is skipped for them.
-            if (preloadPath.isRemoteOnly || namespace === 'printed') continue;
+            if (preloadPath.isRemoteOnly || effective === 'printed') continue;
 
             // Local cache miss → analyze the PDF, then read its labels back.
             await getAttachmentFileStatus(preloadItem, false);
@@ -171,7 +145,7 @@ export async function preloadPageLabelsForContent(
                 libraryId: preloadItem.libraryID,
                 zoteroKey: preloadItem.key,
             }, preloadPath.filePath);
-            await addPageLabels(labelsByAttachmentId, preloadItem, refreshed, namespace, preloadPath.filePath);
+            await addPageLabels(labelsByAttachmentId, preloadItem, refreshed, effective, preloadPath.filePath);
         } catch {
             // Skip items that can't be resolved
         }
@@ -240,24 +214,25 @@ export async function preloadPageLabelsForCitations(
             const preloadItem = preloadPath.item;
             if (seen.has(preloadItem.id)) continue;
             seen.add(preloadItem.id);
+            const effective = namespace === 'locator' ? linkCitationPageLabelNamespace(preloadItem) : namespace;
 
             const record = await cache.getMetadata({
                 libraryId: preloadItem.libraryID,
                 zoteroKey: preloadItem.key,
             }, preloadPath.filePath);
             if (record) {
-                await addPageLabels(labelsByAttachmentId, preloadItem, record, namespace, preloadPath.filePath);
+                await addPageLabels(labelsByAttachmentId, preloadItem, record, effective, preloadPath.filePath);
                 continue;
             }
 
-            if (preloadPath.isRemoteOnly || namespace === 'printed') continue;
+            if (preloadPath.isRemoteOnly || effective === 'printed') continue;
 
             await getAttachmentFileStatus(preloadItem, false);
             const refreshed = await cache.getMetadata({
                 libraryId: preloadItem.libraryID,
                 zoteroKey: preloadItem.key,
             }, preloadPath.filePath);
-            await addPageLabels(labelsByAttachmentId, preloadItem, refreshed, namespace, preloadPath.filePath);
+            await addPageLabels(labelsByAttachmentId, preloadItem, refreshed, effective, preloadPath.filePath);
         } catch {
             // Skip items that can't be resolved
         }

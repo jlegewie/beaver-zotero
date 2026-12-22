@@ -184,6 +184,12 @@
                         "locator": "s1",
                         "quote": "We enrolled 120 pupils.",
                         "page": 0,
+                        "cited_pages": [
+                            {
+                                "page_number": 1,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,
@@ -213,6 +219,12 @@
                         "locator": "s2",
                         "quote": "Classes were randomised to meals or none.",
                         "page": 0,
+                        "cited_pages": [
+                            {
+                                "page_number": 1,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,

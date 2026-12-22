@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getReadableContentKind } from '../../../../src/services/documentExtraction/attachmentResolution';
 import { ZoteroIcon, ZOTERO_ICONS } from '../../../components/icons/ZoteroIcon';
 import { AlertIcon, Icon } from '../../../components/icons/icons';
+import { formatAnnotationPage } from '@beaver/agent-ui/utils/pageLabels';
 import { formatLocationChip } from '@beaver/agent-ui/utils/locationDisplay';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { openCreateAnnotationTarget, pageIndexForItem } from './createAnnotationsNavigation';
@@ -29,6 +30,7 @@ interface CreateAnnotationsPreviewProps {
     kind: 'highlight' | 'note';
     actionData: Partial<CreateHighlightAnnotationsProposedData & CreateNoteAnnotationsProposedData>;
     currentValue?: {
+        content_kind?: 'pdf' | 'epub' | 'snapshot';
         attachment_title?: string;
         library_name?: string;
         resolution_differs?: boolean;
@@ -40,41 +42,6 @@ interface CreateAnnotationsPreviewProps {
 }
 
 const COLOR_VALUES = BEAVER_ANNOTATION_COLORS;
-
-/**
- * Resolve the page label to display for an item: a highlight's first page
- * location carries its own label, a note carries it at the item level. Blank
- * labels are treated as absent so the caller falls back to the page number.
- */
-function pageLabelForItem(
-    kind: 'highlight' | 'note',
-    item: HighlightAnnotationItem | NoteAnnotationItem,
-    contentKind: 'pdf' | 'epub' | 'snapshot' | null,
-): string | null {
-    const raw = item as any;
-    const nonBlank = (value: unknown): string | null =>
-        typeof value === 'string' && value.trim() !== '' ? value : null;
-
-    if (contentKind === 'epub') {
-        return nonBlank(raw.page_label ?? raw.pageLabel);
-    }
-
-    if (kind !== 'highlight') {
-        return nonBlank(raw.page_label ?? raw.pageLabel);
-    }
-
-    const locations = raw.page_locations ?? raw.pageLocations ?? raw.locations;
-    const firstLocLabel = nonBlank(locations?.[0]?.page_label ?? locations?.[0]?.pageLabel);
-    if (firstLocLabel) return firstLocLabel;
-
-    // Single-page highlights may carry only an item-level label; the create
-    // executors use it as a fallback for single-location items, so mirror that
-    // here to keep the preview chip in sync with the saved annotation label.
-    if (locations?.length === 1) {
-        return nonBlank(raw.page_label ?? raw.pageLabel);
-    }
-    return null;
-}
 
 function statusForItem(
     item: HighlightAnnotationItem | NoteAnnotationItem,
@@ -132,6 +99,7 @@ function formatAnnotationFailureMessages(
 export const CreateAnnotationsPreview: React.FC<CreateAnnotationsPreviewProps> = ({
     kind,
     actionData,
+    currentValue,
     resultData,
     status,
     isStreaming,
@@ -177,7 +145,7 @@ export const CreateAnnotationsPreview: React.FC<CreateAnnotationsPreviewProps> =
     const { openItemMenu, itemMenu } = useItemContextMenu();
 
     // Resolve the attachment's content kind once
-    const [contentKind, setContentKind] = useState<'pdf' | 'epub' | null>(null);
+    const [contentKind, setContentKind] = useState<'pdf' | 'epub' | 'snapshot' | null>(null);
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -190,14 +158,14 @@ export const CreateAnnotationsPreview: React.FC<CreateAnnotationsPreviewProps> =
                     resolvedRef.zotero_key,
                 );
                 const resolved = attachment ? getReadableContentKind(attachment as Zotero.Item) : null;
-                if (!cancelled) setContentKind(resolved === 'pdf' || resolved === 'epub' ? resolved : null);
+                if (!cancelled) setContentKind(resolved === 'pdf' || resolved === 'epub' || resolved === 'snapshot' ? resolved : null);
             } catch (error) {
                 logger(`CreateAnnotationsPreview: content-kind resolution failed: ${error}`, 1);
             }
         })();
         return () => { cancelled = true; };
     }, [resolvedLibraryId, resolvedRef?.zotero_key]);
-    const isEpub = contentKind === 'epub';
+    const kindForDisplay = currentValue?.content_kind ?? contentKind;
 
     const handleItemClick = useCallback(async (
         item: HighlightAnnotationItem | NoteAnnotationItem,
@@ -227,15 +195,12 @@ export const CreateAnnotationsPreview: React.FC<CreateAnnotationsPreviewProps> =
                         const isCreated = itemStatus === 'created' || itemStatus === 'partial';
                         const failureMessage = formatAnnotationFailureMessages(failures, noun);
                         const pageIndex = pageIndexForItem(kind, item);
-                        const pageNumber = typeof pageIndex === 'number' ? pageIndex + 1 : null;
-                        const pageLabel = pageLabelForItem(kind, item, contentKind);
-                        const fallbackLabel = isEpub
-                            ? pageLabel
-                            : pageLabel ?? (pageNumber !== null ? String(pageNumber) : null);
-                        // Route through the shared chip formatter
-                        const pageDisplay = formatLocationChip(isEpub ? 'epub' : 'pdf', fallbackLabel)
-                            ? fallbackLabel
-                            : null;
+                        const pageDisplay = kindForDisplay === 'snapshot' ? '' : kindForDisplay === 'epub'
+                            ? formatLocationChip('epub', rawItem.page_label ?? rawItem.pageLabel)
+                            : formatAnnotationPage({
+                                page_number: pageIndex == null ? null : pageIndex + 1,
+                                printed_page_label: item.printed_page_label,
+                            });
 
                         const kindLabel = noun === 'underline'
                             ? 'Underline Annotation'
@@ -279,7 +244,7 @@ export const CreateAnnotationsPreview: React.FC<CreateAnnotationsPreviewProps> =
                                     </div>
                                     {(isFailed || isPartial || pageDisplay !== null) && (
                                         <div className='font-color-tertiary whitespace-nowrap'>
-                                            {pageDisplay !== null ? `Page ${pageDisplay}` : ''}
+                                            {pageDisplay}
                                         </div>
                                     )}
                                 </div>

@@ -15,6 +15,7 @@ import { escapeAttr, unescapeAttr } from './noteHtmlEntities';
 import { extractDataCitationItems, stripDataCitationItems, stripNoteWrapperDiv } from './noteWrapper';
 import { normalizeNoteHtml } from '../prosemirror/normalize';
 import {
+    normalizePhysicalPages,
     parseLinkCitationPageSuffix,
     parseZoteroCitationLinkHref,
     parseZoteroCitationLinkPage,
@@ -381,7 +382,6 @@ export function simplifyNoteHtml(
                 const annotationData = JSON.parse(decodeURIComponent(encodedAnnotation));
                 const annotationKey = annotationKeyOf(annotationData);
                 const color = annotationData.color || '';
-                const pageLabel = annotationData.pageLabel || '';
                 const id = elementId(`a_${annotationKey ?? 'nokey'}`);
 
                 metadata.elements.set(id, {
@@ -393,7 +393,6 @@ export function simplifyNoteHtml(
                 let tag = `<annotation id="${id}"`;
                 if (annotationKey) tag += ` key="${annotationKey}"`;
                 if (color) tag += ` color="${color}"`;
-                if (pageLabel) tag += ` page="${pageLabel}"`;
                 tag += `>${innerText}</annotation>`;
                 return tag;
             } catch {
@@ -637,13 +636,15 @@ export function simplifyNoteHtml(
                 const recordedPages = parseZoteroCitationLinkPages(rawHref);
                 const linkPage = parseZoteroCitationLinkPage(rawHref);
                 const pageLabels = pageLabelsByItemId?.[itemId];
-                if (page && recordedPages) {
+                // A standalone PDF link with no printed label has no suffix.
+                // Its URL still records the entire physical locator.
+                if (wrapped && recordedPages) {
                     page = recordedPages;
                     pageConvention = 'number';
-                } else if (page && linkPage && !/[-–,]/.test(page)) {
+                } else if (wrapped && linkPage && !/[-–,]/.test(page)) {
                     page = String(linkPage);
                     pageConvention = 'number';
-                } else if (page && pageLabels) {
+                } else if (page && pageLabels && (linkPage || normalizePhysicalPages(page) !== null)) {
                     const translated = translateLinkPageLabelToNumber(pageLabels, page, linkPage);
                     if (translated !== rawPage) {
                         page = translated;
@@ -658,7 +659,8 @@ export function simplifyNoteHtml(
                     // preserved from rawHtml while the target id is unchanged.
                     originalAttrs: {
                         item_id: itemId,
-                        ...(page ? { page, pageConvention } : {}),
+                        // Compare with the escaped attribute the editor sees.
+                        ...(page ? { page: escapeAttr(page), pageConvention } : {}),
                     },
                 });
 

@@ -409,8 +409,7 @@ describe('showDiffPreview approveAll revision-guard flow', () => {
             expect(Zotero.Items.loadDataTypes).toHaveBeenCalledWith([attachment], ['itemData']);
             const html = h.applyIncrementalUpdate.mock.calls[0][0].html;
             expect(html).toContain('zotero://open/library/items/ATTACH12?page=6');
-            expect(html).toContain('Full report title');
-            expect(html).toContain(', p. 6');
+            expect(html.replace(/<[^>]*>/g, '')).toContain('(Full report title)');
             expect(html).not.toContain('fallback.pdf');
         } finally {
             (Zotero as any).Libraries = previousLibraries;

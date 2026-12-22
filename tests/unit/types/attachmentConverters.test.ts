@@ -43,10 +43,60 @@ vi.mock('../../../src/utils/zoteroSerializers', () => ({
     })),
 }));
 
-import { enrichMessageAttachmentStub } from '../../../react/types/attachments/converters';
+import { enrichMessageAttachmentStub, toQuoteAttachment, toValidatedMessageAttachment, withPrintedQuoteLabel } from '../../../react/types/attachments/converters';
 import { serializeAttachmentStub, serializeItemStub } from '../../../src/utils/zoteroSerializers';
 
 type MockZoteroItem = Parameters<typeof enrichMessageAttachmentStub>[1];
+
+it.each(['automatic', 'manual'] as const)('refreshes the %s PDF quote from cached print and keeps EPUB labels', async origin => {
+    vi.stubGlobal('Zotero', { ...Zotero, Libraries: { userLibraryID: 1 } });
+    try {
+        const item = createMockAttachment({ key: 'SOURCE12', libraryID: 1 }) as unknown as MockZoteroItem;
+        const quote = toQuoteAttachment(item, { text: 'sample', page: 2, page_label: 'iv' }, origin, 'pdf');
+        expect(quote).toMatchObject({ page: 2, content_kind: 'pdf', origin });
+        expect(quote).not.toHaveProperty('page_label');
+        const epub = toQuoteAttachment(item, { text: 'sample', page_label: 'iv' }, origin, 'epub');
+        expect(epub).toMatchObject({ page_label: 'iv', content_kind: 'epub' });
+        const labelsFor = vi.fn().mockResolvedValue({ 1: '2' });
+        expect(await withPrintedQuoteLabel(epub!, labelsFor)).toBe(epub);
+        expect(labelsFor).not.toHaveBeenCalled();
+        expect(await withPrintedQuoteLabel(quote!, labelsFor)).toMatchObject({ page: 2, printed_page_label: '2' });
+        const restored = { ...quote!, page_label: 'native', printed_page_label: 'stale' };
+        labelsFor.mockResolvedValue(null);
+        expect(await withPrintedQuoteLabel(restored, labelsFor)).toEqual(quote);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+it('sends only the position and cached print for a PDF annotation', async () => {
+    vi.stubGlobal('Zotero', { ...Zotero, Libraries: { userLibraryID: 1 }, Items: { loadDataTypes: vi.fn() }, Date: { sqlToISO8601: () => '' } });
+    try {
+        const pdf = { id: 2, libraryID: 1, key: 'SOURCE12', isPDFAttachment: () => true };
+        const item = {
+            libraryID: 1, key: 'ANNOT123', parentItem: pdf, parentKey: pdf.key,
+            isRegularItem: () => false, isAttachment: () => false, isAnnotation: () => true,
+            annotationPosition: JSON.stringify({ pageIndex: 1, rects: [] }), annotationPageLabel: 'native',
+        } as unknown as Zotero.Item;
+        const labelsFor = vi.fn().mockResolvedValue({ 1: 'ii' });
+        const message = await toValidatedMessageAttachment(item, labelsFor);
+        expect(message).toMatchObject({ type: 'annotation', position: { page_index: 1 }, printed_page_label: 'ii' });
+        expect(message).not.toHaveProperty('page_label');
+        expect(labelsFor).toHaveBeenCalledWith({ library_id: 1, library_ref: 'u', zotero_key: pdf.key });
+        labelsFor.mockResolvedValue(null);
+        expect(await toValidatedMessageAttachment(item, labelsFor)).not.toHaveProperty('printed_page_label');
+        expect(item.annotationPageLabel).toBe('native');
+        const dom = { ...item, annotationPosition: '{"type":"FragmentSelector"}', annotationPageLabel: 'iv' };
+        expect(await toValidatedMessageAttachment(dom as Zotero.Item, labelsFor)).not.toHaveProperty('page_label');
+        const epub = { ...dom, parentItem: { attachmentContentType: 'application/epub+zip' } } as unknown as Zotero.Item;
+        expect(await toValidatedMessageAttachment(epub, labelsFor)).toMatchObject({
+            page_label: 'iv', printed_page_label: 'iv', position: { page_index: undefined },
+        });
+        expect(labelsFor).toHaveBeenCalledTimes(2);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
 
 describe('attachment identity keys', () => {
     it.each(['constructor', '__proto__', 'toString'])('does not recognize %s as an attachment kind', type => {

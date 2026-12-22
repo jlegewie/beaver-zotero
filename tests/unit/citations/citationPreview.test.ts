@@ -29,7 +29,7 @@ const third = passage('b', 4, 'Next page');
 const navigation = {
     activateCitation: vi.fn(), revealInLibrary: vi.fn(), openSource: vi.fn(), openExternalUrl: vi.fn(),
 };
-const config = { citationFormat: () => 'numeric', usePageLabels: () => true, isDevelopment: () => false } as const;
+const config = { citationFormat: () => 'numeric', isDevelopment: () => false } as const;
 let container: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 let store: ReturnType<typeof createStore>;
@@ -116,10 +116,18 @@ describe('host citation previews', () => {
         expect(navigation.openExternalUrl).not.toHaveBeenCalled();
     });
 
+    it('keeps mixed markers in physical order in both chat and accessible prose', () => {
+        setHost({});
+        const citation = { ...first, pages: [4, 3, 2], page_labels: { 1: '44', 3: '46' } };
+        const [marker] = render(h(Citation, { citation, marker: '1' }));
+        expect(marker.textContent).toBe('Lee 2025, p. 44, PDF p. 3, p. 46');
+        expect(marker.getAttribute('aria-label')).toContain('page 44, PDF page 3, page 46');
+    });
+
     it('offers a dismissible author-year preview without advertising unavailable actions', () => {
         setHost({});
         const [marker] = render(h(Citation, { citation: first, marker: '1' }));
-        expect(marker.textContent).toBe('Lee 2025, p.43');
+        expect(marker.textContent).toBe('Lee 2025, p. 43');
         expect(marker.getAttribute('role')).toBe('note');
         tabTo(marker);
         expect(tooltip()?.textContent).toContain('Earlier excerpt');

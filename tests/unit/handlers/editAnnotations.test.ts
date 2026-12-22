@@ -314,6 +314,29 @@ describe("edit_annotations validation", () => {
         );
     });
 
+    it("keeps source and destination print separate from the native placement and undo data", async () => {
+        const z = (globalThis as any).Zotero;
+        const file = await z.Items.getAsync(100);
+        Object.assign(file, { libraryID: 1, attachmentContentType: "application/pdf", getFilePathAsync: async () => "/mock/paper.pdf" });
+        z.Attachments = { LINK_MODE_LINKED_URL: 3 };
+        const getMetadata = vi.fn().mockResolvedValue({ pageCount: 12, derivedPageLabels: { 1: "ii", 11: "A-3" } });
+        z.Beaver = { documentCache: { getMetadata } };
+        items.get("AAA").annotationPosition = JSON.stringify({ pageIndex: 1 });
+        const move = relocation();
+        const result = await validate({ edits: [{ annotation_refs: refs("AAA"), relocation: move }] });
+        expect(result.valid).toBe(true);
+        const proposal = result.normalized_action_data as any;
+        expect(proposal.edits[0].relocation).toEqual(move);
+        expect(proposal.annotation_previews[0]).toMatchObject({
+            page_number: 2, printed_page_label: "ii", destination_printed_page_label: "A-3",
+        });
+        expect(proposal.annotation_previews[0]).not.toHaveProperty("page_label");
+        expect(result.current_value.annotations[0]).toMatchObject({ page_label: "page-AAA", page_number: 2, printed_page_label: "ii" });
+        expect(result.current_value.annotations[0]).not.toHaveProperty("destination_printed_page_label");
+        expect(getMetadata).toHaveBeenCalledOnce();
+        expect((await validate(proposal)).valid).toBe(true);
+    });
+
     it("records which tags were automatic on the snapshot", async () => {
         // `tags` is names only, so undo restores from it — without the types
         // it would file every automatic tag back as a manual one.

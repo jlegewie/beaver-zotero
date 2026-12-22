@@ -495,6 +495,14 @@ export const getSymbolicLocation = (
     return undefined;
 };
 
+/** The first located passage is the navigation anchor, even when an earlier page is also cited. */
+export function getCitationAnchorPage(citation: Citation | null | undefined): number | undefined {
+    for (const { page_idx } of citation?.locations ?? []) {
+        if (page_idx != null && page_idx >= 0 && Number.isSafeInteger(page_idx + 1)) return page_idx + 1;
+    }
+    return getCitationPages(citation)[0];
+}
+
 export const getCitationPages = (citation: Citation | null | undefined): number[] => {
     if (!citation) return [];
 
@@ -518,7 +526,7 @@ export const getCitationPages = (citation: Citation | null | undefined): number[
 export interface CitationBoundingBoxData {
     page: number;
     bboxes: BoundingBox[];
-    /** PDF /PageLabels label for this page, when available. */
+    /** Printed label collected with the citation, when available. */
     pageLabel?: string | null;
 }
 

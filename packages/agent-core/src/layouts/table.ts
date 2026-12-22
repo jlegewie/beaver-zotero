@@ -328,8 +328,10 @@ export interface Evidence {
     locator: string;
     /** The exact text at the highlighted spot. */
     quote: string;
-    /** 0-based page index (PDF). */
+    /** 0-based page index for PDF boxes. */
     page?: number;
+    /** Cited physical PDF pages (1-based). A null label means the print is unknown. */
+    cited_pages?: Array<{ page_number: number; page_label: string | null }>;
     /** `[left, top, right, bottom]` in PDF points, top-left origin. */
     boxes?: number[][];
     /**

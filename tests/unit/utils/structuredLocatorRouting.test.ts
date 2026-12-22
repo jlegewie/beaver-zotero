@@ -209,7 +209,7 @@ describe('locator resolution by id scheme', () => {
         expect(extractAndCacheResolvedPdfDocument).not.toHaveBeenCalled();
     });
 
-    it('labels a structural locator for a standalone PDF by whether its link can carry the page', async () => {
+    it('shows printed labels for standalone PDF links with and without the file', async () => {
         // s1.2 sits on physical page 1, which declares "i" and prints "3".
         const printed = () => {
             const result = currentResult();
@@ -221,15 +221,14 @@ describe('locator resolution by id scheme', () => {
         getResult.mockResolvedValue(printed());
         attachment.fileExistsCached = () => true;
         const opens = await preloadStructuralLocatorPages('<citation id="1-ATTACH12" loc="s1.2"/>');
-        expect(opens.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', page: 1, pages: '1', locator: '3' });
+        expect(opens.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', pdfParts: [{ kind: 'printed', text: '3', start: 1, end: 1 }], page: 1, pages: '1', locator: '3' });
 
-        // A missing file links with zotero://select, which records no page:
-        // the suffix stays in the declared label it is read back in.
+        // A select link records physical pages in its fragment.
         getResult.mockResolvedValue(printed());
         attachment.fileExistsCached = () => false;
         const select = await preloadStructuralLocatorPages('<citation id="1-ATTACH12" loc="s1.2"/>');
         // A native citation of the same passage would still cite the printed page.
-        expect(select.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: 'i', page: 1, pages: '1', locator: '3' });
+        expect(select.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', pdfParts: [{ kind: 'printed', text: '3', start: 1, end: 1 }], page: 1, pages: '1', locator: '3' });
     });
 
     it('resolves a remote-only attachment\'s current-version locator from the remote cache key', async () => {

@@ -10,8 +10,9 @@
  * them for a writer that has room for them (the workbook's Evidence sheet).
  */
 
+import { formatPdfPages } from "../citations/pageDisplay";
 import { itemLinkExportHref } from "../identity/itemLinks";
-import { rowReference } from "./tableCitations";
+import { evidencePdfPages, hasPdfPages, rowReference } from "./tableCitations";
 import {
     cellValueText,
     IDENTIFIER_COLUMN_ID,
@@ -183,8 +184,8 @@ export function exportValueText(value: ExportValue): string {
 /** One cited passage, ready to print. */
 export interface ExportPassage {
     quote: string;
-    /** 1-based page, when the passage names one. */
-    page?: number;
+    /** Compact PDF locator for the cited passage. */
+    locator?: string;
     /** The caption and header rows of the table the quote sits in. */
     context?: string;
 }
@@ -213,11 +214,15 @@ export function exportCellDetails(
             const cell = row.cells[column.id];
             if (cell?.outcome !== "answered" && cell?.outcome !== "not_reported") continue;
             const reasoning = cell.reasoning?.trim() || undefined;
-            const passages = (cell.evidence ?? []).map((evidence) => ({
-                quote: evidence.quote,
-                ...(evidence.page !== undefined ? { page: evidence.page + 1 } : {}),
-                ...(evidence.context ? { context: evidence.context } : {}),
-            }));
+            const passages = (cell.evidence ?? []).map((evidence) => {
+                const pdf = hasPdfPages(evidence) ? evidencePdfPages(evidence) : undefined;
+                const locator = pdf && formatPdfPages(pdf.pages, pdf.labels);
+                return {
+                    quote: evidence.quote,
+                    ...(locator && { locator }),
+                    ...(evidence.context && { context: evidence.context }),
+                };
+            });
             if (!reasoning && !passages.length) continue;
             details.push({
                 row,

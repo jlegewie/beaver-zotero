@@ -13,6 +13,7 @@
  * exclusively during expansion.
  */
 
+import { formatPdfPageParts, formatPdfPages, pdfPageParts, type PdfPagePart } from '@beaver/agent-core/citations/pageDisplay';
 import { noteCitationTagPattern } from './noteCitationTags';
 import {
     formatExternalFileCitationHTML,
@@ -45,9 +46,11 @@ import {
     unescapeAttr,
 } from './noteHtmlEntities';
 import {
+    buildAnnotationLinkHTML,
     buildZoteroCitationLinkHTML,
     isLinkCitationItem,
     isStandaloneAttachment,
+    standaloneAnnotationPdf,
     linkCitationPageLabelNamespace,
     parseLinkCitationPageSuffix,
     parseZoteroCitationLinkHref,
@@ -75,9 +78,10 @@ import type { StructuredExtractResult } from '@beaver/agent-core/extract/schema'
 import {
     loadStoredLocatorPageLabels,
     loadPageLabelsForMetadata,
+    printedPageLabelsFromMetadata,
 } from '../services/documentExtraction/pageLabels';
 import { getCitationIndex } from '../beaver-extract/schema/citationIndex';
-import { resolveZoteroLocatorPageLabels } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
+import { resolvePrintedPageLabels, resolveZoteroLocatorPageLabels } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
 import {
     locatorSchemaVersion,
     structuredPdfResultForSchema,
@@ -88,7 +92,6 @@ import {
     formatCitationPages,
     normalizePageRange,
     citationPageLocator,
-    translatePageLabelToNumber,
     translatePageNumberToLabel,
     type StoredLocatorPageLabels,
 } from './pageLabelTranslation';
@@ -109,6 +112,8 @@ export { translatePageNumberToLabel } from './pageLabelTranslation';
 export interface ResolvedLocatorPage {
     /** Display page label stored as the citation's locator; may be a range. */
     label: string;
+    /** Printed and physical runs for a PDF link. */
+    pdfParts?: PdfPagePart[];
     /** First physical 1-based page, for links that navigate the reader. */
     page?: number;
     /** The physical pages behind `label` ("4", "4-7", "2, 9"), recorded in links. */
@@ -267,13 +272,14 @@ export async function preloadPageLabelsForNewCitations(str: string): Promise<Pag
     await ensureCitedLibrariesLoaded([str]);
 
     const seen = new Set<number>();
+    const seenAnnotations = new Set<number>();
     const regex = noteCitationTagPattern();
     let match: RegExpExecArray | null;
 
     while ((match = regex.exec(str)) !== null) {
         const attrStr = match[1];
         const normalized = normalizeCitationTag(parseRawCitationAttributes(attrStr));
-        if (!normalized.ok || normalized.ref.kind !== 'zotero' || !getPageLocator(normalized.ref)) continue;
+        if (!normalized.ok || normalized.ref.kind !== 'zotero') continue;
         // A portable ref whose library isn't on this device cannot be looked
         // up (and Zotero throws on the unresolved sentinel); expansion reports
         // the unavailable library with a proper error later.
@@ -284,9 +290,13 @@ export async function preloadPageLabelsForNewCitations(str: string): Promise<Pag
         if (checkLibraryExcluded(normalized.ref.library_id)) continue;
 
         let attachmentItem: any = null;
+        let annotationLink = false;
         try {
             const item = await Zotero.Items.getByLibraryAndKeyAsync(normalized.ref.library_id, normalized.ref.zotero_key);
-            if (item) {
+            if (item && item.isAnnotation?.()) {
+                annotationLink = true;
+                attachmentItem = await standaloneAnnotationPdf(item);
+            } else if (item && getPageLocator(normalized.ref)) {
                 attachmentItem = item.isAttachment() ? item : await getBestPDFAttachmentAsync(item);
             }
         } catch {
@@ -294,7 +304,9 @@ export async function preloadPageLabelsForNewCitations(str: string): Promise<Pag
         }
 
         if (!attachmentItem || seen.has(attachmentItem.id)) continue;
-        seen.add(attachmentItem.id);
+        // A metadata-only miss must still allow a page citation to recover older cached labels.
+        if (annotationLink && seenAnnotations.has(attachmentItem.id)) continue;
+        (annotationLink ? seenAnnotations : seen).add(attachmentItem.id);
 
         try {
             const { filePath, isRemoteOnly } = await attachmentCacheFilePath(attachmentItem);
@@ -302,7 +314,13 @@ export async function preloadPageLabelsForNewCitations(str: string): Promise<Pag
                 libraryId: attachmentItem.libraryID,
                 zoteroKey: attachmentItem.key,
             }, filePath);
-            if (!record && !isRemoteOnly) {
+            if (annotationLink) {
+                const labels = printedPageLabelsFromMetadata(record);
+                if (labels) labelsByAttachmentId[attachmentItem.id] = labels;
+                continue;
+            }
+            const namespace = linkCitationPageLabelNamespace(attachmentItem);
+            if (!record && !isRemoteOnly && namespace !== 'printed') {
                 // Cache miss — analyze the PDF, then read its labels back.
                 await getAttachmentFileStatus(attachmentItem, false);
                 record = await cache.getMetadata({
@@ -312,7 +330,7 @@ export async function preloadPageLabelsForNewCitations(str: string): Promise<Pag
             }
             const labels = await loadPageLabelsForMetadata(
                 record,
-                linkCitationPageLabelNamespace(attachmentItem),
+                namespace,
                 filePath,
             );
             if (labels) labelsByAttachmentId[attachmentItem.id] = labels;
@@ -477,7 +495,7 @@ function resolvePageFromStructuredResult(
     result: StructuredExtractResult,
     locator: Locator,
     includeRange = false,
-    labelNamespace: 'locator' | 'declared' = 'locator',
+    labelNamespace: 'locator' | 'declared' | 'printed' = 'locator',
 ): ResolvedLocatorPage | null {
     const index = getCitationIndex(result.document);
     const declared = labelNamespace === 'declared'
@@ -502,6 +520,11 @@ function resolvePageFromStructuredResult(
     const physical = formatCitationPages(pages, null, { inclusiveRange })!;
     return {
         label,
+        ...(labelNamespace === 'printed' && {
+            pdfParts: pdfPageParts(physical, resolvePrintedPageLabels({
+                pageCount: result.document.pageCount, derived: result.document.derivedPageLabels,
+            })),
+        }),
         page: Math.min(...pages),
         pages: physical,
         locator: citationPageLocator(documentLocatorLabels(result.document), physical),
@@ -586,7 +609,7 @@ export async function preloadStructuralLocatorPages(str: string): Promise<Struct
                     resultsByExternalFile.set(resultKey, resultPromise);
                 }
                 const result = await resultPromise;
-                const resolved = result && resolvePageFromStructuredResult(result, loc, true);
+                const resolved = result && resolvePageFromStructuredResult(result, loc, true, 'printed');
                 if (resolved) pages[citationKey] = resolved;
             } catch {
                 // File links retain their structural locator when cached pages are unavailable.
@@ -766,6 +789,7 @@ interface SimplifiedCitationAttrs {
     navPage?: number;
     /** All physical pages behind a resolved label, recorded in link citations. */
     navPages?: string;
+    linkParts?: PdfPagePart[];
     /**
      * Locator a native citation stores for a resolved structural locator
      * (`ResolvedLocatorPage.locator`); absent when it cites no labelled page.
@@ -785,7 +809,7 @@ interface SimplifiedCitationAttrs {
 function resolveLocatorPageAttr(
     ref: CitationRef,
     resolvedLocatorPages?: ResolvedLocatorPages,
-): { page?: string; pageIsResolvedLabel?: boolean; navPage?: number; navPages?: string; citationPage?: string } {
+): { page?: string; pageIsResolvedLabel?: boolean; navPage?: number; navPages?: string; linkParts?: PdfPagePart[]; citationPage?: string } {
     const page = getPageLocator(ref);
     if (page) return { page };
 
@@ -797,6 +821,7 @@ function resolveLocatorPageAttr(
                 pageIsResolvedLabel: true,
                 navPage: resolved.page,
                 navPages: resolved.pages,
+                linkParts: resolved.pdfParts,
                 citationPage: resolved.locator,
             };
         }
@@ -819,10 +844,9 @@ function parseSimplifiedCitationAttrs(
         throw new Error('Citation must have an "id" attribute. Legacy "item_id" / "att_id" are also accepted.');
     }
     const item_id = modelObjectIdFromReference(normalized.ref);
-    const { page, pageIsResolvedLabel, navPage, navPages, citationPage } = resolveLocatorPageAttr(normalized.ref, resolvedLocatorPages);
     return {
         item_id,
-        ...(page ? { page, pageIsResolvedLabel, navPage, navPages, citationPage } : {}),
+        ...resolveLocatorPageAttr(normalized.ref, resolvedLocatorPages),
         ...(normalized.ref.loc ? { loc: normalized.ref.loc } : {}),
     };
 }
@@ -896,6 +920,7 @@ function buildCitation({
     pageIsResolvedLabel,
     navPage,
     navPages,
+    linkParts,
     citationPage,
     loc,
     attrName = 'item_id',
@@ -929,30 +954,23 @@ function buildCitation({
     if (item.isAnnotation?.() === true) {
         const annotationCitation = buildAnnotationNoteCitation(item, citationOptions);
         if (annotationCitation) return stripInlineItemDataFromDataCitations(noteCitationHTML(annotationCitation));
+        return buildAnnotationLinkHTML(item, pageLabels);
     }
     if (isLinkCitationItem(item)) {
         const labels = pageLabels?.[item.id];
-        // `page` is a physical page number from the model, but a page already
-        // resolved from a structural locator — or read back from a note, where
-        // locators are stored as labels — is a display label.
-        const pageIsLabel = pageIsResolvedLabel === true || !shouldTranslatePage;
+        // Unchanged links reuse their original HTML. An edited PDF locator
+        // starts fresh, even if the old link only had a printed label.
+        const pageIsLabel = pageIsResolvedLabel || (!item.isPDFAttachment?.() && !shouldTranslatePage);
         const displayPage = isStandaloneAttachment(item) && page
             ? pageIsLabel ? page : translatePageNumberToLabel(labels, page)
             : undefined;
-        // The link navigates by physical page, so a label has to be translated
-        // back. Without labels the translation is a no-op and the displayed
-        // number is the best available guess.
-        const linkPage = displayPage
-            ? navPage ?? firstPageNumber(pageIsLabel ? translatePageLabelToNumber(labels, displayPage) : page)
-            : undefined;
-        // The physical pages behind the label, recorded in the link: the
-        // model's own page, or those a structural locator resolved to.
-        const physicalPages = displayPage
-            ? pageIsResolvedLabel === true ? navPages : pageIsLabel ? undefined : page
-            : undefined;
+        const physicalPages = pageIsResolvedLabel ? navPages : page;
+        const linkPage = navPage ?? firstPageNumber(physicalPages);
         return buildZoteroCitationLinkHTML(item, displayPage
             ? { kind: 'page', value: displayPage, raw: `page${displayPage}` }
-            : undefined, linkPage, physicalPages);
+            : undefined, linkPage, physicalPages, linkParts ?? (
+                physicalPages && item.isPDFAttachment?.() ? pdfPageParts(physicalPages, labels) : undefined
+            ));
     }
     // Only a PDF page is a printed page. For other attachments a page locator
     // is left out of the CSL citation; the private metadata keeps it. A
@@ -1192,9 +1210,14 @@ export function expandNoteCitationTags(
                     throw new Error(`External file ext-${fileRef.ext_key} was not preloaded for note expansion.`);
                 }
                 const resolved = resolvedLocatorPages?.[requestedCitationKey(fileRef)];
+                const display = resolved?.pdfParts
+                    ? formatPdfPageParts(resolved.pdfParts)
+                    : file.isPdf && fileRef.loc?.kind === 'page'
+                        ? formatPdfPages(unescapeAttr(fileRef.loc.value), file.printedLabels)
+                        : undefined;
                 return formatExternalFileCitationHTML(
                     file.filename,
-                    resolved ? `, p. ${resolved.label}` : externalFileLocatorSuffix(fileRef.loc),
+                    display ? `, ${display}` : resolved ? `, p. ${resolved.label}` : externalFileLocatorSuffix(fileRef.loc),
                     file.href,
                 );
             }
@@ -1236,8 +1259,7 @@ export function expandNoteCitationTags(
                     if (itemId) {
                         const newAttrs = parseSimplifiedCitationAttrs(attrStr, resolvedLocatorPages);
                         if (attrsChanged(stored.originalAttrs, newAttrs)) {
-                            // Newly added locators use physical pages. Existing
-                            // locators retain the convention exposed when read.
+                            // Native citations retain the existing convention.
                             const original = stored.originalAttrs;
                             const shouldTranslatePage = !original?.page
                                 || (original.pageConvention === 'number'
@@ -1305,18 +1327,13 @@ export function expandNoteCitationTags(
             if (attId) {
                 // Resolve structural locators on legacy att_id/attachment_id
                 // citations the same way as the unified id path.
-                const { page, pageIsResolvedLabel, navPage, navPages, citationPage } = normalizedCitation.ok
-                    ? resolveLocatorPageAttr(normalizedCitation.ref, resolvedLocatorPages)
-                    : { page: extractAttr(attrStr, 'page'), pageIsResolvedLabel: false, navPage: undefined, navPages: undefined, citationPage: undefined };
                 return buildCitation({
                     item_id: attId,
                     attrName: 'att_id',
-                    page,
                     pageLabels,
-                    pageIsResolvedLabel,
-                    navPage,
-                    navPages,
-                    citationPage,
+                    ...(normalizedCitation.ok
+                        ? resolveLocatorPageAttr(normalizedCitation.ref, resolvedLocatorPages)
+                        : { page: extractAttr(attrStr, 'page') }),
                     loc: normalizedCitation.ok ? normalizedCitation.ref.loc : undefined,
                 });
             }

@@ -16,6 +16,7 @@ vi.mock('../../../src/utils/zoteroSerializers', () => ({
     serializeAnnotation: vi.fn((annotation: any) => ({ annotation_id: annotation.key })),
 }));
 
+import { createPrintedPageLookup } from '../../../src/services/documentExtraction/cachedPrintedPageLabels';
 import { handleGetAnnotationsRequest } from '../../../src/services/agentDataProvider/handleGetAnnotationsRequest';
 import { modelObjectId, resolveItemReference } from '../../../src/utils/libraryIdentity';
 import type { WSGetAnnotationsRequest } from '@beaver/agent-core/protocol/agentProtocol';
@@ -75,6 +76,60 @@ describe('handleGetAnnotationsRequest', () => {
         expect(response.total_count).toBe(4);
         expect(response.annotations.map((a: any) => a.annotation_id))
             .toEqual(['ANNOT101', 'ANNOT102', 'ANNOT103', 'ANNOT104']);
+    });
+
+    it('loads fresh printed labels once per PDF without reading a payload', async () => {
+        const getMetadata = vi.fn().mockResolvedValue({
+            pageCount: 2, pageLabels: { 0: 'declared' }, derivedPageLabels: { 1: '2' },
+        });
+        const getSerializedResult = vi.fn();
+        const pdf = {
+            ...attachment, isAttachment: () => true, attachmentContentType: 'application/pdf',
+            getFilePathAsync: vi.fn(async () => '/mock/example.pdf'),
+        } as any;
+        vi.stubGlobal('Zotero', { ...Zotero, Beaver: { documentCache: { getMetadata, getSerializedResult } } });
+        try {
+            const labelsFor = createPrintedPageLookup();
+            expect(await labelsFor(pdf)).toEqual({ 1: '2' });
+            expect(await labelsFor(pdf)).toEqual({ 1: '2' });
+            expect(getMetadata).toHaveBeenCalledOnce();
+            expect(getSerializedResult).not.toHaveBeenCalled();
+            expect(pdf.getFilePathAsync).toHaveBeenCalledOnce();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('bounds all optional lookups together and ignores a late path after timeout or abort', async () => {
+        vi.useFakeTimers();
+        const getMetadata = vi.fn();
+        vi.stubGlobal('Zotero', { ...Zotero, Beaver: { documentCache: { getMetadata } } });
+        try {
+            let release!: (path: string) => void;
+            const stalled = new Promise<string>(resolve => { release = resolve; });
+            const pdf = {
+                ...attachment, isAttachment: () => true, attachmentContentType: 'application/pdf',
+                getFilePathAsync: vi.fn(() => stalled),
+            } as any;
+            const labelsFor = createPrintedPageLookup();
+            const first = labelsFor(pdf);
+            await vi.advanceTimersByTimeAsync(200);
+            const second = labelsFor({ ...pdf, key: 'ATTACH02' });
+            await vi.advanceTimersByTimeAsync(50);
+            expect(await Promise.all([first, second, labelsFor({ ...pdf, key: 'ATTACH03' })])).toEqual([null, null, null]);
+            expect(pdf.getFilePathAsync).toHaveBeenCalledTimes(2);
+            const controller = new AbortController();
+            const aborted = createPrintedPageLookup(controller.signal)(pdf);
+            controller.abort();
+            expect(await aborted).toBeNull();
+            release('/mock/late.pdf');
+            await vi.advanceTimersByTimeAsync(1);
+            expect(getMetadata).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('loads only the requested page and keeps its order', async () => {

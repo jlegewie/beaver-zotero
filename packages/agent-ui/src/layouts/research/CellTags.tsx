@@ -176,10 +176,7 @@ function CitedEvidenceTag({
     citation: NonNullable<ReturnType<typeof citationForEvidence>>;
 }): React.ReactElement {
     const { vm, activate } = useCitationActivation(citation);
-    const label = evidenceTagLabel(evidence, index, count, {
-        kind,
-        pageLabel: vm.pageLabels[0],
-    });
+    const label = evidenceTagLabel(evidence, index, count, { kind, display: vm.locatorDisplay });
     const hover = useHoverAnchor({
         slot: "card",
         variant: "card",
@@ -188,7 +185,7 @@ function CitedEvidenceTag({
             <EvidenceCard
                 row={row}
                 evidence={evidence}
-                label={label}
+                label={evidenceTagLabel(evidence, index, count, { kind, display: vm.pageReference, style: "prose" })}
                 kind={kind}
                 onOpen={activate}
             />
@@ -230,9 +227,6 @@ function EvidenceCard({
     onOpen(source: { ownerDocument: Document }): void;
 }): React.ReactElement {
     const work = rowReference(row)?.display_name;
-    const where = label.startsWith("p. ")
-        ? `Page ${label.slice(3)}`
-        : label;
     const quote = evidence.quote.replace(/\s+/g, " ").trim();
     const quoteRef = useRef<HTMLParagraphElement | null>(null);
     const [expanded, setExpanded] = useState(false);
@@ -248,7 +242,7 @@ function EvidenceCard({
         <div className="rt-card rt-evidence-card">
             <div className="rt-card-meta">
                 <Icon icon={FileIcon} size={12} />
-                <span>{[where, work].filter(Boolean).join(" · ")}</span>
+                <span>{[label, work].filter(Boolean).join(" · ")}</span>
             </div>
             {evidence.context ? (
                 <div className="rt-evidence-context">{evidence.context}</div>
@@ -336,7 +330,7 @@ function CitedPassage({
     body(label: string): React.ReactNode;
 }): React.ReactElement {
     const { vm, activate } = useCitationActivation(citation);
-    const label = evidenceTagLabel(evidence, index, count, { kind, pageLabel: vm.pageLabels[0] });
+    const label = evidenceTagLabel(evidence, index, count, { kind, display: vm.locatorDisplay });
     // Not a <button>, whose text cannot be selected: a click opens the
     // passage unless it ended selecting the quote.
     return (

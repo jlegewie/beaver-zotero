@@ -45,6 +45,13 @@ export const LIST_LIBRARIES_TOOL = {
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
+/** PDF query rows name the physical page. Only verified print is a model-facing label. */
+export function mcpAnnotation<T extends { page?: number | null; page_label?: string | null; printed_page_label?: string }>(row: T) {
+    const { printed_page_label, page_label, ...rest } = row;
+    const label = printed_page_label?.trim();
+    return { ...rest, ...(label && label !== '-' && { page_label: label }) };
+}
+
 export const FIND_ANNOTATIONS_TOOL = {
     name: 'find_annotations', annotations: { title: 'Find Annotations', ...readHints },
     description: 'Find highlights, underlines, and note annotations in a Zotero library. Filters are combined with AND. Omit filters to browse all annotations with pagination. Returns annotation text, comments, tags, source IDs, and pagination. Defaults to the personal library; use list_libraries for other libraries.',
@@ -133,7 +140,7 @@ export async function handleFindAnnotations(args: any = {}): Promise<any> {
         return {
             annotations: response.annotations.map(annotation => {
                 const ref = resolveObjectId(annotation.annotation_id);
-                return { ...annotation, zotero_uri: ref && ref.library_id !== UNRESOLVED_LIBRARY_ID ? getZoteroSelectURI(ref.library_id, ref.zotero_key) : null };
+                return { ...mcpAnnotation(annotation), zotero_uri: ref && ref.library_id !== UNRESOLVED_LIBRARY_ID ? getZoteroSelectURI(ref.library_id, ref.zotero_key) : null };
             }),
             total_count: response.total_count, has_more: hasMore, next_offset: hasMore ? next : null,
             ...(response.note ? { note: response.note } : {}),
@@ -191,7 +198,8 @@ async function createAnnotations(args: any, highlight: boolean): Promise<any> {
         const output = {
             attachment_id: modelObjectIdFromReference(ref),
             created: (result.created ?? []).map((annotation: any) => ({
-                ...Object.fromEntries(Object.entries(annotation).filter(([key, value]) => key !== 'loc_raw' || value !== '')), annotation_id: modelObjectIdFromReference(annotation),
+                ...Object.fromEntries(Object.entries(annotation).filter(([key, value]) =>
+                    (key !== 'loc_raw' || value !== '') && (key !== 'page_label' || kind !== 'pdf'))), annotation_id: modelObjectIdFromReference(annotation),
                 zotero_uri: getZoteroSelectURI(annotation.library_id, annotation.zotero_key),
             })),
             failed: (result.failed ?? []).map((failure: any) => Object.fromEntries(Object.entries(failure).filter(([key, value]) => key !== 'loc_raw' || value !== ''))), total_created: result.total_created ?? 0, total_failed: result.total_failed ?? 0,
