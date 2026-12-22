@@ -40,6 +40,7 @@
     "./src/protocol/promptContext.ts",
     "./src/protocol/duplicates.ts",
     "./src/protocol/wordProtocol.ts",
+    "./src/protocol/wordText.ts",
     "./src/protocol/prepareCitation.ts",
     "./src/transport/connectionFailure.ts",
     "./src/extract/document/dom/schema.ts",

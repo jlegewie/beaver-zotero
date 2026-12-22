@@ -219,7 +219,7 @@ describe('ProviderConnection', () => {
         });
 
         it('never declares or dispatches Word document reads on a provider socket', async () => {
-            const clientFeatures = ['portable_ids', 'word_context_v2', 'word_citation_catalogue_v1'];
+            const clientFeatures = ['portable_ids', 'word_context_v2', 'word_citation_catalogue_v1', 'word_structure_v1'];
             setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures }));
             const handle = vi.fn();
             const conn = new ProviderConnection('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });

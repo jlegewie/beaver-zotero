@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
     checkedWordResponse, isWordCitationItem, isWordCitationRecord, isWordDocument, isWordState, validWordContext, validWordParams,
-    type WordDocument, type WSWordRequest,
+    wordPromptForServer, type WordDocument, type WSWordRequest,
 } from '@beaver/agent-core/protocol/wordProtocol';
+import type { WordCell, WordSpan, WordStructure } from '@beaver/agent-core/protocol/agentProtocol';
 import { messageAttachmentIdentity, mergeMessageAttachments } from '@beaver/agent-core/types/attachments/apiTypes';
 
 const session_id = 'ce90483a-cd32-4aee-8390-f7b4f3a10701';
@@ -99,6 +100,168 @@ describe('Word tool boundaries', () => {
         }
         data.paragraphs[0].text += 'x';
         expect(check(data).error_code).toBe('operation_failed');
+    });
+});
+
+describe('Word structured reading', () => {
+    const cell: WordCell = { table: 't1', row: 1, column: 2 };
+    const structure: WordStructure = {
+        style: 'caption', list: { mark: 'a)', level: 2 },
+        cells: [cell, { ...cell, table: 't999999', row: 65535, colspan: 65535, rowspan: 1, continued: true }],
+        spans: [
+            { kind: 'i', start: 0, end: 8 }, { kind: 'b', start: 0, end: 2 },
+            { kind: 'eq', start: 2, latex: 'x^2', display: true },
+            { kind: 'eq', start: 2, text: 'x²', incomplete: true },
+            { kind: 'figure', start: 3, alt: 'Plot' }, { kind: 'locked', start: 3, end: 8 },
+            { kind: 'endnote', start: 8, text: 'One\nTwo' }, { kind: 'unknown', start: 8, incomplete: true },
+        ],
+    };
+    const snapshot = (value: unknown) => ({ ...document, structured: true, paragraphs: [{ ...paragraph, structure: value }] });
+    const page = { session_id, structured: true, paragraphs: [{ ...paragraph, structure, partial: true, offset: 12 }], remaining: 0 };
+    const check = (data: unknown, catalogue = true, structured = true) => checkedWordResponse(read, {
+        type: 'word_response', op: read.op, request_id: read.request_id, data,
+    }, catalogue, structured);
+
+    it('requires the document or page flag and validates before stripping even without a catalogue', () => {
+        expect(isWordDocument(snapshot(structure))).toBe(true);
+        expect(isWordDocument(snapshot(structure), true, false)).toBe(false);
+        expect(isWordDocument(snapshot(structure), false, true)).toBe(false);
+        expect(check(page)).toHaveProperty('data', page);
+        expect(check(page, true, false)).toHaveProperty('data', {
+            session_id, paragraphs: [{ ...paragraph, partial: true, offset: 12 }], remaining: 0,
+        });
+        expect(check({ ...page, paragraphs: [{ ...paragraph, structure: { native: 'private' } }] }, false, false).error_code)
+            .toBe('operation_failed');
+        for (const flag of [{}, { structured: false }, { structured: 1 }, { structured: null }]) {
+            expect(isWordDocument({ ...document, paragraphs: [{ ...paragraph, structure }], ...flag })).toBe(false);
+            expect(check({ session_id, paragraphs: page.paragraphs, remaining: 0, ...flag }).error_code).toBe('operation_failed');
+        }
+    });
+
+    it('keeps outline-only sessions structured and downgrades without adding paragraphs', () => {
+        const outline = { ...document, paragraphs: undefined };
+        const prompt = {
+            content: 'Question', document: { ...outline, structured: true as const },
+            application_state: { kind: 'word' as const, change_tracking_mode: 'Off' },
+        };
+        expect(wordPromptForServer(prompt, true, true)).toBe(prompt);
+        expect(wordPromptForServer(prompt, true)).toEqual({ ...prompt, document: outline });
+        expect(wordPromptForServer(prompt, false, true)).toEqual({ ...prompt, document: outline });
+    });
+
+    it('allows only bounded lists and one to four cells with synthetic table names', () => {
+        const list = { mark: '💡'.repeat(64), level: 9 };
+        for (const style of ['title', 'caption', 'bibliography', 'contents']) {
+            expect(isWordDocument(snapshot({ style, list, cells: Array(4).fill(cell) }))).toBe(true);
+        }
+        expect(isWordDocument(snapshot({ incomplete: true }))).toBe(true);
+        for (const invalid of [
+            null, {}, { id: 'host' }, { incomplete: false }, { style: 'normal' }, { cells: [] }, { cells: Array(5).fill(cell) },
+            { list: {} }, ...[{ mark: ' ' }, { mark: '\u0085' }, { mark: list.mark + 'x' }, { mark: '\ud800' }, { level: 0 }, { level: 10 },
+                { level: 1.5 }, { id: 2 }].map(change => ({ list: { ...list, ...change } })),
+            ...[{ table: 't0' }, { table: 't01' }, { table: 't1000000' }, { table: 'native' }, { row: 0 },
+                { row: true }, { column: 1.5 }, { rowspan: 65536 }, { colspan: -1 }, { continued: false }, { id: 'x' }]
+                .map(change => ({ cells: [{ ...cell, ...change }] })),
+        ]) expect(isWordDocument(snapshot(invalid))).toBe(false);
+    });
+
+    it('allows ties and overlaps but bounds ordered spans by the returned UTF-16 text', () => {
+        for (const kind of ['i', 'b', 'sup', 'sub', 'locked', 'control', 'other-citation', 'ref', 'number', 'field']) {
+            expect(isWordDocument(snapshot({ spans: [{ kind, start: 0, end: 8 }] }))).toBe(true);
+        }
+        const range: WordSpan = { kind: 'i', start: 0, end: 2 };
+        expect(isWordDocument(snapshot({ spans: Array(512).fill(range) }))).toBe(true);
+        for (const spans of [
+            [], Array(513).fill(range), [null], [{ ...range, start: 2, end: 4 }, range],
+            ...[{ start: -1 }, { start: 0.5 }, { start: 1 }, { end: 1 }, { end: 0 }, { end: 9 },
+                { end: '2' }, { incomplete: true }, { kind: 'strike' }, { kind: 'eq' }].map(change => [{ ...range, ...change }]),
+            [{ kind: 'figure', start: 1, alt: 'x' }], [{ kind: 'footnote', start: 9, text: 'x' }],
+        ]) expect(isWordDocument(snapshot({ spans }))).toBe(false);
+        expect(check({ ...page, paragraphs: [{ ...page.paragraphs[0], structure: {
+            spans: [{ kind: 'i', start: 12, end: 14 }],
+        } }] }).error_code).toBe('operation_failed');
+    });
+
+    it('requires explicit omissions and checks point fields independently of the paragraph', () => {
+        const valid = (point: unknown) => isWordDocument(snapshot({ spans: [point] }));
+        const text = '💡'.repeat(2048);
+        for (const [kind, key] of [['eq', 'latex'], ['figure', 'alt'], ['footnote', 'text'], ['endnote', 'text']]) {
+            const point = { kind, start: 0 };
+            expect(valid({ ...point, [key]: text })).toBe(true);
+            expect(valid({ ...point, incomplete: true })).toBe(true);
+            expect(valid(point)).toBe(false);
+            for (const bad of [text + 'x', '', null, '\ud800', 1]) {
+                expect(valid({ ...point, [key]: bad, incomplete: true })).toBe(false);
+            }
+        }
+        for (const bad of [
+            { kind: 'eq', text: 'x' }, { kind: 'eq', text: 'x', latex: 'x', incomplete: true },
+            { kind: 'eq', latex: 'x', display: false }, { kind: 'figure', alt: 'x', id: 'native' },
+            { kind: 'footnote', text: 'x', incomplete: 1 }, { kind: 'endnote', text: 'x', end: 1 },
+            { kind: 'unknown' }, { kind: 'unknown', text: 'x', incomplete: true },
+        ]) expect(valid({ ...bad, start: 0 })).toBe(false);
+    });
+
+    it('accepts paired surrogates and rejects lone halves in prose, list marks, objects and citations', () => {
+        const valid = '🌧💡';
+        const prose = (text: string) => isWordDocument({ ...document, structured: true, paragraphs: [{ id: 'p1', text }] });
+        for (const checkText of [
+            prose,
+            (mark: string) => isWordDocument(snapshot({ list: { level: 1, mark } })),
+            (alt: string) => isWordDocument(snapshot({ spans: [{ kind: 'figure', start: 0, alt }] })),
+            (prefix: string) => isWordCitationItem({ record: 0, prefix }, true),
+            (title: string) => isWordCitationRecord({ uri_error: 'invalid', itemData: { title } }),
+        ]) {
+            expect(checkText(valid)).toBe(true);
+            for (const broken of ['\ud800', '\udfff', 'x\udfff', '\ud800x', valid + '\udfff', '\ud800' + valid]) {
+                expect(checkText(broken)).toBe(false);
+            }
+        }
+    });
+
+    it('permits affixes only on valid structured slots and measures each in UTF-8', () => {
+        const item = { record: 0, prefix: '💡'.repeat(128), suffix: 'é'.repeat(256), incomplete: true };
+        expect(isWordCitationItem(item, true)).toBe(true);
+        expect(isWordCitationItem(item)).toBe(false);
+        for (const bad of [{ prefix: item.prefix + 'x' }, { suffix: item.suffix + 'x' }, { suffix: ' ' },
+            { prefix: '\n' }, { suffix: null }, { incomplete: false }, { incomplete: 1 }]) {
+            expect(isWordCitationItem({ ...item, ...bad }, true)).toBe(false);
+        }
+        expect(isWordCitationItem({ reason: 'invalid', incomplete: true }, true)).toBe(false);
+        expect(isWordCitationItem({ reason: 'invalid', prefix: 'see' }, true)).toBe(false);
+    });
+
+    it('keeps failed slots, marker reasons and bibliographic suffixes on catalogue downgrade', () => {
+        const citation_records = [{ uri_error: 'invalid', itemData: { author: [{ family: 'Lee', suffix: 'Jr' }] } }];
+        const items = [{ reason: 'invalid' }, { record: 0, 'author-only': false }];
+        const other = { id: 'c2', start: 8, label: '!', reason: 'display_unverified' };
+        const row = { ...paragraph, text: paragraph.text + '!', citations: [{ ...citation, items }, other] };
+        const rich = { ...row, citations: [{ ...citation, items: [items[0], { ...items[1], suffix: ' et al.', incomplete: true }] }, other] };
+        const data = { session_id, paragraphs: [rich], remaining: 0, citation_records };
+        expect(check(data).error_code).toBe('operation_failed');
+        expect(check({ ...data, structured: true }, true, false)).toHaveProperty('data', { ...data, paragraphs: [row] });
+    });
+
+    it('counts structure against the base byte budgets before downgrade', () => {
+        const paragraphs = [{ ...paragraph, structure }];
+        const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+        paragraphs[0].text += 'x'.repeat(512_000 - bytes(paragraphs));
+        const full = { ...document, structured: true, citation_records: [],
+            paragraphs: [{ ...paragraphs[0], citations: [{ ...citation, reason: 'invalid' }] }] };
+        expect(isWordDocument(full)).toBe(true);
+        full.paragraphs[0].text += 'x';
+        expect(isWordDocument(full)).toBe(false);
+
+        const last = { kind: 'footnote', start: 0, text: 'x' };
+        const spans = [{ ...last, text: '💡'.repeat(2048) }, { ...last, text: 'x'.repeat(4096) }, last];
+        const base = { ...page, paragraphs: [{ ...paragraph, structure: { spans } }] };
+        last.text += 'x'.repeat(16_000 - bytes(base));
+        const rich = { ...base, incomplete_fields: true };
+        expect(check(rich)).toHaveProperty('data', rich);
+        last.text += 'x';
+        expect(check(rich, false, false).error_code).toBe('operation_failed');
+        const long = { ...page, paragraphs: [{ id: 'p1', text: 'x'.repeat(2501) }] };
+        expect(check(long, false, false).error_code).toBe('operation_failed');
     });
 });
 
@@ -199,14 +362,18 @@ describe('Word citation catalogue', () => {
         ]) expect(isWordDocument(bad)).toBe(false);
     });
 
-    it.each([32_000, 256_000])('charges exactly %i extra bytes including marker and array framing', limit => {
+    it.each([
+        { limit: 32_000, structured: false }, { limit: 256_000, structured: false },
+        { limit: 32_000, structured: true }, { limit: 256_000, structured: true },
+    ])('charges exactly $limit extra bytes including marker and array framing (structured=$structured)', ({ limit, structured }) => {
         const citation_records = Array.from({ length: limit / 8000 }, (_, i) => ({
             uris, itemData: { title: String(i) + '💡'.repeat(1800) },
         }));
-        const items = citation_records.map((_, record) => ({ ...slot, record }));
+        const items = citation_records.map((_, record) => ({ ...slot, record,
+            ...(structured && { prefix: 'see', suffix: ' et al.', incomplete: true }) }));
         const paragraphs = [{ ...paragraph, citations: [{ ...citation, items }] }];
         const tool = limit === 32_000;
-        const base = tool ? page : { paragraphs: [paragraph] };
+        const base = { ...(tool ? page : { paragraphs: [paragraph] }), ...(structured && { structured: true }) };
         const data = { ...base, paragraphs, citation_records, ...(tool && { incomplete_fields: true }) };
         const validate = () => tool ? !checkPage(data).error_code : isWordDocument({ ...document, ...data });
         let room = limit + bytes(base) - bytes(data);

@@ -38,6 +38,7 @@ export interface AgentDataRequestContext {
     run?: { runId: string; threadId: string | null };
     /** Word reads and searches can pack their page for this socket's negotiated format. */
     wordCitationCatalogue?: boolean;
+    wordStructure?: boolean;
     /**
      * Aborted when the user stops that run. A handler that keeps working past
      * its reply (a fill the run waits on) stops its work then; the backend

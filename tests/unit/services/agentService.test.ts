@@ -312,9 +312,87 @@ describe('AgentService reconnect handling', () => {
             expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toMatch(/private|zotero\.org/);
         });
 
+        const allFeatures = [...features, 'word_structure_v1'];
+        const allReady = { ...ready, supports_word_structure: true };
+        const structured = {
+            structured: true as const, citation_records: entries,
+            paragraphs: [{
+                ...plain[0], structure: { cells: [{ table: 't1', row: 3, column: 5 }] },
+                citations: [{ ...base, items: [{ record: 0, locator: '47', prefix: 'private prefix', suffix: 'private suffix', incomplete: true as const }] }],
+            }],
+        };
+        const manuscript = { ...withCitations.document, ...structured };
+        const structuredPage = { ...page, ...structured };
+
+        it.each([
+            { declared: allFeatures, server: allReady, expected: 'structure' },
+            { declared: allFeatures, server: ready, expected: 'catalogue' },
+            { declared: allFeatures, server: { ...ready, supports_word_structure: 'true' }, expected: 'catalogue' },
+            { declared: features, server: allReady, expected: 'catalogue' },
+            { declared: allFeatures, server: { ...allReady, supports_word_citation_catalogue: false }, expected: 'v2' },
+            { declared: [features[0], allFeatures[2]], server: allReady, expected: 'v2' },
+            { declared: [features[0]], server: ready, expected: 'v2' },
+        ])('uses $expected for Send, read and search without changing the snapshot (case %#)', async ({ declared, server, expected }) => {
+            const handle = vi.fn(async ({ request_id, op }) => ({ ...success, request_id, op, data: structuredPage }));
+            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const user_prompt = { ...prompt, document: manuscript };
+            const before = JSON.stringify([user_prompt, structuredPage]);
+            const { socket, callbacks } = await startWord({ service, user_prompt, features: declared, ready: server });
+            const catalogue = expected !== 'v2';
+            const enabled = expected === 'structure';
+            expect(sent(socket)[0].client_features).toEqual(declared.includes(features[1]) ? declared : [features[0]]);
+            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({
+                supports_word_context: true, supports_word_citation_catalogue: catalogue, supports_word_structure: enabled,
+            }));
+            expect(sent(socket)[1].user_prompt.document).toEqual(enabled ? manuscript :
+                catalogue ? withCitations.document : { ...document, citation_count: 1, paragraphs: plain });
+            socket.emitMessage({ event: 'ready', ...allReady, supports_word_structure: !enabled });
+            socket.emitMessage(read);
+            socket.emitMessage({ ...read, request_id: 'search', op: 'word_search', params: { session_id, run_id: 'run', query: 'Lark' } });
+            await flushMicrotasks(30);
+            expect(handle).toHaveBeenCalledTimes(2);
+            for (const op of ['word_read', 'word_search']) {
+                expect(handle).toHaveBeenCalledWith(expect.objectContaining({ op }), expect.objectContaining({
+                    wordStructure: enabled, wordCitationCatalogue: catalogue,
+                }));
+            }
+            const expectedPage = enabled ? structuredPage : catalogue ? page : { ...data, paragraphs: plain };
+            expect(sent(socket).slice(2).map(reply => reply.data)).toEqual([expectedPage, expectedPage]);
+            expect(JSON.stringify([user_prompt, structuredPage])).toBe(before);
+            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toMatch(/private|zotero\.org|structure":|paragraphs|citation_records/);
+        });
+
+        it.each([true, false])('respects the outline flag on capable sockets (structured=%s)', async enabled => {
+            const handle = vi.fn(async () => ({ ...success, data: structuredPage }));
+            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const outline = { ...document, paragraphs: undefined, ...(enabled && { structured: true as const }) };
+            const { socket } = await startWord({ service, user_prompt: { ...prompt, document: outline }, features: allFeatures, ready: allReady });
+            expect(sent(socket)[1].user_prompt.document).toEqual(outline);
+            socket.emitMessage(read);
+            await flushMicrotasks();
+            expect(handle).toHaveBeenCalledWith(read, expect.objectContaining({ wordStructure: enabled }));
+            expect(sent(socket)[2].data).toEqual(enabled ? structuredPage : page);
+        });
+
+        it.each([ready, { ...ready, supports_word_citation_catalogue: false }])('rejects invalid structure before downgrade (case %#)', async server => {
+            const paragraphs = [{ ...plain[0], citations: [{ ...base, items: [{ record: 0, prefix: 'private\n' }] }] }];
+            const failed = await startWord({ features: allFeatures, ready: server,
+                user_prompt: { ...prompt, document: { ...manuscript, paragraphs } } });
+            expect(failed.result).toBeInstanceOf(Error);
+            expect(sent(failed.socket)).toHaveLength(1);
+            const handle = vi.fn(async () => ({ ...success, data: { ...structuredPage, paragraphs } }));
+            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await startWord({ service, features: allFeatures, ready: server });
+            socket.emitMessage(read);
+            await flushMicrotasks();
+            const reply = sent(socket)[2];
+            expect(reply.error_code).toBe('operation_failed');
+            expect(JSON.stringify([reply, vi.mocked(logger).mock.calls])).not.toMatch(/private|zotero\.org/);
+        });
+
         it('requires Word v2 even if the server acknowledges the extension', async () => {
-            for (const options of [{ features: [features[1]] }, { clientType: 'zotero-plugin', features }]) {
-                const { socket, result } = await startWord({ ...options, user_prompt: withCitations, ready });
+            for (const options of [{ features: allFeatures.slice(1) }, { clientType: 'zotero-plugin', features: allFeatures }]) {
+                const { socket, result } = await startWord({ ...options, user_prompt: withCitations, ready: allReady });
                 expect(result).toBeInstanceOf(Error);
                 expect(sent(socket)).toMatchObject([{ type: 'auth', client_features: [] }]);
             }

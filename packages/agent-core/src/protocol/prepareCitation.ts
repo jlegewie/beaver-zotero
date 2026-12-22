@@ -1,5 +1,5 @@
 import { LIBRARY_REF_PATTERN } from '../identity/libraryRef';
-import { utf8Length } from '../layouts/table';
+import { citationText } from './wordText';
 
 export const PREPARE_CITATION_FEATURE = 'prepare_citation_v1';
 const PREFIX = ' ADDIN ZOTERO_ITEM CSL_CITATION ';
@@ -67,9 +67,7 @@ export function isPrepareCitationParams(value: unknown): value is PrepareCitatio
 }
 
 function boundedText(value: unknown, maxBytes: number): value is string {
-    return typeof value === 'string' && value.length <= maxBytes && !!value.trim()
-        && !/[\p{Cc}\p{Cs}]/u.test(value) && !/<[!?/]?[A-Za-z][^<>]*>/.test(value)
-        && utf8Length(value) <= maxBytes;
+    return citationText(value, maxBytes) && !/<[!?/]?[A-Za-z][^<>]*>/.test(value);
 }
 
 function matchesUri(uri: unknown, target: CitationTarget): boolean {

@@ -307,7 +307,7 @@ export class AgentService {
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
     /** Belongs only to the socket that sent this turn's snapshot. Never reattached. */
-    private wordSession?: { id: string; catalogue: boolean };
+    private wordSession?: { id: string; catalogue: boolean; structured: boolean };
     /** Even a turn without a snapshot can quote a document from chat history. */
     private wordConnection = false;
     /** Heartbeat pings written and pongs read on the current connection. */
@@ -702,8 +702,10 @@ export class AgentService {
         const resolvedConnectTelemetry = connectTelemetry ?? connectRecoveryAuthFields(1, null);
         const { connect_started_at_ms: connectStartedAtMs, ...wireTelemetry } = resolvedConnectTelemetry;
         this.wordConnection = clientType === WORD_ADDIN_CLIENT_TYPE;
-        const declaresWord = this.wordConnection && clientFeatures?.includes(CLIENT_FEATURES.WORD_CONTEXT_V2);
-        const features = clientFeatures?.filter(feature => declaresWord || isNotWordFeature(feature));
+        const declaresWord = this.wordConnection && clientFeatures?.includes(CLIENT_FEATURES.WORD_CONTEXT_V2) === true;
+        const declaresCatalogue = declaresWord && clientFeatures?.includes(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1) === true;
+        const features = clientFeatures?.filter(feature => isNotWordFeature(feature) ||
+            (declaresWord && (feature !== CLIENT_FEATURES.WORD_STRUCTURE_V1 || declaresCatalogue)));
         const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
             type: 'auth',
             token,
@@ -776,13 +778,14 @@ export class AgentService {
                         this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
                         return;
                     }
-                    const wordEnabled = declaresWord === true &&
+                    const wordEnabled = declaresWord &&
                         data.supports_word_context === true && data.supportsPromptContext === true;
-                    const catalogue = wordEnabled && features?.includes(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1) === true &&
-                        data.supports_word_citation_catalogue === true;
+                    const catalogue = wordEnabled && declaresCatalogue && data.supports_word_citation_catalogue === true;
+                    const structured = catalogue && features?.includes(CLIENT_FEATURES.WORD_STRUCTURE_V1) === true &&
+                        data.supports_word_structure === true;
                     const original = request.user_prompt;
                     const usesWord = original && (hasWordContext(original) || (this.wordConnection && original.library_context != null));
-                    const prompt = usesWord ? wordPromptForServer(original, catalogue) : original;
+                    const prompt = usesWord ? wordPromptForServer(original, catalogue, structured) : original;
                     if (usesWord && (
                         !wordEnabled || !prompt ||
                         isContinuationPrompt(prompt) || prompt.resumes_run_id != null || prompt.resume_trigger != null ||
@@ -797,7 +800,10 @@ export class AgentService {
                     }
                     logger('AgentService: Server ready, sending agent run request', 1);
                     // Call the original onReady callback first
-                    callbacks.onReady({ ...data, supports_word_context: wordEnabled, supports_word_citation_catalogue: catalogue });
+                    callbacks.onReady({
+                        ...data, supports_word_context: wordEnabled, supports_word_citation_catalogue: catalogue,
+                        supports_word_structure: structured,
+                    });
                     if (this.ws !== wsInstance) return;
                     // Send the chat request now that server is ready. A socket
                     // that reports OPEN can still refuse the write (half-open
@@ -820,7 +826,10 @@ export class AgentService {
                         this.closeSocket(1000, 'Request could not be sent');
                         return;
                     }
-                    this.wordSession = prompt?.document ? { id: prompt.document.session_id, catalogue } : undefined;
+                    // A pane can fall back to an unstructured snapshot even on a capable socket.
+                    this.wordSession = prompt?.document ? {
+                        id: prompt.document.session_id, catalogue, structured: structured && prompt.document.structured === true,
+                    } : undefined;
                     this.startConnectionHeartbeat(wsInstance, attempt, reportClose);
                     // Resolve the connect promise
                     finish();
@@ -1700,12 +1709,13 @@ export class AgentService {
                 reportPhase: phase => keepalive.setPhase(phase),
                 run: { runId: owner.runId, threadId: owner.threadId },
                 wordCitationCatalogue: session.catalogue,
+                wordStructure: session.structured,
                 runStopped: owner.stopSignal,
                 assertCurrent: () => {
                     if (!current()) throw new Error('Word request expired');
                 },
             });
-            if (current()) this.send(checkedWordResponse(request, reply, session.catalogue));
+            if (current()) this.send(checkedWordResponse(request, reply, session.catalogue, session.structured));
         } catch {
             if (current()) this.send(wordError(request, 'operation_failed'));
         } finally {
@@ -1769,6 +1779,7 @@ export class AgentService {
                     const readyData: WSReadyData = {
                         supports_word_context: event.supports_word_context === true,
                         supports_word_citation_catalogue: event.supports_word_citation_catalogue === true,
+                        supports_word_structure: event.supports_word_structure === true,
                         supportsPromptContext: event.supports_prompt_context,
                         thread_admission_version:
                             event.thread_admission_version,
