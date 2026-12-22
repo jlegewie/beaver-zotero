@@ -38,10 +38,13 @@ export const MAX_QUOTE_TEXT_BYTES = 64_000;
 /** A reader passage is independent of both its source file and any saved annotation. */
 export interface QuoteAttachment extends TextSelection {
     type: 'quote';
+    /** Printed label for the first selected PDF page, if known. */
+    printed_page_label?: string;
     quote_id: string;
     source: ZoteroItemReference & { library_ref: string };
     content_kind: 'pdf' | 'epub' | 'snapshot';
     origin: 'manual' | 'automatic';
+    /** EPUB label, or the reader label in older saved PDF quotes. */
     page_label?: string;
     position?: QuotePosition;
     attachment?: AttachmentStub;
@@ -89,7 +92,8 @@ export interface AnnotationAttachment extends BaseMessageAttachment {
     text?: string;
     comment?: string;
     color: string;
-    page_label: string;
+    page_label?: string;
+    printed_page_label?: string;
     position: AnnotationPosition;
     date_modified: string;
     image_base64?: string;
@@ -189,6 +193,8 @@ export interface ReaderState {
     /** Device-portable library identity ("u" | "g<groupID>"). See `src/utils/libraryIdentity.ts`. */
     library_ref?: string;
     current_page: number | null;
+    /** Printed label from cached PDF metadata, if known. */
+    printed_page_label?: string;
     /** Reader type. Lets the backend route the active reader's selection to the
      *  correct locator model. Omitted only for unrecognized reader types. */
     content_kind?: 'pdf' | 'epub' | 'snapshot';
@@ -247,7 +253,8 @@ export interface Annotation {
     text?: string;
     comment?: string;
     color: string;
-    page_label: string;
+    page_label?: string;
+    printed_page_label?: string;
     position: AnnotationPosition;
     date_modified: string; // Timestamp in "YYYY-MM-DD HH:MM:SS" format (not strict ISO)
     image_base64?: string;

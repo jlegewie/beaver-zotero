@@ -12,6 +12,7 @@
  * state and static rendering under an isolated store behaves identically.
  */
 
+import type { AnnotationRowView } from '@beaver/agent-core/run-state/toolResultViews';
 import { formatNumberRanges, formatPageRangesWithLabels } from './pageRanges';
 
 /**
@@ -57,18 +58,11 @@ export interface PrintedPage {
     documentHasLabels: boolean;
 }
 
-/**
- * Describe a 0-based page against a document's printed labels.
- *
- * A page without a label in a document that has labels is shown in a distinct
- * physical form ("PDF p. 5"): otherwise the physical "5" would read as the
- * printed page 5. In a document without any labels the plain physical number
- * is unambiguous.
- */
+/** Describe a 0-based page against a document's printed labels. */
 export function formatPrintedPage(pageIndex: number, labels: PageLabelMap | null | undefined): PrintedPage {
     const documentHasLabels = hasPageLabels(labels);
     const raw = documentHasLabels ? labels[pageIndex] : undefined;
-    const label = raw != null && raw.trim() !== '' ? raw : null;
+    const label = typeof raw === 'string' && raw.trim() || null;
     return { label, physical: pageIndex + 1, documentHasLabels };
 }
 
@@ -83,32 +77,32 @@ export interface CitedPagesDisplay {
 /**
  * Format the cited 1-based pages with printed labels.
  *
- * Labelled pages show their labels; unlabelled pages of a labelled document
- * show the distinct physical form. Without labels (or with `useLabels` off)
- * every page shows its physical number.
+ * Every physical fallback is explicit, including when labels are turned off.
  */
 export function formatCitedPages(
     pageNumbers: number[],
     labels: PageLabelMap | null | undefined,
     useLabels = true,
+    isPdf = true,
 ): CitedPagesDisplay {
     const pages = [...new Set(pageNumbers.filter(page => Number.isInteger(page) && page > 0))].sort((a, b) => a - b);
     if (pages.length === 0) return { locator: '', reference: '' };
     const physicalAll = formatNumberRanges(pages);
     if (!useLabels || !hasPageLabels(labels)) {
-        return { locator: `p.${physicalAll}`, reference: `page ${physicalAll}` };
+        const prefix = isPdf ? 'PDF ' : '';
+        return { locator: `${prefix}p.${physicalAll}`, reference: `${prefix}page ${physicalAll}` };
     }
 
     const labelled: number[] = [];
     const labelledText: string[] = [];
     const unlabelled: number[] = [];
     for (const page of pages) {
-        const { label } = formatPrintedPage(page - 1, labels);
-        if (label === null) {
+        const label = labels[page - 1];
+        if (typeof label !== 'string' || !label.trim()) {
             unlabelled.push(page);
         } else {
             labelled.push(page);
-            labelledText.push(label);
+            labelledText.push(label.trim());
         }
     }
 
@@ -123,4 +117,17 @@ export function formatCitedPages(
         unlabelledPart ? `PDF page ${unlabelledPart}` : '',
     ].filter(Boolean).join(', ');
     return { locator, reference };
+}
+
+/** Older annotation rows only carried a display label. */
+export function formatAnnotationPage(row: Pick<AnnotationRowView,
+    'page_number' | 'printed_page_label' | 'page_label'
+>): string {
+    const printed = typeof row.printed_page_label === 'string' && row.printed_page_label.trim();
+    if (printed && printed !== '-') return `Page ${printed}`;
+    if (row.page_number != null) {
+        return Number.isSafeInteger(row.page_number) && row.page_number > 0 ? `PDF p.${row.page_number}` : '';
+    }
+    const legacy = typeof row.page_label === 'string' && row.page_label.trim();
+    return legacy && legacy !== '-' ? `Page ${legacy}` : '';
 }

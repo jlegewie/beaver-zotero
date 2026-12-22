@@ -109,7 +109,9 @@ export function QuoteChip({ quote, onAttach, remove }: {
         <QuoteChipView
             text={quote.text}
             source={source}
-            page={quote.page_label || quote.page}
+            page={quote.content_kind === 'pdf' ? quote.printed_page_label : quote.page_label}
+            locator={quote.content_kind === 'pdf' && quote.page && !quote.printed_page_label
+                ? `PDF p.${quote.page}` : undefined}
             onAttach={onAttach}
             open={navigation && {
                 label: quote.position ? 'Show quote in document' : 'Open source document',

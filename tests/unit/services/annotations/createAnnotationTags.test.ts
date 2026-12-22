@@ -171,6 +171,21 @@ describe("createAnnotation tag application", () => {
     expect((constructedItems[0] as any).annotationPageLabel).toBe('220');
   });
 
+  it("keeps a cover unnumbered when another page has print", async () => {
+    const cache = (globalThis as any).Zotero.Beaver.documentCache;
+    cache.getMetadata.mockResolvedValue({
+      pages: [geometry, geometry], pageCount: 2, pageLabels: { 0: '1' }, derivedPageLabels: { 1: 'iii' },
+    });
+    await createNoteAnnotation(mockAttachment(), {
+      notePosition: { page_index: 0, x: 100, y: 100, side: 'right', coord_origin: CoordOrigin.TOPLEFT },
+      comment: 'A note',
+    });
+    const saved = constructedItems[0] as any;
+    expect(saved.annotationPageLabel).toBe('-');
+    expect(JSON.parse(saved.annotationPosition).pageIndex).toBe(0);
+    expect(cache.getMetadata).toHaveBeenCalledOnce();
+  });
+
   it("applies note tags before saveTx", async () => {
     await createNoteAnnotation(mockAttachment(), {
       notePosition: {

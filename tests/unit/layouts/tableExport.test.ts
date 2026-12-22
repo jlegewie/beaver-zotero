@@ -190,9 +190,28 @@ describe("writeXlsx", () => {
         expect(strings).toContain("=Finding");
         expect(strings).toContain("Stops rise, &quot;sharply&quot;");
         expect(strings).not.toContain("citation");
-        expect(strings).toContain("p. 3: “We randomised schools.”");
+        expect(strings).toContain("PDF p.3: “We randomised schools.”");
         expect(strings).toContain("RCT: Randomised.");
         expect(strings).toContain("2026-11-05");
+    });
+
+    it("matches stored evidence labels by physical page and keeps missing labels explicit", async () => {
+        const table = structuredClone(spec);
+        const design = table.rows[0].cells.design;
+        if (design.outcome !== "answered") throw new Error("Expected an answered cell");
+        const cited_pages = [{ page_number: 2, page_label: "2" }, { page_number: 3, page_label: " iv " }];
+        design.evidence = [
+            { document: "u-DOC00001", locator: "s3.1", page: 2, quote: "Printed", cited_pages },
+            { document: "u-DOC00001", locator: "s4.1", page: 3, quote: "Missing", cited_pages },
+            { document: "u-DOC00001", locator: "s2.1", quote: "Equal", cited_pages },
+            { document: "u-DOC00002", locator: "s5.1", quote: "Section" },
+        ];
+        const { read } = await open((await writeXlsx({ spec: table })).bytes);
+        const strings = await read("xl/sharedStrings.xml");
+        expect(strings).toContain("p. iv: “Printed”");
+        expect(strings).toContain("PDF p.4: “Missing”");
+        expect(strings).toContain("p. 2: “Equal”");
+        expect(strings).not.toContain("PDF p.5: “Section”");
     });
 
     it("colours a category cell by its option and omits the evidence sheet when nothing is cited", async () => {

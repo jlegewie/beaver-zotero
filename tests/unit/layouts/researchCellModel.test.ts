@@ -89,8 +89,17 @@ describe('cell tags', () => {
         expect(tagDefinition({ kind: 'stale', reason: 'question' }, { outcome: 'answered', provenance: 'user' } as Cell)).toBe('The question changed after your edit.');
     });
 
+    it('uses only matching stored labels when the host has none and labels are enabled', () => {
+        const evidence = { page: 1, cited_pages: [{ page_number: 2, page_label: 'ii' }] };
+        expect(evidenceTagLabel(evidence, 0, 1)).toBe('p. ii');
+        expect(evidenceTagLabel(evidence, 0, 1, { pageLabel: '102' })).toBe('p. 102');
+        expect(evidenceTagLabel(evidence, 0, 1, { useLabels: false })).toBe('PDF p.2');
+        expect(evidenceTagLabel(evidence, 0, 1, { pageNumber: 3 })).toBe('PDF p.3');
+        expect(evidenceTagLabel(evidence, 0, 1, { kind: 'epub' })).toBe('Passage');
+    });
+
     it('labels a passage by its page, and passages without pages generically', () => {
-        expect(evidenceTagLabel({ page: 13 }, 0, 1)).toBe('p. 14');
+        expect(evidenceTagLabel({ page: 13 }, 0, 1)).toBe('PDF p.14');
         expect(evidenceTagLabel({ page: 13 }, 0, 1, { pageLabel: 'xiv' })).toBe('p. xiv');
         expect(evidenceTagLabel({}, 0, 1, { kind: 'snapshot' })).toBe('Passage');
         expect(evidenceTagLabel({ page: 2 }, 1, 3, { kind: 'epub' })).toBe('Passage 2');

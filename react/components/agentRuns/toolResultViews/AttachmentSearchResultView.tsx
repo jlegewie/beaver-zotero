@@ -137,6 +137,9 @@ function matchPageText(row: AttachmentSearchRowView, match: AttachmentMatchView)
     // Snapshots are a continuous scroll view with no page model; any page
     // number on the wire is meaningless to the reader, so never label it.
     if (row.content_kind === 'snapshot') return '';
+    if (row.content_kind === 'pdf' && !match.page_label?.trim()) {
+        return match.page_number ? `PDF p.${match.page_number}` : '';
+    }
     const page = match.page_label ?? (match.page_number != null ? String(match.page_number) : null);
     return page ? `Page ${page}` : '';
 }

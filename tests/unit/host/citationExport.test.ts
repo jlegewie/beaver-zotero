@@ -62,16 +62,76 @@ describe('zoteroDocumentExport.renderCitation', () => {
         expect(Zotero.Items.getByLibraryAndKey).toHaveBeenCalledWith(42, 'ABCD1234');
     });
 
+    it.each([
+        { stored: { 1: 'iv' }, printed: null, display: 'PDF p.2' },
+        { stored: { 1: 'iv' }, printed: { 1: '102' }, display: 'p.102' },
+        { stored: {}, printed: { 1: '2' }, display: 'p.2' },
+    ])('uses only preloaded printed labels on standalone PDF links ($display)', ({ stored, printed, display }) => {
+        const pdf = { ...item, isPDFAttachment: () => true };
+        vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValueOnce(pdf as any);
+        vi.mocked(getPageLabelsForItem).mockReturnValueOnce(printed);
+        zoteroDocumentExport.renderCitation(citationRequest({ pages: [2], metadata: { page_labels: stored } }));
+        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(pdf, expect.anything(), 2, '2', display);
+    });
+
+    it.each<{ printed: Record<number, string> | null; available: boolean; suffix: string }>([
+        { printed: null, available: true, suffix: '' },
+        { printed: { 1: 'ii' }, available: false, suffix: '' },
+        { printed: { 1: 'ii', 3: 'iv' }, available: true, suffix: ', p. ii, iv' },
+    ])('stores all pages in a standalone note link even when a suffix is omitted ($suffix)', async ({ printed, available, suffix }) => {
+        const links = await vi.importActual<typeof import('../../../src/utils/zoteroLinkCitation')>('../../../src/utils/zoteroLinkCitation');
+        vi.mocked(buildZoteroCitationLinkHTML).mockImplementationOnce(links.buildZoteroCitationLinkHTML);
+        (Zotero.Libraries as any).get = () => ({ isGroup: false });
+        const pdf = {
+            ...item, libraryID: 1, isAttachment: () => true, isFileAttachment: () => true,
+            isPDFAttachment: () => true, fileExistsCached: () => available, getField: () => 'Report.pdf',
+        };
+        vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValueOnce(pdf as any);
+        vi.mocked(getPageLabelsForItem).mockReturnValueOnce(printed);
+        const result = zoteroDocumentExport.renderCitation(citationRequest({
+            effectiveLibraryID: 1, pages: [2, 4], metadata: { page_labels: { 1: 'old', 3: 'labels' } },
+        }));
+        const href = `zotero://${available ? 'open' : 'select'}/library/items/ABCD1234${available ? '?page=2' : ''}#beaver-pages=2%2C%204`;
+        expect(result).toEqual({ kind: 'html', html: `(<a href="${href}" rel="noopener noreferrer nofollow">Report.pdf</a>${suffix})` });
+    });
+
+    it.each([true, false])('distinguishes standalone label-only and addressed PDF links (local %s)', async available => {
+        const links = await vi.importActual<typeof import('../../../src/utils/zoteroLinkCitation')>('../../../src/utils/zoteroLinkCitation');
+        (Zotero.Libraries as any).get = () => ({ isGroup: false });
+        const pdf = {
+            ...item, libraryID: 1, isAttachment: () => true, isFileAttachment: () => true,
+            isPDFAttachment: () => true, fileExistsCached: () => available, getField: () => 'Report.pdf',
+        };
+        const render = (value: string) => {
+            vi.mocked(buildZoteroCitationLinkHTML).mockImplementationOnce(links.buildZoteroCitationLinkHTML);
+            vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValueOnce(pdf as any);
+            vi.mocked(getPageLabelsForItem).mockReturnValueOnce({ 4: 'A-3', 6: 'xii' });
+            return zoteroDocumentExport.renderCitation(citationRequest({
+                effectiveLibraryID: 1, requestedRef: { loc: { kind: 'page', value, raw: `page${value}` } },
+            }));
+        };
+        const prefix = `(<a href="zotero://${available ? 'open' : 'select'}/library/items/ABCD1234`;
+        for (const value of ['xii', '3,page5', '5-7, xii', '§3.2', '3-5-7', '7-5', '3 &amp; &lt;iv&gt;']) {
+            expect(render(value)).toMatchObject({ html: `${prefix}" rel="noopener noreferrer nofollow">Report.pdf</a>, p. ${value})` });
+        }
+        expect(render('2')).toMatchObject({
+            html: `${prefix}${available ? '?page=2' : '#beaver-pages=2'}" rel="noopener noreferrer nofollow">Report.pdf</a>)`,
+        });
+        expect(render('5')).toMatchObject({
+            html: `${prefix}${available ? '?page=5' : ''}#beaver-pages=5" rel="noopener noreferrer nofollow">Report.pdf</a>, p. A-3)`,
+        });
+    });
+
     it('uses resolved pages for structural locators', () => {
         const loc = { kind: 'sentence', value: '4', raw: 's4' };
         zoteroDocumentExport.renderCitation(citationRequest({ requestedRef: { loc }, pages: [6] }));
-        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item, { kind: 'page', value: '6', raw: 'page6' }, 6, '6');
+        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item, { kind: 'page', value: '6', raw: 'page6' }, 6, '6', undefined);
     });
 
     it('retains all metadata pages when no requested locator exists', () => {
         zoteroDocumentExport.renderCitation(citationRequest({ pages: [6, 7] }));
         expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item,
-            { kind: 'page', value: '6-7', raw: 'page6-7' }, 6, '6-7');
+            { kind: 'page', value: '6-7', raw: 'page6-7' }, 6, '6-7', undefined);
     });
 
     it.each([
@@ -85,7 +145,7 @@ describe('zoteroDocumentExport.renderCitation', () => {
             pages,
         }));
         expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item,
-            { kind: 'page', value: expected, raw: `page${expected}` }, 2, physical);
+            { kind: 'page', value: expected, raw: `page${expected}` }, 2, physical, undefined);
     });
 
     it('takes note locators from the preloaded locator labels, not the citation\'s persisted labels', () => {
@@ -95,14 +155,14 @@ describe('zoteroDocumentExport.renderCitation', () => {
             metadata: { page_labels: { 1: '1202', 3: '1204' } },
         }));
         expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item,
-            { kind: 'page', value: '2-4', raw: 'page2-4' }, 2, '2-4');
+            { kind: 'page', value: '2-4', raw: 'page2-4' }, 2, '2-4', undefined);
     });
 
     it.each([null, { loc: { kind: 'page', value: '2, 4', raw: 'page2, 4' } }])(
         'preserves separate cited pages without a structural span (%j)', (requestedRef) => {
             zoteroDocumentExport.renderCitation(citationRequest({ requestedRef, pages: [2, 4] }));
             expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item,
-                { kind: 'page', value: '2, 4', raw: 'page2, 4' }, 2, '2, 4');
+                { kind: 'page', value: '2, 4', raw: 'page2, 4' }, 2, '2, 4', undefined);
         },
     );
 
@@ -110,7 +170,7 @@ describe('zoteroDocumentExport.renderCitation', () => {
         zoteroDocumentExport.renderCitation(citationRequest({
             requestedRef: { loc: { kind: 'sentence', value: '1-5', raw: 's1-s5' } },
         }));
-        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item, undefined, undefined, undefined);
+        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(item, undefined, undefined, undefined, undefined);
     });
 
     it('falls back to the legacy local library id when no portable ref exists', () => {

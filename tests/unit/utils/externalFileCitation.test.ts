@@ -44,7 +44,7 @@ describe('external file citations in notes', () => {
         expect(lookup).toHaveBeenCalledWith('MRDTFYHP');
         expect(warnings).toEqual([]);
         expect(expandToRawHtml(tag, metadata(), 'new', context(files)))
-            .toBe('(<a href="file:///stored/Report.pdf">Report.pdf</a>, p. 6)');
+            .toBe('(<a href="file:///stored/Report.pdf">Report.pdf</a>, PDF p.6)');
     });
 
     it.each(['page6-8', 's4', 'paragraph2', 'custom-location'])('preserves locator %s', (loc) => {
@@ -60,10 +60,12 @@ describe('external file citations in notes', () => {
         ['s5', 'iv'],
         ['s5-s6', 'iv-v'],
     ])('resolves external locator %s to cached page labels', async (loc, label) => {
-        const getResult = vi.fn().mockResolvedValue(structuredResultWithCitablePages(7, [
+        const result = structuredResultWithCitablePages(7, [
             { index: 5, label: 'iv', items: [{ id: 'p1', sentences: ['s5'] }] },
             { index: 6, label: 'v', items: [{ id: 'p2', sentences: ['s6'] }] },
-        ]));
+        ]);
+        result.document.derivedPageLabels = { 5: 'iv', 6: 'v' };
+        const getResult = vi.fn().mockResolvedValue(result);
         (Zotero as any).Beaver.documentCache = { getResult };
         const input = `<citation id="ext-MRDTFYHP" loc="${loc}"/>`;
         const { files } = await preloadExternalFileCitations(input);
@@ -73,7 +75,7 @@ describe('external file citations in notes', () => {
         );
         expect(resolved.unresolved).toEqual([]);
         expect(expandToRawHtml(input, metadata(), 'new', context(files), undefined, resolved.pages))
-            .toBe(`(<a href="file:///stored/Report.pdf">Report.pdf</a>, p. ${label})`);
+            .toBe(`(<a href="file:///stored/Report.pdf">Report.pdf</a>, p.${label})`);
     });
 
     it.each([
@@ -93,7 +95,7 @@ describe('external file citations in notes', () => {
         const { files } = await preloadExternalFileCitations(input);
         const resolved = await preloadStructuralLocatorPages(input);
         expect(expandToRawHtml(input, metadata(), 'new', context(files), undefined, resolved.pages))
-            .toBe(`(<a href="file:///stored/Report.pdf">Report.pdf</a>, p. ${label})`);
+            .toBe(`(<a href="file:///stored/Report.pdf">Report.pdf</a>, PDF p.${label.replace(', ', ', PDF p.')})`);
     });
 
     it('retains the structural locator when cached extraction is missing', async () => {
@@ -117,7 +119,7 @@ describe('external file citations in notes', () => {
     it('uses the filename and warns when the managed copy is missing', async () => {
         vi.mocked(IOUtils.exists).mockResolvedValue(false);
         const { files, warnings } = await preloadExternalFileCitations(tag);
-        expect(expandToRawHtml(tag, metadata(), 'new', context(files))).toBe('(Report.pdf, p. 6)');
+        expect(expandToRawHtml(tag, metadata(), 'new', context(files))).toBe('(Report.pdf, PDF p.6)');
         expect(warnings).toHaveLength(1);
         expect(Zotero.File.pathToFileURI).not.toHaveBeenCalled();
     });
@@ -125,7 +127,7 @@ describe('external file citations in notes', () => {
     it('retains the filename when checking the file fails', async () => {
         vi.mocked(IOUtils.exists).mockRejectedValue(new Error('unavailable'));
         const { files } = await preloadExternalFileCitations(tag);
-        expect(expandToRawHtml(tag, metadata(), 'new', context(files))).toBe('(Report.pdf, p. 6)');
+        expect(expandToRawHtml(tag, metadata(), 'new', context(files))).toBe('(Report.pdf, PDF p.6)');
     });
 
     it('preserves the file identity when metadata is unavailable', async () => {

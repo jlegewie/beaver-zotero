@@ -12,6 +12,7 @@ import type {
 import { NotePosition } from "@beaver/agent-core/types/agentActions/annotations";
 import { PageGeometry } from "@beaver/agent-core/extract/types";
 import { getAttachmentFileStatus } from "../agentDataProvider/utils";
+import { annotationPageLabels } from "../documentExtraction/pageLabels";
 import { isRemoteFilePath } from "../documentFileIdentity";
 import { libraryRefForLibraryID } from "../../utils/libraryIdentity";
 import {
@@ -319,6 +320,10 @@ export async function getPageGeometryForAttachment(
     attachment: Zotero.Item,
     pageIndex: number,
 ): Promise<PageGeometry> {
+    return (await getPagePlacementData(attachment, pageIndex)).geometry;
+}
+
+async function getPagePlacementData(attachment: Zotero.Item, pageIndex: number) {
     if (!isPdfDocument(attachment)) {
         throw new Error("getPageGeometryForAttachment: attachment is not a PDF");
     }
@@ -349,7 +354,7 @@ export async function getPageGeometryForAttachment(
     const cached = await cache?.getMetadata(ref, filePath);
     const cachedGeometry = getCachedPageGeometry(cached, pageIndex);
     if (cachedGeometry) {
-        return cachedGeometry;
+        return { geometry: cachedGeometry, metadata: cached };
     }
 
     await getAttachmentFileStatus(attachment, false);
@@ -357,7 +362,7 @@ export async function getPageGeometryForAttachment(
     const refreshed = await cache?.getMetadata(ref, filePath);
     const refreshedGeometry = getCachedPageGeometry(refreshed, pageIndex);
     if (refreshedGeometry) {
-        return refreshedGeometry;
+        return { geometry: refreshedGeometry, metadata: refreshed };
     }
 
     if (!refreshed) {
@@ -671,10 +676,8 @@ export async function createNoteAnnotation(
         throw new Error("createNoteAnnotation: attachment is not a PDF");
     }
 
-    const geometry = await getPageGeometryForAttachment(
-        attachment,
-        input.notePosition.page_index,
-    );
+    const pageIndex = input.notePosition.page_index;
+    const { geometry, metadata } = await getPagePlacementData(attachment, pageIndex);
 
     const item = new Zotero.Item("annotation");
     item.libraryID = attachment.libraryID;
@@ -682,12 +685,7 @@ export async function createNoteAnnotation(
     item.annotationType = "note";
     item.annotationComment = input.comment;
     item.annotationColor = resolveBeaverAnnotationColor(input.color);
-    const filePath = await attachment.getFilePathAsync();
-    const metadata = filePath ? await Zotero.Beaver?.documentCache?.getMetadata(
-        { libraryId: attachment.libraryID, zoteroKey: attachment.key }, filePath,
-    ) : null;
-    const pageLabel = firstNonBlankPageLabel(input.pageLabel)
-        ?? metadata?.pageLabels?.[input.notePosition.page_index];
+    const pageLabel = firstNonBlankPageLabel(input.pageLabel) ?? annotationPageLabels(metadata).locator(pageIndex);
     applyAnnotationPlacement(item, buildNotePlacement({ ...input, pageLabel }, geometry));
     await saveBeaverAnnotation(attachment, item, input);
 

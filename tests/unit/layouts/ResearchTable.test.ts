@@ -129,7 +129,7 @@ describe('the grid', () => {
 
     it('draws each cell state with its tags', () => {
         mount();
-        expect(cell('r1', 'effect').querySelector('.rt-tag-page')?.textContent).toBe('p. 14');
+        expect(cell('r1', 'effect').querySelector('.rt-tag-page')?.textContent).toBe('PDF p.14');
         expect(cell('r1', 'design').querySelector('.bt-pill')?.textContent).toBe('RCT');
         expect(cell('r2', 'effect').querySelector('.rt-tag-edited')).not.toBeNull();
         expect(cell('r2', 'effect').querySelector('.rt-tag-page')).toBeNull();
@@ -723,7 +723,7 @@ describe('the paper view', () => {
         expect(blocks().map((b) => b.textContent)).toEqual(['Headline effect', 'Design', 'Amount']);
         const values = Array.from(panel.querySelectorAll('.rt-paper-question-value'));
         expect(values[0].querySelector('.rt-clamp')?.textContent).toBe('Conditional transfers raised enrollment.');
-        expect(values[0].querySelector('.rt-tag-page')?.textContent).toBe('p. 14');
+        expect(values[0].querySelector('.rt-tag-page')?.textContent).toBe('PDF p.14');
         expect(values[2].textContent).toBe('Not filled yet. The next Fill answers it.');
         expect(panel.querySelector('.rt-inspector-body')!.lastElementChild!.className).toBe('rt-inspector-document');
     });

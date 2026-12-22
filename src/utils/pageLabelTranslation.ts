@@ -1,6 +1,6 @@
 import type { PageLabels } from '../services/documentCache';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { labelsBreakNumbering } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
+import { labelsBreakNumbering, labelsSpanPages } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
 
 /**
  * Translate a page number string (1-based, as humans see it) to its display
@@ -274,6 +274,29 @@ export function translateLinkPageLabelToNumber(
  */
 export function normalizePageRange(page: string): string {
     return page.trim().replace(/[\u2012-\u2015\u2212]/g, '-');
+}
+
+/**
+ * Page suffix for plain-text PDF references. A written range can be arbitrarily
+ * large. Stop at the first missing or discontinuous label, so the work is
+ * bounded by the available labels, even for an untrusted range.
+ */
+export function formatPdfPageDisplay(pages: string, printed?: PageLabels | null): string {
+    const normalized = normalizePageRange(pages);
+    if (!/^\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*$/.test(normalized)) return `p. ${pages}`;
+    return normalized.split(/\s*,\s*/).map(part => {
+        const [first, last = first] = part.split(/\s*-\s*/).map(Number);
+        const start = printed?.[first - 1]?.trim();
+        const end = printed?.[last - 1]?.trim();
+        if (start && first === last) return `p.${start}`;
+        if (start && end && Number.isSafeInteger(last) && last > first && labelsSpanPages(start, end, last - first)) {
+            for (let page = first + 1; page < last; page++) {
+                if (!labelsSpanPages(start, printed?.[page - 1], page - first)) return `PDF p.${part}`;
+            }
+            return `p.${start}-${end}`;
+        }
+        return `PDF p.${part}`;
+    }).join(', ');
 }
 
 /**

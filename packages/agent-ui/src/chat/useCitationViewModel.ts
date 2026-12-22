@@ -21,7 +21,7 @@ import {
     requestedCitationKey,
 } from '@beaver/agent-core/citations/citationGrammar';
 import { formatPageRangesWithLabels } from '../utils/pageRanges';
-import { formatCitedPages, hasPageLabels, resolvePageLabelFromLabels, type PageLabelMap } from '../utils/pageLabels';
+import { formatCitedPages, hasPageLabels, type PageLabelMap } from '../utils/pageLabels';
 import { explicitPageLabel } from '../utils/locationDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { getHost } from '../host';
@@ -195,7 +195,7 @@ export interface CitationViewModel {
     formatted_citation: string;
     citation: string;
     previewText: string;
-    /** Page labels for display (raw page numbers when labels unavailable). */
+    /** Explicit page labels, empty for unlabelled PDF pages. */
     pageLabels: string[];
     /**
      * Inline page locator with its prefix ("p.12", "PDF p.5"); "" when the
@@ -463,12 +463,11 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
                 labels = getHost().itemData?.resolvePageLabels(resolvedRef, labelsByAttachmentId) ?? null;
             }
         }
-        if (labels) {
-            const resolved = labels;
-            pageLabels = rawPages.map((p) => resolvePageLabelFromLabels(resolved, p));
+        if (contentKind === 'pdf') {
+            pageLabels = rawPages.map((page) => explicitPageLabel(labels, page));
         }
 
-        const display = formatCitedPages(rawPages, labels, usePageLabels);
+        const display = formatCitedPages(rawPages, labels, usePageLabels, contentKind === 'pdf');
         return {
             pageLabels,
             locatorDisplay: display.locator,

@@ -289,7 +289,7 @@ function navigationHint(vm: CitationViewModel, flags: CitationTargetFlags, showI
         ? (pageReference ? `Opens EPUB at ${pageReference}` : 'Opens EPUB at location')
         : flags.hasBoundingBoxes
             ? (pageReference ? `Highlights passage on ${pageReference}` : 'Highlights passage in PDF')
-            : (pageReference ? `Opens PDF on ${pageReference}` : 'Opens PDF at location');
+            : (pageReference ? `Opens PDF on ${pageReference.replace(/^PDF /, '')}` : 'Opens PDF at location');
     return { icon: PdfIcon, label };
 }
 

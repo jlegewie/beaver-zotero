@@ -474,7 +474,7 @@ export interface WSDataError {
 export interface WSPageImage {
     /** 1-indexed physical page number */
     page_number: number;
-    /** PDF page label for this physical page, when the document declares one. */
+    /** Printed page label for this physical page, when known. */
     page_label?: string;
     /** Base64-encoded image data */
     image_data: string;
@@ -1494,7 +1494,7 @@ export interface WSViewImage {
     height: number;
     /** 1-indexed physical page number for PDF pages. Absent for image attachments. */
     page_number?: number | null;
-    /** PDF page label for this physical page, when the document declares one. */
+    /** Printed page label for this physical page, when known. */
     page_label?: string | null;
 }
 
@@ -1586,7 +1586,7 @@ export interface WSSearchHit {
 export interface WSPageSearchResult {
     /** 0-indexed page number */
     page_index: number;
-    /** Page label (e.g., "iv", "220") if available */
+    /** Printed page label when known. */
     label?: string;
     /** Number of matches on this page */
     match_count: number;
@@ -1782,8 +1782,10 @@ export interface AnnotationResultItem {
     color?: string | null;
     /** 1-based page number of the annotation's location. */
     page?: number | null;
-    /** Document's printed page label (e.g. roman numerals); UI rendering only, not surfaced to the agent. */
+    /** Non-PDF annotation label or legacy display text. */
     page_label?: string | null;
+    /** Independently derived from the PDF margins when available. */
+    printed_page_label?: string;
     /** Tag names attached to the annotation. */
     tags?: string[];
     /** Annotation author, when Zotero stores one. */

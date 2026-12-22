@@ -6,6 +6,8 @@
  * printed page labels resolved for those pages.
  */
 
+import { labelsSpanPages } from "@beaver/agent-core/extract/pageLabels/printedPageLabels";
+
 export function formatNumberRanges(numbers: number[], separator: string = ", "): string {
     if (numbers.length === 0) return "";
 
@@ -42,11 +44,8 @@ export function formatNumberRanges(numbers: number[], separator: string = ", "):
  * collapsing consecutive page numbers into ranges (e.g., pages [1,2,3,5] with
  * labels ['i','ii','iii','v'] → "i-iii, v").
  *
- * Range detection runs on the underlying numeric pages; the resulting range
- * boundaries are rendered using the corresponding labels. A range is split
- * when adjacent labels appear to belong to different numbering schemes (e.g.,
- * Roman front matter "xiii,xiv" followed by Arabic body "1,2") to avoid
- * misleading output like "xiii-2".
+ * A range requires both adjacent physical pages and consecutive labels
+ * in a single numbering scheme.
  */
 export function formatPageRangesWithLabels(
     pages: number[],
@@ -67,25 +66,15 @@ export function formatPageRangesWithLabels(
         }
     }
 
-    // Coarse numbering-scheme bucket: labels that are pure digits (Arabic page
-    // numbers) shouldn't merge into a range with non-digit labels (Roman
-    // numerals, "A-1", "fn. 5", etc.). Same-scheme adjacency is preserved.
-    const labelKind = (label: string): 'digit' | 'other' =>
-        /^\d+$/.test(label) ? 'digit' : 'other';
-
-    // Arabic labels must also follow each other: consecutive pages printed
-    // "12" and "15" are two pages, not the range 12-15.
-    const labelsContinue = (a: string, b: string): boolean =>
-        labelKind(a) === labelKind(b)
-        && (labelKind(a) === 'other' || Number(b) === Number(a) + 1);
-
     const parts: string[] = [];
     let startIdx = 0;
     for (let i = 1; i <= dedup.length; i++) {
         const continues =
             i < dedup.length &&
             dedup[i].page === dedup[i - 1].page + 1 &&
-            labelsContinue(dedup[i - 1].label, dedup[i].label);
+            labelsSpanPages(dedup[i - 1].label, dedup[i].label, 1) &&
+            // A letter such as I can also start a Roman numeral sequence.
+            (i === startIdx + 1 || labelsSpanPages(dedup[startIdx].label, dedup[i].label, i - startIdx));
         if (continues) continue;
 
         const startLabel = dedup[startIdx].label;

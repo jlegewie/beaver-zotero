@@ -42,6 +42,8 @@ export function deleteAnnotationRow(
         comment: snapshot.comment,
         color: snapshot.color,
         page_label: snapshot.page_label,
+        page_number: snapshot.page_number,
+        printed_page_label: snapshot.printed_page_label,
         tags: snapshot.tags,
     };
 }

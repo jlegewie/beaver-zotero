@@ -169,16 +169,21 @@ export function tagDefinition(
  * reader would recognise.
  */
 export function evidenceTagLabel(
-    evidence: Pick<Evidence, "page">,
+    evidence: Pick<Evidence, "page" | "cited_pages">,
     index: number,
     count: number,
-    options: { pageLabel?: string; kind?: string } = {},
+    options: { pageLabel?: string; pageNumber?: number; kind?: string; useLabels?: boolean } = {},
 ): string {
     const paged = options.kind === undefined || options.kind === "pdf";
     // A page locator (`page12`, `s12.2`) gives the citation its page when the
     // entry names none; the caller passes that page's label.
-    if (paged && (evidence.page != null || options.pageLabel))
-        return `p. ${options.pageLabel || evidence.page! + 1}`;
+    const physical = options.pageNumber ?? (evidence.page != null ? evidence.page + 1 : null);
+    if (paged && options.useLabels !== false) {
+        const label = options.pageLabel?.trim() || evidence.cited_pages
+            ?.find(page => page.page_number === physical)?.page_label?.trim();
+        if (label) return `p. ${label}`;
+    }
+    if (paged && physical) return `PDF p.${physical}`;
     return count > 1 ? `Passage ${index + 1}` : "Passage";
 }
 

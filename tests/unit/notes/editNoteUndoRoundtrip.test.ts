@@ -2313,7 +2313,7 @@ describe('external-file citations through React apply and undo', () => {
             newString: '<citation id="u-ATTACH12" loc="page6"/>',
         });
         expect(item._getHtml()).toContain(
-            '<a href="zotero://open/library/items/ATTACH12?page=6" rel="noopener noreferrer nofollow">Report.pdf</a>, p. 6)');
+            '<a href="zotero://open/library/items/ATTACH12?page=6" rel="noopener noreferrer nofollow">Report.pdf</a>)');
         expect(item._getHtml()).not.toContain('data-citation=');
         const { simplified } = simplifyNoteHtml(item._getHtml(), 1);
         // The saved locator reaches the agent inside the citation tag.
@@ -2323,10 +2323,10 @@ describe('external-file citations through React apply and undo', () => {
         nextAction.result_data = result as any;
         // Editing it moves the link with the visible page.
         expect(item._getHtml()).toContain(
-            '<a href="zotero://open/library/items/ATTACH12?page=7" rel="noopener noreferrer nofollow">Report.pdf</a>, p. 7)');
+            '<a href="zotero://open/library/items/ATTACH12?page=7" rel="noopener noreferrer nofollow">Report.pdf</a>)');
         await undoEdit(item, nextAction);
         expect(item._getHtml()).toContain(
-            '<a href="zotero://open/library/items/ATTACH12?page=6" rel="noopener noreferrer nofollow">Report.pdf</a>, p. 6)');
+            '<a href="zotero://open/library/items/ATTACH12?page=6" rel="noopener noreferrer nofollow">Report.pdf</a>)');
         const restored = await undoEdit(item, action);
         expect(restored).toContain('<p>Anchor</p>');
         expect(restored).not.toContain('Report.pdf');
@@ -2352,13 +2352,13 @@ describe('external-file citations through React apply and undo', () => {
         });
         expect(attachment.getFilePathAsync).toHaveBeenCalled();
         expect(item._getHtml()).toContain(
-            '<a href="zotero://select/library/items/ATTACH12#beaver-pages=6" rel="noopener noreferrer nofollow">Report.pdf</a>, p. 6)');
+            '<a href="zotero://select/library/items/ATTACH12#beaver-pages=6" rel="noopener noreferrer nofollow">Report.pdf</a>)');
     });
 
     it('applies a filename link and can undo without stored undo HTML', async () => {
         const { item, action } = await applyEdit({ noteHtml: wrap('<p>Anchor</p>'), oldString: 'Anchor', newString: tag });
         expect(item._getHtml()).toContain('href="file:///stored/Report.pdf"');
-        expect(item._getHtml()).toContain('Report.pdf</a>, p. 6');
+        expect(item._getHtml()).toContain('Report.pdf</a>, PDF p.6');
         delete (action.result_data as any).undo_new_html;
         delete (action.result_data as any).undo_old_html;
         const restored = await undoEdit(item, action);

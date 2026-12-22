@@ -1,3 +1,4 @@
+import { formatPdfPageDisplay } from '../../../src/utils/pageLabelTranslation';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/utils/zoteroItemHelpers', () => ({
@@ -31,7 +32,15 @@ describe('pageLabels', () => {
         expect(hasPageLabels({ 0: '', 1: 'ii' })).toBe(true);
     });
 
-    it('shows plain physical pages, not the PDF form, for all-empty label maps', () => {
-        expect(formatCitedPages([11], { 10: '' })).toEqual({ locator: 'p.11', reference: 'page 11' });
+    it('identifies PDF pages for all-empty label maps', () => {
+        expect(formatCitedPages([11], { 10: '' })).toEqual({ locator: 'PDF p.11', reference: 'PDF page 11' });
     });
+});
+
+it('prints a range only when its entire numbering sequence is known', () => {
+    const endpoints = { 0: 'iv', 2: 'vi' };
+    expect(formatPdfPageDisplay('1-3', endpoints)).toBe('PDF p.1-3');
+    expect(formatPdfPageDisplay('1-3', { ...endpoints, 1: '1' })).toBe('PDF p.1-3');
+    expect(formatPdfPageDisplay('1-3', { ...endpoints, 1: 'v' })).toBe('p.iv-vi');
+    expect(formatPdfPageDisplay('1-999999999', { 0: '1', 999999998: '999999999' })).toBe('PDF p.1-999999999');
 });

@@ -132,6 +132,22 @@ beforeEach(() => {
 });
 
 describe('metadata identity and field quality', () => {
+    it('includes an EPUB print marker when only the async parent lookup resolves', async () => {
+        const { serializeAnnotation } = await vi.importActual<typeof import('../../../src/utils/zoteroSerializers')>(
+            '../../../src/utils/zoteroSerializers',
+        );
+        const serializers = await import('../../../src/utils/zoteroSerializers');
+        vi.mocked(serializers.serializeAnnotation).mockImplementationOnce(serializeAnnotation);
+        const item = {
+            ...annotationItem('AAAAAAAA'), parentItemID: 42, annotationPageLabel: 'iv',
+            annotationPosition: '{"type":"FragmentSelector"}',
+        };
+        mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });
+        getAsync.mockResolvedValueOnce({ libraryID: 1, key: 'PARENT01', attachmentContentType: 'application/epub+zip' } as any);
+        const result = await handleGetMetadataRequest(request());
+        expect(result.items[0]).toMatchObject({ itemType: 'annotation', page: null, printed_page_label: 'iv' });
+    });
+
     it('checks permission before resolving a parent ID or inspecting its files', async () => {
         mocks.checkLibraryExcluded.mockReturnValueOnce({ message: 'Excluded' });
         const result = await handleGetMetadataRequest(request({ include_attachments: true }));

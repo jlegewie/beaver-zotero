@@ -1,3 +1,5 @@
+import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
+import { annotationPageLabels } from '../documentExtraction/pageLabels';
 import { captureInstanceOperation } from './operation';
 /** MCP adapters and registration, independent of chat renderers. */
 
@@ -54,6 +56,7 @@ import {
     FIND_ANNOTATIONS_TOOL,
     handleCreateHighlightAnnotations, handleCreateNoteAnnotations,
     handleFindAnnotations,
+    mcpAnnotation,
     handleListLibraries,
     LIST_LIBRARIES_TOOL,
 } from './mcp/libraryAnnotationTools';
@@ -316,6 +319,7 @@ const READ_ATTACHMENT_TOOL = {
         'Extracts and returns text from specified PDF pages or EPUB sections (or the first 30 if no range is given). ' +
         'The `attachment_id` must be obtained from another tool: use `search_by_topic` or `search_by_metadata` ' +
         '(which include attachment IDs in results), or call `get_item_details` with `include_attachments: true`. ' +
+        'PDF page arguments and <pageN> tags use 1-based physical pages. Use printed labels for citations when supplied, otherwise identify the PDF page. ' +
         'For long documents, read progressively by specifying page ranges. For EPUBs, page numbers mean 1-based section ordinals. ' +
         'Only PDF and EPUB attachments with `status: "available"` are supported.',
     inputSchema: {
@@ -956,15 +960,26 @@ export async function handleReadAttachment(args: any): Promise<any> {
         document = domDocumentToPages(result, includeLocations);
     } else if (result.content_kind !== 'text') {
         if (result.mode === 'markdown' && !includeLocations) {
+            const printed = await createPrintedPageLookup()(response.resolved_attachment ?? wsRequest.attachment!);
             document = {
                 pageCount: result.document.pageCount,
-                pages: result.document.pages.map(page => ({ pageNumber: page.index + 1, markdown: page.markdown ?? '' })),
+                pages: result.document.pages.map(page => ({
+                    pageNumber: page.index + 1, printedLabel: printed?.[page.index], markdown: page.markdown ?? '',
+                })),
             };
         } else if (result.mode === 'structured' && includeLocations) {
+            // Highlight geometry is copied into Zotero, where the locator can be declared.
+            const { pageCount, derivedPageLabels, pageLabels, pages } = result.document;
+            const { printed, locator } = annotationPageLabels({
+                pageCount,
+                derivedPageLabels,
+                pageLabels: Object.fromEntries(pages.map(page => [page.index, pageLabels?.[page.index] ?? page.label ?? ''])),
+            });
             document = {
                 pageCount: result.document.pageCount,
                 pages: result.document.pages.map(page => ({
                     pageNumber: page.index + 1,
+                    printedLabel: printed[page.index],
                     passages: page.items.flatMap(item => {
                         const parts = 'sentences' in item && item.sentences?.length
                             ? item.sentences.map(sentence => ({ text: sentence.text, boxes: sentence.bboxes }))
@@ -973,10 +988,10 @@ export async function handleReadAttachment(args: any): Promise<any> {
                             text: part.text,
                             page_locations: [{
                                 page_idx: page.index,
-                                ...(page.label ? { page_label: page.label } : {}),
+                                page_label: locator(page.index),
                                 boxes: part.boxes.map(([l, t, r, b]) => ({ l, t, r, b, coord_origin: 't' })),
                             }],
-                            ...(page.label ? { page_label: page.label } : {}),
+                            ...(printed[page.index] && { page_label: printed[page.index] }),
                             note_position: {
                                 page_index: page.index, side: 'right', coord_origin: 't',
                                 x: part.boxes[0][2], y: (part.boxes[0][1] + part.boxes[0][3]) / 2,
@@ -1009,7 +1024,11 @@ export async function handleReadAttachment(args: any): Promise<any> {
             total_pages: totalPages,
             ...(isDom
                 ? { content_kind: result.content_kind, passages: requestedPages.flatMap(page => page.passages ?? []) }
-                : { content_kind: 'pdf', pages: requestedPages.map(page => ({ page: page.pageNumber, passages: page.passages ?? [] })) }),
+                : { content_kind: 'pdf', pages: requestedPages.map(page => ({
+                    page: page.pageNumber,
+                    ...(page.printedLabel && { page_label: page.printedLabel }),
+                    passages: page.passages ?? [],
+                })) }),
         };
     }
 
@@ -1018,15 +1037,17 @@ export async function handleReadAttachment(args: any): Promise<any> {
         ? requestedPages[requestedPages.length - 1].pageNumber
         : startPage;
     const header = `Attachment: ${attachmentId} | Total pages: ${document.pageCount ?? 'unknown'} | Showing pages ${startPage}-${actualEnd}`;
-    const pageTexts = requestedPages.map(
-        (p) => `<page${p.pageNumber}>\n${p.markdown}\n</page${p.pageNumber}>`,
-    );
+    const pageTexts = requestedPages.map(p => {
+        const locator = isDom ? '' : p.printedLabel ? `Printed p.${p.printedLabel}\n` : `PDF p.${p.pageNumber}\n`;
+        return `<page${p.pageNumber}>\n${locator}${p.markdown}\n</page${p.pageNumber}>`;
+    });
 
     return [header, '', ...pageTexts].join('\n');
 }
 
 interface AttachmentReadPage {
     pageNumber: number;
+    printedLabel?: string;
     markdown?: string;
     passages?: Record<string, unknown>[];
 }
@@ -1328,7 +1349,7 @@ async function handleGetItemDetails(args: any): Promise<any> {
         delete item.zotero_version;
         delete item.zotero_synced;
         delete item.item_json;
-        return item;
+        return item.result_type === 'annotation' ? mcpAnnotation(item) : item;
     }));
 
     return {

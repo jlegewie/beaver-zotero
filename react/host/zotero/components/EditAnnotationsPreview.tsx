@@ -1,3 +1,4 @@
+import { formatAnnotationPage } from '@beaver/agent-ui/utils/pageLabels';
 import React, { useCallback, useMemo } from 'react';
 import type {
     AnnotationEditGroup,
@@ -93,11 +94,6 @@ function rowTitle(snapshot: AnnotationPreviewSnapshot): string {
     return (typeof text === 'string' ? text : comment).trim();
 }
 
-function pageDisplayFor(value: string | null | undefined): string | null {
-    const label = typeof value === 'string' ? value.trim() : '';
-    return label || null;
-}
-
 function referenceKey(ref: {
     library_id: number;
     library_ref?: string;
@@ -107,15 +103,24 @@ function referenceKey(ref: {
 }
 
 /**
- * Destination page label for a move, matching prepareRelocation's preference:
- * PDF highlight extent first, then the top-level relocation label.
+ * Use the same destination as the move itself, even if both shapes are present.
  */
-function relocationPageLabel(
+function relocationPageDisplay(
     relocation: AnnotationRelocation,
+    snapshot?: AnnotationPreviewSnapshot,
+    inline = false,
 ): string | null {
-    return pageDisplayFor(
-        relocation.page_locations?.[0]?.page_label ?? relocation.page_label,
-    );
+    const first = !(snapshot && isNote(snapshot)) && relocation.content_kind === 'pdf' ? relocation.page_locations?.[0] : undefined;
+    const index = relocation.content_kind === 'pdf'
+        ? first?.page_idx ?? relocation.note_position?.page_index
+        : undefined;
+    const page = relocation.content_kind === 'pdf'
+        ? formatAnnotationPage({
+            page_number: index == null ? null : index + 1,
+            printed_page_label: snapshot?.destination_printed_page_label,
+        })
+        : formatAnnotationPage({ page_label: relocation.page_label ?? undefined });
+    return (inline ? page.replace(/^Page /, 'page ') : page) || null;
 }
 
 /**
@@ -125,20 +130,17 @@ function relocationPageLabel(
  * for same-page sentence moves. Fall back to the page label, then a generic
  * phrase, when the destination has no text (sticky notes).
  */
-function relocationTarget(relocation: AnnotationRelocation): string {
+function relocationTarget(relocation: AnnotationRelocation, snapshot?: AnnotationPreviewSnapshot): string {
     const text = (relocation.text ?? '').trim();
     if (text) return `“${truncateText(text, MAX_RELOCATION_CHIP)}”`;
-    const page = relocationPageLabel(relocation);
-    if (page) return `page ${page}`;
-    return 'a new position';
+    return relocationPageDisplay(relocation, snapshot, true) ?? 'a new position';
 }
 
 /**
  * What the row and hover show for one annotation in a group.
  *
  * A relocating highlight shows the destination text and page — that is what
- * Apply will land — rather than the pre-move snapshot. When the destination
- * has no page label, omit the page rather than inheriting the source's.
+ * Apply will land. Only the destination can supply its page label or index.
  */
 function rowDisplay(
     snapshot: AnnotationPreviewSnapshot,
@@ -149,8 +151,8 @@ function rowDisplay(
     const title =
         !note && destText ? destText : rowTitle(snapshot);
     const page = relocation
-        ? relocationPageLabel(relocation)
-        : pageDisplayFor(snapshot.page_label);
+        ? relocationPageDisplay(relocation, snapshot)
+        : formatAnnotationPage(snapshot) || null;
     return { title, page };
 }
 
@@ -184,7 +186,8 @@ const ChangeChip: React.FC<{
 const ChangeDescription: React.FC<{
     changes?: EditAnnotationsPatch;
     relocation?: AnnotationRelocation;
-}> = ({ changes, relocation }) => {
+    snapshot?: AnnotationPreviewSnapshot;
+}> = ({ changes, relocation, snapshot }) => {
     const chips: React.ReactNode[] = [];
 
     if (changes?.color != null) {
@@ -223,7 +226,7 @@ const ChangeDescription: React.FC<{
 
     if (relocation) {
         chips.push(
-            <ChangeChip key="move">{`Move → ${relocationTarget(relocation)}`}</ChangeChip>,
+            <ChangeChip key="move">{`Move → ${relocationTarget(relocation, snapshot)}`}</ChangeChip>,
         );
     }
 
@@ -308,6 +311,16 @@ export const EditAnnotationsPreview: React.FC<{
         const byKey = new Map(
             snapshots.map((snapshot) => [referenceKey(snapshot), snapshot]),
         );
+        // The destination belongs to the proposal, including when source
+        // details come from the completed action's undo snapshot.
+        for (const preview of actionData.annotation_previews ?? []) {
+            const snapshot = byKey.get(referenceKey(preview));
+            if (snapshot && preview.destination_printed_page_label) {
+                byKey.set(referenceKey(preview), {
+                    ...snapshot, destination_printed_page_label: preview.destination_printed_page_label,
+                });
+            }
+        }
         const rowsFor = (refs: ZoteroItemReference[] | undefined) =>
             (refs ?? [])
                 .map((ref) => byKey.get(referenceKey(ref)))
@@ -352,6 +365,7 @@ export const EditAnnotationsPreview: React.FC<{
                         <ChangeDescription
                             changes={group.changes}
                             relocation={group.relocation}
+                            snapshot={group.rows[0]}
                         />
 
                         {group.rows.length > 0 && (
@@ -415,7 +429,7 @@ export const EditAnnotationsPreview: React.FC<{
                                                     </div>
                                                     {page && (
                                                         <div className="font-color-tertiary whitespace-nowrap">
-                                                            {`Page ${page}`}
+                                                            {page}
                                                         </div>
                                                     )}
                                                 </div>

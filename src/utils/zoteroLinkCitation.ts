@@ -1,4 +1,6 @@
 import { normalizeCitationTag, parseRawCitationAttributes, type Locator } from '@beaver/agent-core/citations/citationGrammar';
+import { annotationPageNumber } from '../runtime/readerActionLocation';
+import { getParentItemAsync } from './zoteroDataLoading';
 import { noteCitationTagPattern } from './noteCitationTags';
 import { UNRESOLVED_LIBRARY_ID } from './libraryIdentity';
 import { externalFileLocatorSuffix } from './externalFileCitation';
@@ -104,7 +106,12 @@ export function isLinkCitationItem(item: any): boolean {
  * `preloadStandaloneAttachmentLinks` primes for every cited attachment; an
  * unchecked attachment reads as null and still opens.
  */
-export function buildZoteroCitationLinkURI(item: any, navPage?: number, physicalPages?: string): string | null {
+export function buildZoteroCitationLinkURI(
+    item: any,
+    navPage?: number,
+    physicalPages?: string,
+    ambiguousLabel = false,
+): string | null {
     if (!item || !item.key || !item.libraryID) return null;
 
     const segment = librarySegment(item.libraryID);
@@ -118,7 +125,7 @@ export function buildZoteroCitationLinkURI(item: any, navPage?: number, physical
             return `zotero://select/${segment}/items/${item.key}${isPdf ? pagesFragment(physicalPages) : ''}`;
         }
         const pageQuery = navPage && isPdf ? `?page=${navPage}` : '';
-        const fragment = isPdf && physicalPages && physicalPages !== String(navPage)
+        const fragment = isPdf && physicalPages && (ambiguousLabel || physicalPages !== String(navPage))
             ? pagesFragment(physicalPages)
             : '';
         return `zotero://open/${segment}/items/${item.key}${pageQuery}${fragment}`;
@@ -133,10 +140,18 @@ export function buildZoteroCitationLinkURI(item: any, navPage?: number, physical
     return null;
 }
 
+/** Only annotations on standalone PDFs use a PDF link instead of a native citation. */
+export async function standaloneAnnotationPdf(item: Zotero.Item): Promise<Zotero.Item | null> {
+    const attachment = await getParentItemAsync(item);
+    if (!attachment?.isPDFAttachment?.() || !isStandaloneAttachment(attachment)) return null;
+    await item.loadDataType?.('annotationDeferred');
+    return attachment;
+}
+
 /**
  * Build the visible label for a note, annotation, or attachment citation link.
  */
-export function buildZoteroCitationLinkLabel(item: any): string {
+export function buildZoteroCitationLinkLabel(item: any, annotationLabels?: Record<number, string>): string {
     if (isStandaloneAttachment(item)) {
         return getCompactItemDisplayName(item);
     }
@@ -151,8 +166,12 @@ export function buildZoteroCitationLinkLabel(item: any): string {
 
     if (isAnnotationItem(item)) {
         const sourceLabel = getCompactItemDisplayName(getAnnotationSourceItem(item));
-        const pageLabel = safeGetProperty(item, 'annotationPageLabel');
-        const page = pageLabel ? `, page ${pageLabel}` : '';
+        const physical = annotationPageNumber(safeGetProperty(item, 'annotationPosition'));
+        const pdf = physical != null || safeGetProperty(item, 'parentItem')?.isPDFAttachment?.();
+        const label = pdf
+            ? physical && annotationLabels?.[physical - 1]?.trim()
+            : String(safeGetProperty(item, 'annotationPageLabel') ?? '').trim();
+        const page = label && label !== '-' ? `, page ${label}` : physical ? `, PDF p.${physical}` : '';
         return sourceLabel
             ? `Annotation in ${sourceLabel}${page}`
             : `Annotation${page}`;
@@ -177,9 +196,14 @@ function pagesFragment(physicalPages: string | undefined): string {
 }
 
 /** Physical pages ("4", "4-7", "2, 9") in canonical form, or null for anything else. */
-function normalizePhysicalPages(pages: string): string | null {
+export function normalizePhysicalPages(pages: string): string | null {
     const normalized = pages.trim().replace(/[\u2012-\u2015\u2212]/g, '-').replace(/\s*([-,])\s*/g, (_m, sep) => sep === ',' ? ', ' : '-');
-    return /^[1-9]\d*(?:(?:-|, )[1-9]\d*)*$/.test(normalized) ? normalized : null;
+    for (const part of normalized.split(', ')) {
+        if (!/^[1-9]\d*(?:-[1-9]\d*)?$/.test(part)) return null;
+        const [first, last = first] = part.split('-').map(Number);
+        if (!Number.isSafeInteger(last) || last < first) return null;
+    }
+    return normalized;
 }
 
 /**
@@ -200,6 +224,17 @@ export function parseZoteroCitationLinkPages(href: string): string | null {
 }
 
 /**
+ * Older note readers recognize an empty suffix or a single ", p." prefix.
+ * Only emit the latter when every part of the PDF display is a printed
+ * label or range. The URL always carries the physical pages.
+ */
+function pdfNoteSuffix(display: string): string {
+    const parts = display.split(', ');
+    if (!parts.every(part => /^p\.[^\s,()]+$/.test(part))) return '';
+    return `, p. ${parts.map(part => part.slice(2)).join(', ')}`;
+}
+
+/**
  * Build plain HTML for a note, annotation, or attachment citation link.
  *
  * `locator` is what the reader sees (a page label, possibly a range); `navPage`
@@ -213,16 +248,38 @@ export function buildZoteroCitationLinkHTML(
     locator?: Locator,
     navPage?: number,
     physicalPages?: string,
+    display?: string,
 ): string {
-    const uri = buildZoteroCitationLinkURI(item, navPage, physicalPages);
+    const standalone = isStandaloneAttachment(item);
+    // Both writers supply the original locator here. A numeric prefix alone
+    // cannot establish a destination for a mixed or malformed page list.
+    const literal = standalone && item.isPDFAttachment?.() && physicalPages && normalizePhysicalPages(physicalPages) === null
+        ? physicalPages : undefined;
+    // A single label such as A-3 looks like a range to older readers. Record
+    // the page explicitly so they never have to reverse the printed label.
+    const ambiguous = locator?.kind === 'page' && /[-–,]/.test(display ?? locator.value);
+    const uri = literal
+        ? buildZoteroCitationLinkURI(item)
+        : buildZoteroCitationLinkURI(item, navPage, physicalPages, ambiguous);
+    const suffix = !standalone ? ''
+        : literal ? `, p. ${unescapeAttr(literal)}`
+        : display !== undefined ? pdfNoteSuffix(display)
+        : externalFileLocatorSuffix(locator);
+    return linkHtml(item, uri, suffix);
+}
+
+export function buildAnnotationLinkHTML(item: Zotero.Item, labelsByAttachmentId?: Record<number, Record<number, string>>): string {
+    const labels = item.parentID ? labelsByAttachmentId?.[item.parentID] : undefined;
+    return linkHtml(item, buildZoteroCitationLinkURI(item), '', labels);
+}
+
+function linkHtml(item: Zotero.Item, uri: string | null, suffix: string, annotationLabels?: Record<number, string>): string {
     if (!uri) {
         throw new Error(
             `Error: Zotero item "${item?.libraryID ?? ''}-${item?.key ?? ''}" cannot be embedded as a note link.`
         );
     }
-    const visibleLabel = buildZoteroCitationLinkLabel(item);
-    const standalone = isStandaloneAttachment(item);
-    const suffix = standalone ? externalFileLocatorSuffix(locator) : '';
+    const visibleLabel = buildZoteroCitationLinkLabel(item, annotationLabels);
     // Match the note normalizer so a newly saved link is also an exact edit anchor.
     const rel = 'noopener noreferrer nofollow';
     return `(<a href="${escapeAttr(uri)}" rel="${rel}">${escapeAttr(visibleLabel)}</a>${escapeAttr(suffix)})`;
@@ -239,7 +296,8 @@ export function buildZoteroCitationLinkHTML(
  * belongs to a citation.
  */
 export function zoteroLinkCitationPattern(): RegExp {
-    return /(\()?(<a\s+[^>]*href="(zotero:\/\/[^"]*)"[^>]*>[\s\S]*?<\/a>)(,[^<()]*)?(\))?/g;
+    // A literal locator can contain a parenthesized part, e.g. §3.2(a).
+    return /(\()?(<a\s+[^>]*href="(zotero:\/\/[^"]*)"[^>]*>[\s\S]*?<\/a>)(,(?:[^<()]|\([^<()]*\))*)?(\))?/g;
 }
 
 /**
@@ -248,7 +306,7 @@ export function zoteroLinkCitationPattern(): RegExp {
  * display label, as stored in the note.
  */
 export function parseLinkCitationPageSuffix(suffix: string | undefined): string | null {
-    const match = suffix ? /^,\s*p\.\s*(\S[^<]*?)\s*$/.exec(suffix) : null;
+    const match = suffix ? /^,\s*(?:PDF )?p\.\s*(\S[^<]*?)\s*$/.exec(suffix) : null;
     return match ? unescapeAttr(match[1]) : null;
 }
 
@@ -267,22 +325,12 @@ export function parseZoteroCitationLinkPage(href: string): number | null {
 /**
  * Label namespace for the page suffix of a link citation to `item`.
  *
- * A standalone PDF whose file this computer has links with `zotero://open`
- * and `?page=` (`buildZoteroCitationLinkURI`), so the link records the
- * physical page and the suffix can show the Zotero locator label. Any other
- * standalone attachment links with `zotero://select`, which cannot carry the
- * page: its suffix is the only record, so it stays in the PDF's declared
- * labels, the convention such a suffix is read back in.
- *
- * Call after the attachment's file state is known (`getFilePathAsync` primes
- * `fileExistsCached`), so the choice matches the link built later.
+ * Standalone PDF links record physical pages in the URL even when the file
+ * is unavailable. Only printed labels belong in their visible suffix.
  */
-export function linkCitationPageLabelNamespace(item: any): 'locator' | 'declared' {
+export function linkCitationPageLabelNamespace(item: any): 'locator' | 'printed' | 'declared' {
     if (!isStandaloneAttachment(item)) return 'locator';
-    const recordsPage = item.isFileAttachment?.() === true
-        && item.fileExistsCached?.() !== false
-        && item.isPDFAttachment?.() === true;
-    return recordsPage ? 'locator' : 'declared';
+    return item.isPDFAttachment?.() === true ? 'printed' : 'declared';
 }
 
 /**

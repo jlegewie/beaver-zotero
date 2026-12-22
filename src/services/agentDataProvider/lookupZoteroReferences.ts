@@ -5,6 +5,7 @@
  * (e.g., citation resolution during create_note).
  */
 
+import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
 import { logger } from '@beaver/agent-core/platform/logger';
 import {
     AnnotationResultItem,
@@ -523,11 +524,19 @@ export async function lookupZoteroReferences(
     // can render against the bibliographic parent and an LLM-facing tool can
     // name what each id refers to.
     const annotationResults: AnnotationResultItem[] = [];
+    const labelsFor = createPrintedPageLookup();
+    if (annotationsToSerialize.length) {
+        await Zotero.Items.loadDataTypes(annotationsToSerialize, ['annotation', 'annotationDeferred']);
+    }
     for (const annotation of annotationsToSerialize) {
         try {
             const parentAttachment = annotation.parentID ? attachmentItemsById.get(annotation.parentID) : null;
             const attachmentInfo = parentAttachment
-                ? { item_id: modelObjectId(parentAttachment.libraryID, parentAttachment.key) }
+                ? {
+                    item_id: modelObjectId(parentAttachment.libraryID, parentAttachment.key),
+                    attachment: parentAttachment,
+                    printedLabels: await labelsFor(parentAttachment),
+                }
                 : null;
 
             const regularItem = parentAttachment?.parentID

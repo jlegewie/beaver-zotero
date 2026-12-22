@@ -46,6 +46,7 @@ import { searchableLibraryIdsAtom } from './profile';
 import { getActionCommand, toSlashToken, type SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { PromptAction } from '@beaver/agent-core/agents/types';
 import { MessageAttachment, ViewAttachment, isViewAttachment, messageAttachmentIdentityKeys, messageAttachmentKey, messageAttachmentLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
+import { createPrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
@@ -980,10 +981,11 @@ export const buildEditedPromptActionsAtom = atom(
             const noteItems = resolved.items.filter(i => i.isNote());
             await Promise.all(noteItems.map(i => i.loadDataType('note')));
 
+            const labelsFor = createPrintedPageLookup();
             for (const item of resolved.items) {
                 let attachment: MessageAttachment | null;
                 try {
-                    attachment = await toValidatedMessageAttachment(item);
+                    attachment = await toValidatedMessageAttachment(item, labelsFor);
                 } catch (error) {
                     set(addPopupMessageAtom, {
                         type: 'error',

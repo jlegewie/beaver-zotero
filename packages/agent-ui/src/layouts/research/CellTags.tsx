@@ -5,6 +5,7 @@ import {
     rowReference,
 } from "@beaver/agent-core/layouts/tableCitations";
 import type { ContentKind } from "@beaver/agent-core/types/citations";
+import { getHost } from "../../host";
 import { useCitationActivation } from "../../chat/Citation";
 import {
     AlertCircleIcon,
@@ -145,7 +146,7 @@ export function EvidenceTag({
     if (!citation)
         return (
             <span className="rt-tag rt-tag-page">
-                {evidenceTagLabel(evidence, index, count, { kind })}
+                {evidenceTagLabel(evidence, index, count, { kind, useLabels: getHost().config?.usePageLabels() })}
             </span>
         );
     return (
@@ -179,6 +180,8 @@ function CitedEvidenceTag({
     const label = evidenceTagLabel(evidence, index, count, {
         kind,
         pageLabel: vm.pageLabels[0],
+        pageNumber: vm.pages[0],
+        useLabels: getHost().config?.usePageLabels(),
     });
     const hover = useHoverAnchor({
         slot: "card",
@@ -314,7 +317,7 @@ export function EvidencePassage({
         </>
     );
     if (!citation)
-        return <div className="rt-passage">{body(evidenceTagLabel(evidence, index, count, { kind }))}</div>;
+        return <div className="rt-passage">{body(evidenceTagLabel(evidence, index, count, { kind, useLabels: getHost().config?.usePageLabels() }))}</div>;
     return (
         <CitedPassage citation={citation} evidence={evidence} index={index} count={count} kind={kind} body={body} />
     );
@@ -336,7 +339,12 @@ function CitedPassage({
     body(label: string): React.ReactNode;
 }): React.ReactElement {
     const { vm, activate } = useCitationActivation(citation);
-    const label = evidenceTagLabel(evidence, index, count, { kind, pageLabel: vm.pageLabels[0] });
+    const label = evidenceTagLabel(evidence, index, count, {
+        kind,
+        pageLabel: vm.pageLabels[0],
+        pageNumber: vm.pages[0],
+        useLabels: getHost().config?.usePageLabels(),
+    });
     // Not a <button>, whose text cannot be selected: a click opens the
     // passage unless it ended selecting the quote.
     return (

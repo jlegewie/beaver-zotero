@@ -1,4 +1,4 @@
-import { preloadStandaloneAttachmentLinks } from '../../src/utils/zoteroLinkCitation';
+import { linkCitationPageLabelNamespace, preloadStandaloneAttachmentLinks } from '../../src/utils/zoteroLinkCitation';
 import type { Citation, PartLocation } from '@beaver/agent-core/types/citations';
 import type { RenderContextData } from './citationRenderers';
 import { store } from '../store';
@@ -170,7 +170,8 @@ export async function buildLocalCitationDataMapForContent(
             if (locations.length === 0) continue;
 
             const rawTag = match[0];
-            const entryPageLabels = pageLabelsFromEntries(entries, result, pageLabels);
+            const namespace = pageLabels === 'locator' ? linkCitationPageLabelNamespace(preloadPath.item) : pageLabels;
+            const entryPageLabels = pageLabelsFromEntries(entries, result, namespace);
             localMap[`local:${citationKey}`] = {
                 citation_id: `local:${citationKey}`,
                 run_id: 'local',

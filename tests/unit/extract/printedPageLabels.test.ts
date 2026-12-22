@@ -6,7 +6,7 @@ import {
     resolvePrintedPageLabels,
     resolveZoteroLocatorPageLabels,
 } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
-import { formatCitedPages, formatPrintedPage } from '@beaver/agent-ui/utils/pageLabels';
+import { formatAnnotationPage, formatCitedPages, formatPrintedPage } from '@beaver/agent-ui/utils/pageLabels';
 import { formatPageRangesWithLabels } from '@beaver/agent-ui/utils/pageRanges';
 
 describe('labelsSpanPages and labelsBreakNumbering', () => {
@@ -101,7 +101,7 @@ describe('resolvePrintedPageLabels', () => {
     it('drops blank labels, invalid keys and pages past the page count', () => {
         expect(resolvePrintedPageLabels({
             pageCount: 2,
-            derived: { '0': ' ', x: '9', '-1': '0', '1': '2', '5': '6' },
+            derived: { '0': ' - ', x: '9', '-1': '0', '1': ' 2 ', '01': '3', '5': '6' },
         })).toEqual({ 1: '2' });
         expect(resolvePrintedPageLabels({ pageCount: null, derived: { '5': '6' } })).toEqual({ 5: '6' });
     });
@@ -124,6 +124,18 @@ describe('formatPrintedPage', () => {
     });
 });
 
+describe('formatAnnotationPage', () => {
+    it('uses only printed labels for physical pages and supports older rows', () => {
+        const row = { page_number: 2, page_label: 'iv' };
+        expect(formatAnnotationPage({ ...row, printed_page_label: '2' })).toBe('Page 2');
+        expect(formatAnnotationPage(row)).toBe('PDF p.2');
+        expect(formatAnnotationPage({ ...row, printed_page_label: '-' })).toBe('PDF p.2');
+        expect(formatAnnotationPage({ page_number: 2, page_label: '2' })).toBe('PDF p.2');
+        expect(formatAnnotationPage({ page_label: 'iv' })).toBe('Page iv');
+        expect(formatAnnotationPage({})).toBe('');
+    });
+});
+
 describe('formatCitedPages', () => {
     it('shows printed labels', () => {
         expect(formatCitedPages([3, 4], { 2: '1203', 3: '1204' })).toEqual({
@@ -140,11 +152,12 @@ describe('formatCitedPages', () => {
         expect(formatCitedPages([1, 2], { 1: '1202' }).locator).toBe('p.1202, PDF p.1');
     });
 
-    it('uses plain physical numbers without labels or with labels turned off', () => {
-        expect(formatCitedPages([5, 6], null).locator).toBe('p.5-6');
+    it('identifies physical numbers without labels or with labels turned off', () => {
+        expect(formatCitedPages([5, 6], null).locator).toBe('PDF p.5-6');
+        expect(formatCitedPages([2], { 1: '2' }).locator).toBe('p.2');
         expect(formatCitedPages([5], { 4: '1205' }, false)).toEqual({
-            locator: 'p.5',
-            reference: 'page 5',
+            locator: 'PDF p.5',
+            reference: 'PDF page 5',
         });
     });
 
@@ -154,6 +167,28 @@ describe('formatCitedPages', () => {
 });
 
 describe('formatPageRangesWithLabels', () => {
+    it.each([
+        ['S1', 'S9', 'S1, S9'],
+        ['S99', 'A1', 'S99, A1'],
+        ['S50', 'S50', 'S50, S50'],
+        ['S2', 'S1', 'S2, S1'],
+        ['iv', 'vi', 'iv, vi'],
+        ['iv', 'v', 'iv-v'],
+        ['S9', 'S10', 'S9-S10'],
+    ])('checks printed numbering on adjacent pages (%s, %s)', (a, b, expected) => {
+        expect(formatCitedPages([3, 4], { 2: a, 3: b }).locator).toBe(`p.${expected}`);
+    });
+
+    it('splits a range when a shared Roman and alphabetic label changes schemes', () => {
+        expect(formatPageRangesWithLabels([1, 2, 3], ['H', 'I', 'II'])).toBe('H-I, II');
+        expect(formatPageRangesWithLabels([1, 2, 3], ['IV', 'V', 'W'])).toBe('IV-V, W');
+        expect(formatPageRangesWithLabels([1, 2, 3], ['IV', 'V', 'VI'])).toBe('IV-VI');
+    });
+
+    it('requires adjacent physical pages even when labels are consecutive', () => {
+        expect(formatPageRangesWithLabels([1, 3], ['S1', 'S2'])).toBe('S1, S2');
+    });
+
     it('does not join consecutive pages whose Arabic labels skip numbers', () => {
         expect(formatPageRangesWithLabels([3, 4], ['12', '15'])).toBe('12, 15');
         expect(formatPageRangesWithLabels([3, 4, 5], ['12', '13', '14'])).toBe('12-14');

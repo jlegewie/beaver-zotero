@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    buildAnnotationLinkHTML,
     buildZoteroCitationLinkHTML,
     isLinkCitationItem,
     preloadStandaloneAttachmentLinks,
@@ -118,6 +119,13 @@ describe('zoteroLinkCitation', () => {
         };
 
         expect(buildZoteroCitationLinkLabel(annotation)).toBe('Annotation in Standalone PDF, page 3');
+        const pdf = { ...annotation, parentID: 42, annotationPosition: JSON.stringify({ pageIndex: 4 }) } as any;
+        expect(buildAnnotationLinkHTML(pdf)).toContain('Annotation in Standalone PDF, PDF p.5');
+        expect(buildAnnotationLinkHTML(pdf, { 42: { 4: 'v' } })).toContain('Annotation in Standalone PDF, page v');
+        expect(buildAnnotationLinkHTML(pdf)).toContain('ATTACH12?annotation=ANNOT123');
+        annotation.annotationPageLabel = ' - ';
+        expect(buildZoteroCitationLinkLabel(annotation)).toBe('Annotation in Standalone PDF');
+        expect(annotation.annotationPageLabel).toBe(' - ');
     });
 
     it('falls back when annotation page label data is not loaded', () => {

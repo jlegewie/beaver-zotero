@@ -19,6 +19,7 @@ function makeItem(id: number, key: string) {
         key,
         libraryID: 1,
         version: 7,
+        parentID: 100,
         attachmentSyncedHash: null,
         attachmentContentType: 'application/pdf',
         isAttachment: () => true,
@@ -60,6 +61,7 @@ function makeParentItem(id: number, key: string) {
 // of a library that has not been loaded yet.
 function itemLookups(lookup: (libraryId: number, key: string) => unknown) {
     return {
+        getAsync: vi.fn(async () => null),
         getByLibraryAndKey: vi.fn(() => {
             throw new Error('Item 1 not yet loaded');
         }),
@@ -118,7 +120,29 @@ describe('preloadPageLabelsForContent', () => {
         expect(await preloadPageLabelsForContent(content, 'printed')).toEqual({ 44: { 1: '1202' } });
     });
 
-    it('loads declared labels for a standalone attachment whose link cannot carry its page', async () => {
+    it.each([true, false])('recovers older cached print with annotation first = %s', async annotationFirst => {
+        const pdf = { ...makeItem(45, 'ALONE003'), parentID: false, fileExistsCached: () => true };
+        const annotation = { parentID: 45, isAnnotation: () => true, loadDataType: vi.fn() };
+        const cache = {
+            getMetadata: vi.fn().mockResolvedValue({
+                libraryId: 1, zoteroKey: 'ALONE003', contentKind: 'pdf', pageCount: 2, pageLabels: { 1: 'wrong' },
+            }),
+            getSerializedResult: vi.fn().mockResolvedValue({ metadata: { derivedPageLabels: { 1: 'ii' } } }),
+        };
+        (globalThis as any).Zotero.Items = {
+            getByLibraryAndKeyAsync: vi.fn(async (_id, key) => key === 'ANNOT001' ? annotation : pdf),
+            getAsync: vi.fn().mockResolvedValue(pdf),
+        };
+        (globalThis as any).Zotero.Beaver = { documentCache: cache };
+        const link = '<citation id="1-ANNOT001"/>';
+        const page = '<citation id="1-ALONE003" loc="page2"/>';
+        const content = annotationFirst ? link + page : page + link;
+        expect(await preloadPageLabelsForContent(content, 'printed')).toEqual({ 45: { 1: 'ii' } });
+        expect(cache.getSerializedResult).toHaveBeenCalledOnce();
+        expect(mockGetAttachmentFileStatus).not.toHaveBeenCalled();
+    });
+
+    it('loads only printed labels for standalone PDF links, even without a local file', async () => {
         const item = { ...makeItem(45, 'ALONE003'), parentID: false, isFileAttachment: () => true, fileExistsCached: () => false };
         const cache = {
             getMetadata: vi.fn().mockResolvedValue({
@@ -131,7 +155,7 @@ describe('preloadPageLabelsForContent', () => {
         (globalThis as any).Zotero.Beaver = { documentCache: cache };
         const content = '<citation att_id="1-ALONE003" page="2"/>';
 
-        expect(await preloadPageLabelsForContent(content, 'locator')).toEqual({ 45: { 0: '1', 1: '2' } });
+        expect(await preloadPageLabelsForContent(content, 'locator')).toEqual({ 45: { 1: '1202' } });
         expect(await preloadPageLabelsForContent(content, 'printed')).toEqual({ 45: { 1: '1202' } });
     });
 

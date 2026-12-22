@@ -93,8 +93,11 @@ export interface AnnotationRowView {
     comment?: string;
     /** hex / CSS var; tints the icon */
     color?: string | null;
-    /** annotationPageLabel */
+    /** Legacy display label, possibly the physical page. */
     page_label?: string;
+    /** 1-based physical PDF page. */
+    page_number?: number | null;
+    printed_page_label?: string | null;
     /** bibliographic parent: "Smith 2020" */
     source_display_name?: string;
     /** resolved; not rendered today, kept for parity */

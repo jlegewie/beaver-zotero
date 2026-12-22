@@ -1,3 +1,4 @@
+import { formatAnnotationPage } from '@beaver/agent-ui/utils/pageLabels';
 import React from 'react';
 import { ZoteroIcon, ZOTERO_ICONS } from '../../icons/ZoteroIcon';
 import { AnnotationTooltip, getAnnotationTooltipIcon, getAnnotationTypeLabel } from '../AnnotationTooltip';
@@ -60,8 +61,7 @@ export const AnnotationResultRow: React.FC<AnnotationResultRowProps> = ({
         : 'Annotation';
     const primary = row.text || row.comment || placeholder;
     const hasText = Boolean(row.text);
-    const pageText = row.page_label ? `Page ${row.page_label}` : '';
-    const sourceLine = [row.source_display_name, pageText].filter(Boolean).join(', ');
+    const pageText = formatAnnotationPage(row);
     const tooltipBody = [row.text, row.comment].filter(Boolean).join('\n\n');
 
     const handleClick = () => {
@@ -94,9 +94,14 @@ export const AnnotationResultRow: React.FC<AnnotationResultRowProps> = ({
                         >
                             {primary}
                         </div>
-                        {sourceLine && (
-                            <div className="font-color-secondary text-sm truncate min-w-0">
-                                {sourceLine}
+                        {(row.source_display_name || pageText) && (
+                            <div className="font-color-secondary text-sm display-flex min-w-0">
+                                {row.source_display_name && <span className="truncate min-w-0">{row.source_display_name}</span>}
+                                {pageText && (
+                                    <span className="flex-shrink-0 truncate" style={{ maxWidth: '50%' }}>
+                                        {row.source_display_name && ', '}{pageText}
+                                    </span>
+                                )}
                             </div>
                         )}
                     </>
@@ -110,7 +115,7 @@ export const AnnotationResultRow: React.FC<AnnotationResultRowProps> = ({
                             {primary}
                         </div>
                         {pageText && (
-                            <div className="font-color-tertiary text-base whitespace-nowrap">
+                            <div className="font-color-tertiary text-base flex-shrink-0 truncate" style={{ maxWidth: '50%' }}>
                                 {pageText}
                             </div>
                         )}
@@ -123,7 +128,7 @@ export const AnnotationResultRow: React.FC<AnnotationResultRowProps> = ({
     return (
         <AnnotationTooltip
             typeLabel={getAnnotationTypeLabel(row.annotation_type ?? undefined)}
-            pageDisplay={row.page_label}
+            pageDisplay={pageText}
             body={tooltipBody || primary}
             footerLabel={footerLabel}
             typeIcon={getAnnotationTooltipIcon(row.annotation_type ?? undefined)}

@@ -465,6 +465,44 @@ describe('preloadPageLabelsForNewCitations', () => {
         (globalThis as any).Zotero.Beaver = { documentCache: cache };
     }
 
+    it.each([true, false])('recovers older cached print with annotation first = %s', async annotationFirst => {
+        const pdf = makeStandalonePdf(45, 'ALONE003', true);
+        const annotation = { parentID: 45, isAnnotation: () => true, loadDataType: vi.fn() };
+        const cache = {
+            getMetadata: vi.fn().mockResolvedValue({
+                libraryId: 1, zoteroKey: 'ALONE003', contentKind: 'pdf', pageCount: 2, pageLabels: { 1: 'wrong' },
+            }),
+            getSerializedResult: vi.fn().mockResolvedValue({ metadata: { derivedPageLabels: { 1: 'ii' } } }),
+        };
+        (globalThis as any).Zotero.Items = {
+            getByLibraryAndKeyAsync: vi.fn(async (_id, key) => key === 'ANNOT001' ? annotation : pdf),
+            getAsync: vi.fn().mockResolvedValue(pdf),
+        };
+        (globalThis as any).Zotero.Beaver = { documentCache: cache };
+        const link = '<citation id="1-ANNOT001"/>';
+        const page = '<citation id="1-ALONE003" loc="page2"/>';
+        const content = annotationFirst ? link + page : page + link;
+        expect(await preloadPageLabelsForNewCitations(content)).toEqual({ 45: { 1: 'ii' } });
+        expect(cache.getSerializedResult).toHaveBeenCalledOnce();
+        expect(mockGetAttachmentFileStatus).not.toHaveBeenCalled();
+    });
+
+    it('preloads printed labels for a standalone PDF annotation without a locator', async () => {
+        const pdf = makeStandalonePdf(45, 'ALONE003', true);
+        const annotation = { parentID: 45, isAnnotation: () => true, loadDataType: vi.fn() };
+        const cache = { getMetadata: vi.fn().mockResolvedValue({ pageCount: 2, pageLabels: { 0: 'wrong' }, derivedPageLabels: { 1: 'ii' } }) };
+        useAttachment(annotation, cache);
+        (Zotero.Items as any).getAsync = vi.fn().mockResolvedValue(pdf);
+        expect(await preloadPageLabelsForNewCitations('<citation id="1-ANNOT001"/>')).toEqual({ 45: { 1: 'ii' } });
+        expect(annotation.loadDataType).toHaveBeenCalledWith('annotationDeferred');
+        const getSerializedResult = vi.fn();
+        Object.assign(cache, { getSerializedResult });
+        cache.getMetadata.mockResolvedValue({ pageCount: 2, pageLabels: { 0: 'wrong' } });
+        expect(await preloadPageLabelsForNewCitations('<citation id="1-ANNOT001"/>')).toEqual({});
+        expect(getSerializedResult).not.toHaveBeenCalled();
+        expect(mockGetAttachmentFileStatus).not.toHaveBeenCalled();
+    });
+
     it('uses cached labels of a remote-only attachment through its remote cache key', async () => {
         const cache = { getMetadata: vi.fn().mockResolvedValue({ pageLabels: { 4: 'iii' } }) };
         useAttachment(makeRemoteOnlyAttachment(47, 'REMOTE01'), cache);
@@ -486,15 +524,14 @@ describe('preloadPageLabelsForNewCitations', () => {
             .toEqual({ 51: { 4: '1205' } });
     });
 
-    it('writes declared labels into a link that cannot carry its page (file missing)', async () => {
-        // The select link records no page, so its suffix stays in the labels it is read back in.
+    it('keeps the printed label on a select link whose fragment records the page', async () => {
         const cache = {
             getMetadata: vi.fn().mockResolvedValue({ pageLabels: { 4: '5' }, derivedPageLabels: { 4: '3' } }),
         };
         useAttachment(makeStandalonePdf(52, 'ALONE002', false), cache);
 
         expect(await preloadPageLabelsForNewCitations('<citation id="1-ALONE002" loc="page5"/>'))
-            .toEqual({ 52: { 4: '5' } });
+            .toEqual({ 52: { 4: '3' } });
     });
 
     it('writes printed labels, not the labels the PDF declares, into new note citations', async () => {

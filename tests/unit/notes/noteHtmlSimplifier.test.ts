@@ -509,7 +509,9 @@ describe('simplifyNoteHtml', () => {
         expect(simplified).toContain('<annotation id="a_ANN1"');
         expect(simplified).toContain('key="ANN1"');
         expect(simplified).toContain('color="#ffd400"');
-        expect(simplified).toContain('page="5"');
+        expect(simplified).not.toContain('page=');
+        const edited = expandToRawHtml(simplified.replace('</p>', ' nearby</p>'), metadata, 'new');
+        expect(edited).toContain(metadata.elements.get('a_ANN1')!.rawHtml + ' nearby');
         expect(simplified).toContain('>highlighted text</annotation>');
         expect(metadata.elements.get('a_ANN1')!.type).toBe('annotation');
         expect(metadata.elements.get('a_ANN1')!.originalText).toBe('highlighted text');
@@ -1208,8 +1210,8 @@ describe('expandToRawHtml', () => {
     });
 
     it.each([
-        ['id="u-ATTACH12" loc="page6-8"', ', p. 6-8', '?page=6#beaver-pages=6-8', ' loc="page6-8"'],
-        ['att_id="1-ATTACH12" page="6"', ', p. 6', '?page=6', ' loc="page6"'],
+        ['id="u-ATTACH12" loc="page6-8"', '', '?page=6#beaver-pages=6-8', ' loc="page6-8"'],
+        ['att_id="1-ATTACH12" page="6"', '', '?page=6', ' loc="page6"'],
         ['attachment_id="1-ATTACH12" loc="s4"', '', '', ''],
         ['item_id="1-ATTACH12"', '', '', ''],
     ])('stores standalone attachment %s as an editable link', (attrs, suffix, pageQuery, loc) => {
@@ -1231,6 +1233,84 @@ describe('expandToRawHtml', () => {
         expect(saved).toContain(`Report &amp; findings.pdf</a>${suffix})`);
         expect(expandToRawHtml(simplified, metadata, 'old')).toBe(saved);
     });
+
+    it.each<{ pages: string; labels: Record<number, string>; suffix: string }>([
+        { pages: '2, 4', labels: { 1: 'ii' }, suffix: '' },
+        { pages: '2, 4', labels: { 3: 'iv' }, suffix: '' },
+        { pages: '2-4', labels: { 1: 'ii', 3: 'iv' }, suffix: '' },
+        { pages: '2, 4', labels: { 1: 'ii', 3: 'iv' }, suffix: ', p. ii, iv' },
+        { pages: '2', labels: { 1: '2' }, suffix: ', p. 2' },
+    ])('keeps offline pages editable with only a complete printed suffix ($pages, $suffix)', ({ pages, labels, suffix }) => {
+        vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValue({
+            id: 42, libraryID: 1, key: 'ATTACH12', parentID: false,
+            isAttachment: () => true, isFileAttachment: () => true, isPDFAttachment: () => true,
+            fileExistsCached: () => false, getField: () => 'Report.pdf',
+        } as any);
+        (Zotero.Libraries as any).get = () => ({ isGroup: false });
+        const html = expandToRawHtml(`<citation id="u-ATTACH12" loc="page${pages}"/>`, { elements: new Map() },
+            'new', undefined, { 42: labels });
+        expect(html).toBe(`(<a href="zotero://select/library/items/ATTACH12#beaver-pages=${encodeURIComponent(pages)}" rel="noopener noreferrer nofollow">Report.pdf</a>${suffix})`);
+        const { simplified, metadata } = simplifyNoteHtml(wrap(`<p>Before ${html}</p>`), 1);
+        expect(simplified).toContain(`<citation id="u-ATTACH12" loc="page${pages}" ref="c_ATTACH12_0"/>`);
+        expect(expandToRawHtml(simplified.replace('Before', 'After'), metadata, 'new')).toContain(`After ${html}`);
+        const moved = expandToRawHtml(simplified.replace(`loc="page${pages}"`, 'loc="page7"'), metadata, 'new');
+        expect(moved).toContain('ATTACH12#beaver-pages=7" rel="noopener noreferrer nofollow">Report.pdf</a>)');
+    });
+
+    it.each([true, false])('keeps labels without positions and hyphenated labels with positions distinct (local %s)', available => {
+        vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValue({
+            id: 42, libraryID: 1, key: 'ATTACH12', parentID: false,
+            isAttachment: () => true, isFileAttachment: () => true, isPDFAttachment: () => true,
+            fileExistsCached: () => available, getField: () => 'Report.pdf',
+        } as any);
+        (Zotero.Libraries as any).get = () => ({ isGroup: false });
+        const labels = { 42: { 4: 'A-3', 5: 'xii', 6: 'xiii' } };
+        const link = (loc: string) => expandToRawHtml(`<citation id="u-ATTACH12" loc="page${loc}"/>`,
+            { elements: new Map() }, 'new', undefined, labels);
+        const labelOnly = link('xii');
+        expect(labelOnly).toContain('ATTACH12" rel="noopener noreferrer nofollow">Report.pdf</a>, p. xii)');
+        const legacy = simplifyNoteHtml(wrap(`<p>${labelOnly}</p>`), 1, { 'u-ATTACH12': labels[42] });
+        expect(legacy.simplified).toContain('loc="pagexii"');
+        const edited = expandToRawHtml(legacy.simplified.replace('pagexii', 'pagexiii'), legacy.metadata, 'new', undefined, labels);
+        expect(edited).toContain('ATTACH12" rel="noopener noreferrer nofollow">Report.pdf</a>, p. xiii)');
+        for (const cache of [undefined, { 42: { 15: '5' } }, { 42: { 15: 'unrelated' } }]) {
+            const moved = expandToRawHtml(legacy.simplified.replace('pagexii', 'page5'), legacy.metadata, 'new', undefined, cache);
+            expect(moved).toContain(`ATTACH12${available ? '?page=5' : '#beaver-pages=5'}" rel="noopener noreferrer nofollow">Report.pdf</a>)`);
+            expect(simplifyNoteHtml(wrap(moved), 1).simplified).toContain('loc="page5"');
+        }
+        const physical = link('5');
+        expect(physical).toContain(`ATTACH12${available ? '?page=5' : ''}#beaver-pages=5" rel="noopener noreferrer nofollow">Report.pdf</a>, p. A-3)`);
+        expect(expandToRawHtml(legacy.simplified.replace('pagexii', 'page5'), legacy.metadata, 'new', undefined, labels))
+            .toContain(physical);
+        const current = simplifyNoteHtml(wrap(`<p>${physical}</p>`), 1);
+        expect(current.simplified).toContain('loc="page5"');
+        expect(expandToRawHtml(current.simplified, current.metadata, 'new')).toContain(physical);
+    });
+
+    it.each(['3,page5', '5-7, xii', '§3.2', '§3.2(a)', '3-5-7', '7-5', '0', '3 &amp; &lt;iv&gt;'])(
+        'preserves a literal standalone PDF locator through creation, editing and cached readback (%s)', value => {
+            vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValue({
+                id: 42, libraryID: 1, key: 'ATTACH12', parentID: false,
+                isAttachment: () => true, isFileAttachment: () => true, isPDFAttachment: () => true,
+                getField: () => 'Report.pdf',
+            } as any);
+            (Zotero.Libraries as any).get = () => ({ isGroup: false });
+            const labels = { 2: 'iii', 4: 'v', 6: 'vii', 15: value };
+            const link = `(<a href="zotero://open/library/items/ATTACH12" rel="noopener noreferrer nofollow">Report.pdf</a>, p. ${value})`;
+            const create = (page: string) => expandToRawHtml(`<citation id="u-ATTACH12" loc="page${page}"/>`,
+                { elements: new Map() }, 'new', undefined, { 42: labels });
+            expect(create(value)).toBe(link);
+            const original = simplifyNoteHtml(wrap(`<p>${create('2')}</p>`), 1);
+            expect(expandToRawHtml(original.simplified.replace('page2', `page${value}`), original.metadata, 'new', undefined, { 42: labels }))
+                .toContain(link);
+            const existing = link.replace('Report.pdf', 'Original title');
+            for (const cache of [undefined, { 'u-ATTACH12': labels }]) {
+                const { simplified, metadata } = simplifyNoteHtml(wrap(`<p>Before ${existing}</p>`), 1, cache);
+                expect(simplified).toContain(`loc="page${value}"`);
+                expect(expandToRawHtml(simplified.replace('Before', 'After'), metadata, 'new')).toContain(`After ${existing}`);
+            }
+        },
+    );
 
     describe('table cell and row citations', () => {
         const table = {
@@ -1416,11 +1496,15 @@ describe('expandToRawHtml', () => {
         (Zotero.Libraries as any).get = vi.fn(() => ({ isGroup: false }));
         (Zotero as any).Beaver = { documentCache: {
             getMetadata: async () => ({ pageLabels: { 1: 'iv', 2: 'v' } }),
-            getResult: async () => structuredResultWithCitablePages(4, [
-                { index: 1, label: withLabels ? 'iv' : undefined, items: [{ id: 'p2.1', sentences: ['s2.1', 's2.2'] }] },
-                { index: 2, label: 'v', items: [{ id: 'p3.1', sentences: ['s3.1', 's3.2'] }] },
-                { index: 3, label: withLabels ? 'vi' : undefined, items: [{ id: 'p4.1', sentences: ['s4.1'] }] },
-            ]),
+            getResult: async () => {
+                const result = structuredResultWithCitablePages(4, [
+                    { index: 1, label: withLabels ? 'iv' : undefined, items: [{ id: 'p2.1', sentences: ['s2.1', 's2.2'] }] },
+                    { index: 2, label: 'v', items: [{ id: 'p3.1', sentences: ['s3.1', 's3.2'] }] },
+                    { index: 3, label: withLabels ? 'vi' : undefined, items: [{ id: 'p4.1', sentences: ['s4.1'] }] },
+                ]);
+                if (withLabels) result.document.derivedPageLabels = { 1: 'iv', 2: 'v', 3: 'vi' };
+                return result;
+            },
         } };
         try {
             for (const attribute of ['id', 'att_id']) {
@@ -1428,7 +1512,7 @@ describe('expandToRawHtml', () => {
                 const resolved = await preloadStructuralLocatorPages(input);
                 expect(resolved.unresolved).toEqual([]);
                 const html = expandToRawHtml(input, { elements: new Map() }, 'new', undefined, undefined, resolved.pages);
-                expect(html).toContain(`Report.pdf</a>, p. ${withLabels ? 'iv-vi' : '2-4'})`);
+                expect(html).toContain(`Report.pdf</a>${withLabels ? ', p. iv-vi' : ''})`);
                 // The span displays labels, opens the first physical page and
                 // records all physical pages it cites.
                 expect(html).toContain('href="zotero://open/library/items/ATTACH12?page=2#beaver-pages=2-4"');
@@ -1441,7 +1525,7 @@ describe('expandToRawHtml', () => {
             const input = '<citation id="1-ATTACH12" loc="page2-3"/>';
             const labels = await preloadPageLabelsForNewCitations(input);
             const pageHtml = expandToRawHtml(input, { elements: new Map() }, 'new', undefined, labels);
-            expect(pageHtml).toContain('Report.pdf</a>, p. iv-v)');
+            expect(pageHtml).toContain('Report.pdf</a>)');
             expect(pageHtml).toContain('href="zotero://open/library/items/ATTACH12?page=2#beaver-pages=2-3"');
         } finally {
             (Zotero as any).Beaver = previousBeaver;
@@ -4249,7 +4333,7 @@ describe('translateLinkPageLabelToNumber', () => {
 
     it('reads a link range back from the physical pages it records, not its labels', () => {
         // Locator labels restart at physical page 3 (1, 2, 1, 2, 3, 4), so pages
-        // 1-4 display as "1-2"; the link records 1-4.
+        // 1-4 cannot be expressed as a continuous printed range.
         const item = {
             id: 42, key: 'ATTACH12', libraryID: 1, parentID: false,
             isAttachment: () => true, isFileAttachment: () => true, isPDFAttachment: () => true,
@@ -4264,7 +4348,7 @@ describe('translateLinkPageLabelToNumber', () => {
         const html = expandToRawHtml('<citation id="u-ATTACH12" loc="page1-4"/>', { elements: new Map() }, 'new',
             undefined, { 42: labels.locator } as any);
         expect(html).toContain('href="zotero://open/library/items/ATTACH12?page=1#beaver-pages=1-4"');
-        expect(html).toContain('Report.pdf</a>, p. 1-2)');
+        expect(html).toContain('Report.pdf</a>)');
         const { simplified } = simplifyNoteHtml(wrap(`<p>${html}</p>`), 1, { 'u-ATTACH12': labels });
         expect(simplified).toContain('loc="page1-4"');
     });
@@ -4676,8 +4760,8 @@ describe('highlights without an annotation key', () => {
         const tags = simplified.match(/<annotation\b[^>]*>[^<]*<\/annotation>/g)!;
 
         expect(tags).toEqual([
-            '<annotation id="a_nokey" page="1">“first quote”</annotation>',
-            '<annotation id="a_nokey_2" page="2">“second quote”</annotation>',
+            '<annotation id="a_nokey">“first quote”</annotation>',
+            '<annotation id="a_nokey_2">“second quote”</annotation>',
         ]);
         expect(expandToRawHtml(tags[0], metadata, 'old')).toBe(metadata.elements.get('a_nokey')!.rawHtml);
         expect(expandToRawHtml(tags[1], metadata, 'old')).toBe(metadata.elements.get('a_nokey_2')!.rawHtml);

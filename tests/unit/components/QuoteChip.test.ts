@@ -32,11 +32,11 @@ it.each(['epub', 'snapshot', 'pdf'] as const)('attaches live %s text and reveals
     const onAttach = vi.fn();
     act(() => root.render(React.createElement(QuoteChip, { quote, onAttach })));
     const button = container.querySelector('button')!;
-    const label = kind === 'pdf' ? '“The harvest doubled be...(p.2)' : '“The harvest doubled be...';
+    const label = kind === 'pdf' ? '“The harvest doubled be...(PDF p.3)' : '“The harvest doubled be...';
     expect(button.textContent).toBe(label);
     expect(button.classList.contains('live-quote')).toBe(true);
     expect(button.getAttribute('aria-label')).toContain('Keep selection');
-    const page = kind === 'pdf' ? ' (p.2)' : '';
+    const page = kind === 'pdf' ? ' (PDF p.3)' : '';
     const selection = hoverQuote();
     expect(selection).toContain(`Text Selection${page}`);
     expect(selection).toContain('Click to keep this quote');
@@ -55,6 +55,11 @@ it.each(['epub', 'snapshot', 'pdf'] as const)('attaches live %s text and reveals
     expect(saved).toContain('Open source document');
     act(() => container.querySelector('button')!.click());
     expect(mocks.open).toHaveBeenCalledWith(quote);
+    if (kind === 'pdf') {
+        act(() => root.render(React.createElement(QuoteChip, { quote: { ...quote, printed_page_label: '3' } })));
+        expect(button.textContent).toContain('(p.3)');
+        expect(hoverQuote()).toContain('From Chen et al. 2024 (p.3)');
+    }
 });
 
 it.each([
@@ -79,7 +84,7 @@ it.each([
     };
     act(() => root.render(React.createElement(QuoteChip, { quote })));
     const popup = hoverQuote();
-    expect(popup).toContain(`From ${expected} (p.6)`);
-    expect(container.querySelector('button')!.getAttribute('aria-label')).toContain(`${full ?? expected} (p.6)`);
+    expect(popup).toContain(`From ${expected} (PDF p.6)`);
+    expect(container.querySelector('button')!.getAttribute('aria-label')).toContain(`${full ?? expected} (PDF p.6)`);
     expect(popup).not.toContain(quote.text.trim());
 });

@@ -9,6 +9,9 @@ import {
     ItemMetadataAttachment,
     ExternalFileAttachment
 } from '@beaver/agent-core/types/attachments/apiTypes';
+import { createPrintedPageLookup, type PrintedPageLookup } from '../../../src/services/documentExtraction/cachedPrintedPageLabels';
+import { getParentItemAsync } from '../../../src/utils/zoteroDataLoading';
+import { annotationPageNumber, epubAnnotationPageLabel, pdfPageFromIndex } from '../../../src/runtime/readerActionLocation';
 import type { ReaderSelection } from '../../../src/runtime/readerSelection';
 import { getContentKind } from '../../../src/services/documentExtraction/attachmentResolution';
 import type { ExternalFileRecord } from '../../../src/services/database';
@@ -18,9 +21,27 @@ import { libraryRefForLibraryID } from '../../../src/utils/libraryIdentity';
 import { isTableAttachment, loadTableItemFields } from '../../../src/services/artifacts/tableItemIdentity';
 
 /** Validate the embedded table and current access before creating a submitted reference. */
-export async function toValidatedMessageAttachment(item: Zotero.Item): Promise<MessageAttachment | null> {
+export async function toValidatedMessageAttachment(item: Zotero.Item, labelsFor = createPrintedPageLookup()): Promise<MessageAttachment | null> {
     if (item.isAttachment() && item.attachmentContentType === 'text/html') await loadTableItemFields([item]);
-    if (!isTableAttachment(item)) return toMessageAttachment(item);
+    if (!isTableAttachment(item)) {
+        if (item.isAnnotation?.()) {
+            await Zotero.Items.loadDataTypes([item], ['annotation', 'annotationDeferred']);
+            if (item.parentID && annotationPageNumber(item.annotationPosition) == null) {
+                await getParentItemAsync(item);
+            }
+        }
+        const attachment = toMessageAttachment(item);
+        if (attachment?.type === 'annotation') {
+            const page = pdfPageFromIndex(attachment.position?.page_index);
+            if (page && attachment.parent_key) {
+                const printed = (await labelsFor({
+                    library_id: attachment.library_id, library_ref: attachment.library_ref, zotero_key: attachment.parent_key,
+                }))?.[page - 1];
+                if (printed) attachment.printed_page_label = printed;
+            }
+        }
+        return attachment;
+    }
     const libraryRef = libraryRefForLibraryID(item.libraryID);
     if (!libraryRef) throw new Error('Table library unavailable.');
     const key = `${libraryRef}-${item.key}`;
@@ -49,7 +70,9 @@ export function toAnnotation(item: Zotero.Item): Annotation | null {
         page_index: position_parsed.pageIndex,
         rects: position_parsed.rects,
     }
-    // return Annotation object
+    const marker = position.page_index == null
+        ? safeStub(() => epubAnnotationPageLabel(item.parentItem || null, item.annotationPageLabel))
+        : undefined;
     return {
         library_id: item.libraryID,
         zotero_key: item.key,
@@ -59,7 +82,7 @@ export function toAnnotation(item: Zotero.Item): Annotation | null {
         ...(item.annotationText && { text: item.annotationText }),
         ...(item.annotationComment && { comment: item.annotationComment }),
         color: item.annotationColor,
-        page_label: item.annotationPageLabel,
+        ...(marker && { page_label: marker, printed_page_label: marker }),
         position: position,
         date_modified: Zotero.Date.sqlToISO8601(item.dateModified), // Convert UTC SQL datetime format to ISO string
     } as Annotation;
@@ -165,9 +188,17 @@ export function toQuoteAttachment(
         source: { library_id: item.libraryID, library_ref, zotero_key: item.key },
         text: selection.text,
         ...(kind === 'pdf' && selection.page && { page: selection.page }),
-        ...(selection.page_label && { page_label: selection.page_label }),
+        ...(kind !== 'pdf' && selection.page_label && { page_label: selection.page_label }),
         ...(selection.position && (kind === 'pdf') === ('pageIndex' in selection.position) && { position: selection.position }),
         attachment: safeStub(() => serializeAttachmentStub(item, kind)),
         parent_item: safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined),
     };
+}
+
+/** Resolve the first PDF page against this request's source, even for a restored draft. */
+export async function withPrintedQuoteLabel(quote: QuoteAttachment, labelsFor: PrintedPageLookup): Promise<QuoteAttachment> {
+    if (quote.content_kind !== 'pdf') return quote;
+    const { page_label, printed_page_label, ...physical } = quote;
+    const printed = quote.page && (await labelsFor(quote.source))?.[quote.page - 1];
+    return printed ? { ...physical, printed_page_label: printed } : physical;
 }

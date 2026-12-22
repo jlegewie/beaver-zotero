@@ -11,7 +11,7 @@
  */
 
 import { itemLinkExportHref } from "../identity/itemLinks";
-import { rowReference } from "./tableCitations";
+import { citationForEvidence, rowReference } from "./tableCitations";
 import {
     cellValueText,
     IDENTIFIER_COLUMN_ID,
@@ -185,6 +185,8 @@ export interface ExportPassage {
     quote: string;
     /** 1-based page, when the passage names one. */
     page?: number;
+    /** Printed label for that physical PDF page, when known. */
+    pageLabel?: string;
     /** The caption and header rows of the table the quote sits in. */
     context?: string;
 }
@@ -213,11 +215,20 @@ export function exportCellDetails(
             const cell = row.cells[column.id];
             if (cell?.outcome !== "answered" && cell?.outcome !== "not_reported") continue;
             const reasoning = cell.reasoning?.trim() || undefined;
-            const passages = (cell.evidence ?? []).map((evidence) => ({
-                quote: evidence.quote,
-                ...(evidence.page !== undefined ? { page: evidence.page + 1 } : {}),
-                ...(evidence.context ? { context: evidence.context } : {}),
-            }));
+            const passages = (cell.evidence ?? []).map((evidence) => {
+                // A locator alone can also name an EPUB section. Only infer
+                // its PDF page when the evidence includes PDF page metadata.
+                const page = evidence.page != null
+                    ? evidence.page + 1
+                    : evidence.cited_pages && citationForEvidence(row, evidence, { omitId: true })?.pages?.[0];
+                const pageLabel = evidence.cited_pages?.find(p => p.page_number === page)?.page_label?.trim();
+                return {
+                    quote: evidence.quote,
+                    ...(page && { page }),
+                    ...(pageLabel && { pageLabel }),
+                    ...(evidence.context && { context: evidence.context }),
+                };
+            });
             if (!reasoning && !passages.length) continue;
             details.push({
                 row,
