@@ -10,6 +10,8 @@ export type PopupMessageType = 'info' | 'warning' | 'error' | 'version_update' |
 export interface PopupMessageFeature {
     title: string;
     description?: string;
+    /** A short label beside the title, such as the plan the feature needs. */
+    badge?: string;
 }
 
 export interface PopupMessageButton {
@@ -55,6 +57,11 @@ export interface PopupMessage {
     duration?: number; // Duration in milliseconds, defaults to POPUP_MESSAGE_DURATION
     /** Optional action button displayed at the bottom of the message */
     button?: PopupMessageButton;
+    /**
+     * The chat the message is about. It closes once its window shows another
+     * chat, unless it offers an action (`button`) (`closeOtherChatNoticesAtom`).
+     */
+    chatId?: string;
     /** @deprecated Use steps for new version messages */
     featureList?: PopupMessageFeature[];
     learnMoreUrl?: string;

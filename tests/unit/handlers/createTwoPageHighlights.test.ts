@@ -64,7 +64,7 @@ class MockAnnotationItem {
   annotationPageLabel?: string;
   annotationSortIndex?: string;
   annotationText?: string;
-  saveTx = vi.fn(async () => {
+  saveTx = vi.fn(async (_options?: { notifierQueue?: unknown }) => {
     savedItems.push(this);
   });
   addTag = vi.fn();
@@ -128,6 +128,7 @@ describe("two-page PDF highlights", () => {
       Attachments: { LINK_MODE_LINKED_URL: 3 },
       DB: { inTransaction: () => false },
       Prefs: { get: vi.fn() },
+      Notifier: previousZotero.Notifier,
       Beaver: {
         documentCache: {
           getMetadata: vi.fn(async () => ({
@@ -174,6 +175,29 @@ describe("two-page PDF highlights", () => {
       }),
     ]);
     expect(response.result_data.failed).toEqual([]);
+  });
+
+  it("saves each highlight in its own write and notifies observers once for the batch", async () => {
+    const data = actionData([location(4)]);
+    data.items.push(
+      { ...data.items[0], index: 1, client_item_id: "client-1", page_locations: [location(6)] },
+      // Fails on its own (three pages), between the two that are written.
+      { ...data.items[0], index: 2, client_item_id: "client-2", page_locations: [location(4), location(5), location(6)] },
+    );
+    [data.items[1], data.items[2]] = [data.items[2], data.items[1]];
+
+    const response = await executeCreateHighlightAnnotationsAction(request(data), timeoutContext());
+
+    expect(response.result_data.created.map((row: any) => row.client_item_id)).toEqual(["client-0", "client-1"]);
+    expect(response.result_data.failed.map((row: any) => row.client_item_id)).toEqual(["client-2"]);
+    expect(savedItems).toHaveLength(2);
+    const queues = savedItems.map((saved) => saved.saveTx.mock.calls[0][0]!.notifierQueue);
+    expect(queues[0]).toBeInstanceOf(Zotero.Notifier.Queue);
+    expect(queues[1]).toBeInstanceOf(Zotero.Notifier.Queue);
+    expect(Zotero.Notifier.commit).toHaveBeenCalledOnce();
+    expect(Zotero.Notifier.commit).toHaveBeenCalledWith(queues);
+    expect(vi.mocked(Zotero.Notifier.commit).mock.invocationCallOrder[0])
+      .toBeGreaterThan(savedItems[1].saveTx.mock.invocationCallOrder[0]);
   });
 
   it("writes an underline with the same placement when the action asks for one", async () => {

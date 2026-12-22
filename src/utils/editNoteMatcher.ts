@@ -51,10 +51,11 @@
 
 import {
     countOccurrences,
+    normalizeNoteHtml,
     type SimplificationMetadata,
 } from './noteHtmlSimplifier';
 import { classifyMathAnchorOccurrences } from './noteMathAnchors';
-import { stripNoteWrapperDiv } from './noteWrapper';
+import { rebuildDataCitationItems, stripNoteWrapperDiv } from './noteWrapper';
 import {
     expandToRawHtml,
     type ExternalRefContext,
@@ -1463,7 +1464,7 @@ function preserveMathInsertAnchor(input: MatchInput, result: MatchResult): Match
  * Whether `html` is one or more whole list items with nothing but ASCII
  * whitespace between them (an item may hold anything, nested lists included).
  */
-function isListItemsOnly(html: string): boolean {
+export function isListItemsOnly(html: string): boolean {
     const open: string[] = [];
     let items = 0;
     let last = 0;
@@ -1482,6 +1483,106 @@ function isListItemsOnly(html: string): boolean {
         last = m.index! + m[0].length;
     }
     return !open.length && items > 0 && !/[^\t\n\f\r ]/.test(html.substring(last));
+}
+
+/** The complete adjacent item or list boundary, if the stored context reaches it. */
+function listNeighbor(context: string, left: boolean): string | undefined {
+    const html = left ? context.trimEnd() : context.trimStart();
+    const edge = left ? /<[ou]l\b[^<>]*>$/i : /^<\/[ou]l>/i;
+    const boundary = html.match(edge);
+    if (boundary) return boundary[0];
+
+    // A nested list belongs to its parent item. Walk outwards until a whole
+    // sibling is enclosed, ignoring any more distant edits in the context.
+    const tags = [...html.matchAll(/<\/?li\b[^<>]*>/gi)];
+    if (left) tags.reverse();
+    let depth = 0;
+    for (const tag of tags) {
+        depth += tag[0].startsWith('</') === left ? 1 : -1;
+        if (depth < 0) break;
+        if (depth === 0) {
+            const item = left ? html.slice(tag.index) : html.slice(0, tag.index! + tag[0].length);
+            return isListItemsOnly(item) ? item : undefined;
+        }
+    }
+    return undefined;
+}
+
+/** Match the recorded and editor-saved spellings without rewriting the live note. */
+export function findSavedListInsertion(
+    html: string, inserted: string, before: string, after: string, operation: 'insert_before' | 'insert_after',
+    citationItems: Parameters<typeof rebuildDataCitationItems>[1],
+): { start: number; end: number } | 'already-undone' | null {
+    function savedForm(raw: string): string {
+        if (!/^<li\b/i.test(raw)) return raw;
+        const wrapped = `<div data-schema-version="9"><ul>${raw}</ul></div>`;
+        const note = raw.includes('data-citation=') ? rebuildDataCitationItems(wrapped, citationItems) : wrapped;
+        const list = stripNoteWrapperDiv(normalizeNoteHtml(note)).trim();
+        const saved = list.slice(4, -5).trim();
+        return list.startsWith('<ul>') && list.endsWith('</ul>') && isListItemsOnly(saved) ? saved : raw;
+    }
+
+    const raw = inserted.trim();
+    const saved = savedForm(raw);
+    const payloads = raw === saved ? [raw] : [raw, saved];
+
+    // An identical neighbor can masquerade as the insertion on retry. In
+    // that case anchor the whole run through the first distinct sibling or
+    // list edge, refusing if the recorded context ends before we reach it.
+    function anchors(context: string, left: boolean): string[] {
+        const source = left ? context.trimEnd() : context.trimStart();
+        let rest = source;
+        let normalized = '';
+        while (rest) {
+            const item = listNeighbor(rest, left);
+            if (!item) break;
+            const form = savedForm(item);
+            normalized = left ? form + '\n' + normalized : normalized + '\n' + form;
+            const offset = left ? rest.length - item.length : source.length - rest.length + item.length;
+            if (!(left ? saved.endsWith(form) : saved.startsWith(form))) {
+                const original = left ? source.slice(offset) : source.slice(0, offset);
+                return [...new Set([original, normalized.trim()])];
+            }
+            rest = left ? source.slice(0, offset).trimEnd() : source.slice(offset).trimStart();
+        }
+        return [];
+    }
+
+    function skipGap(at: number): number {
+        while (at < html.length && /[\t\n\f\r ]/.test(html[at])) at++;
+        return at;
+    }
+
+    const leftItems = anchors(before, true);
+    const rightItems = anchors(after, false);
+    const leadingSpace = inserted.length - inserted.trimStart().length;
+    let match: { start: number; end: number } | undefined;
+    let seams = 0;
+    for (const previous of leftItems) {
+        for (let pos = html.indexOf(previous); pos !== -1; pos = html.indexOf(previous, pos + 1)) {
+            const gap = pos + previous.length;
+            const start = skipGap(gap);
+            if (rightItems.some(next => html.startsWith(next, start))) seams++;
+            for (const payload of payloads) {
+                if (!html.startsWith(payload, start)) continue;
+                const end = start + payload.length;
+                const nextStart = skipGap(end);
+                if (!rightItems.some(next => html.startsWith(next, nextStart))) continue;
+
+                // Remove exactly the injected bytes before save. After save
+                // keep one separator between the restored siblings.
+                if (match) return null;
+                const rawStart = start - leadingSpace;
+                if (payload === raw && rawStart >= gap && html.startsWith(inserted, rawStart)) {
+                    match = { start: rawStart, end: rawStart + inserted.length };
+                } else {
+                    match = operation === 'insert_after' ? { start: gap, end } : { start, end: nextStart };
+                }
+            }
+        }
+    }
+    if (match) return seams === 0 ? match : null;
+    return seams === 1 ? 'already-undone' : null;
 }
 
 /**

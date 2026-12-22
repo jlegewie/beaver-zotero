@@ -30,6 +30,15 @@ import { findLibraryTag, removeTagFromLibrary } from '../../../utils/zoteroTags'
 import { checkAborted, TimeoutContext } from '../timeout';
 import { getDeferredToolPreference, validateLibraryAccess } from '../utils';
 import { actionError, resolveActionWriteLibrary, toExecuteResponse } from './actionExecution';
+import { rethrowWithDatabaseError, throwIfZoteroDatabaseError, validateWithDatabaseErrors } from './zoteroDatabaseError';
+import { TABLE_TAG } from '../../artifacts/tableItemIdentity';
+
+/**
+ * Every Beaver table carries this tag; without it a table drops out of the
+ * Tables list. Refused at validation and again at apply, for saved proposals.
+ */
+const PROTECTED_TABLE_TAG_MESSAGE =
+    `'${TABLE_TAG}' marks Beaver's research tables, so it cannot be renamed or deleted. Leave this tag as it is.`;
 
 // Safety cap: if a tag is on more than this many items, refuse to snapshot the
 // set so we don't balloon proposed_data. The agent can still perform the op
@@ -218,7 +227,9 @@ function formatSuggestions(suggestions: string[]): string {
 }
 
 
-export async function validateManageTagsAction(
+export const validateManageTagsAction = validateWithDatabaseErrors(validateManageTags);
+
+async function validateManageTags(
     request: ActionValidateRequest
 ): Promise<WSAgentActionValidateResponse> {
     const { action, name: rawName, new_name: rawNewName, library_id: rawLibraryId, library_ref, library_name } = request.action_data as {
@@ -302,6 +313,7 @@ export async function validateManageTagsAction(
     try {
         resolution = await resolveTagByName(name, libraryID);
     } catch (e) {
+        throwIfZoteroDatabaseError(e);
         logger(`validateManageTagsAction: resolveTagByName threw: ${e}`, 1);
         return {
             type: 'agent_action_validate_response',
@@ -325,6 +337,16 @@ export async function validateManageTagsAction(
     }
     const tagID = resolution.tagID;
     const resolvedName = resolution.resolvedName;
+    if (resolvedName === TABLE_TAG) {
+        return {
+            type: 'agent_action_validate_response',
+            request_id: request.request_id,
+            valid: false,
+            error: PROTECTED_TABLE_TAG_MESSAGE,
+            error_code: 'protected_tag',
+            preference: 'always_ask',
+        };
+    }
     if (resolution.source === 'cache_rebuilt') {
         logger(`manage_tags: cache desync repaired for '${name}' in library ${libraryID} (Zotero.Tags.init rebuilt, tagID=${tagID})`, 1);
     } else if (resolution.source === 'normalized') {
@@ -368,6 +390,7 @@ export async function validateManageTagsAction(
         try {
             isMerge = (await findLibraryTag(libraryID, newName)).inLibrary;
         } catch (e) {
+            throwIfZoteroDatabaseError(e);
             logger(`validateManageTagsAction: target tag lookup failed: ${e}`, 1);
             return {
                 type: 'agent_action_validate_response',
@@ -492,6 +515,9 @@ export async function applyManageTags(
     } else if (resolution.tagID !== null && resolution.source === 'normalized') {
         logger(`applyManageTags: auto-resolved tag '${name}' → '${resolvedName}' in library ${resolvedLibraryId} (tagID=${tagID})`, 1);
     }
+    if (tagID !== null && resolvedName === TABLE_TAG) {
+        throw actionError('protected_tag', PROTECTED_TABLE_TAG_MESSAGE);
+    }
     await hooks.assertUnchanged?.(resolvedLibraryId, tagID);
 
     // Snapshot items as numeric ID -> portable ID; empty when the lookup failed.
@@ -574,5 +600,5 @@ export async function executeManageTagsAction(
     ctx: TimeoutContext,
 ): Promise<WSAgentActionExecuteResponse> {
     return toExecuteResponse(request.request_id, 'executeManageTagsAction',
-        () => applyManageTags(request.action_data as ManageTagsProposedData, ctx));
+        () => applyManageTags(request.action_data as ManageTagsProposedData, ctx).catch(rethrowWithDatabaseError));
 }

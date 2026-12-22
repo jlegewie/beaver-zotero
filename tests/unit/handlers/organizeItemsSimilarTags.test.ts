@@ -4,6 +4,7 @@
  * hyphens, plural ending). Advisory, so it must never block or alter the write.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
 
 vi.mock('../../../react/store', () => ({
     store: { get: vi.fn(() => [1]) },
@@ -24,7 +25,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
 }));
 
 import { executeOrganizeItemsAction } from '../../../src/services/agentDataProvider/actions/organizeItems';
-import { similarTagKey } from '../../../src/services/agentDataProvider/actions/similarTags';
+import { similarExistingTags, similarTagKey } from '../../../src/services/agentDataProvider/actions/similarTags';
 import type { TimeoutContext } from '../../../src/services/agentDataProvider/timeout';
 import type { WSAgentActionExecuteRequest } from '@beaver/agent-core/protocol/agentProtocol';
 
@@ -63,21 +64,32 @@ function buildRequest(actionData: Record<string, any>): WSAgentActionExecuteRequ
     } as unknown as WSAgentActionExecuteRequest;
 }
 
+/** How a fake library uses a tag: distinct items carrying it, and whether any carries it as manual. */
+type FakeUsage = { items: number; manual: boolean };
+
 /**
- * Answers the two queries the check makes: names on items of one library, and
- * every name in the global tags table.
+ * Answers the three queries the check makes: names on items of one library,
+ * every name in the global tags table, and the usage of candidate names in
+ * one library. `usage` overrides the default (one item, manual tag) by name.
  */
-function fakeTagQueries(libraryTags: Record<number, string[]>, otherNames: string[] = []) {
+function fakeTagQueries(
+    libraryTags: Record<number, string[]>,
+    otherNames: string[] = [],
+    usage: Record<string, FakeUsage> = {},
+) {
     return vi.fn(async (sql: string, params: any[], opts: { onRow: (row: any) => void }) => {
-        const row = (name: string) => ({ getResultByIndex: () => name });
+        const row = (...values: unknown[]) => ({ getResultByIndex: (index: number) => values[index] });
         if (sql.trim() === 'SELECT name FROM tags') {
             const all = new Set([...Object.values(libraryTags).flat(), ...otherNames]);
             for (const name of all) opts.onRow(row(name));
             return;
         }
         const [libraryID, ...names] = params;
+        const grouped = sql.includes('GROUP BY');
         for (const name of new Set(names)) {
-            if ((libraryTags[libraryID] ?? []).includes(name)) opts.onRow(row(name));
+            if (!(libraryTags[libraryID] ?? []).includes(name)) continue;
+            const { items, manual } = usage[name] ?? { items: 1, manual: true };
+            opts.onRow(grouped ? row(name, items, manual ? 1 : 0) : row(name));
         }
     });
 }
@@ -102,6 +114,32 @@ describe('similarTagKey', () => {
     });
 });
 
+describe('similarExistingTags existing_details', () => {
+    beforeEach(() => {
+        (globalThis as any).Zotero = { Libraries: { userLibraryID: 1 }, Groups: { getGroupIDFromLibraryID: () => false } };
+    });
+
+    it('omits the details when the usage of a reported spelling is unknown', () => {
+        const snapshot = {
+            existing: new Set<string>(),
+            similar: new Map([[similarTagKey('ethics'), ['Ethics', 'ETHICS']]]),
+            usage: new Map([['Ethics', { items: 4, automatic: true }]]),
+        };
+
+        const report = similarExistingTags(new Map([[1, new Set(['ethics'])]]), new Map([[1, snapshot]]), []);
+
+        expect(report).toEqual([{ tag: 'ethics', library_ref: 'u', existing: ['Ethics', 'ETHICS'] }]);
+    });
+
+    it('omits the details for a snapshot without usage', () => {
+        const snapshot = { existing: new Set<string>(), similar: new Map([[similarTagKey('ethics'), ['Ethics']]]) };
+
+        const report = similarExistingTags(new Map([[1, new Set(['ethics'])]]), new Map([[1, snapshot]]), []);
+
+        expect(report).toEqual([{ tag: 'ethics', library_ref: 'u', existing: ['Ethics'] }]);
+    });
+});
+
 describe('executeOrganizeItemsAction similar_existing_tags', () => {
     let previousZotero: any;
     let items: Record<string, ReturnType<typeof makeItem>>;
@@ -119,6 +157,7 @@ describe('executeOrganizeItemsAction similar_existing_tags', () => {
             },
             Collections: { get: vi.fn(() => null), getByLibraryAndKey: vi.fn(() => null) },
             Items: {
+                loadDataTypes: vi.fn(async () => undefined),
                 getByLibraryAndKeyAsync: vi.fn((_lib: number, key: string) => items[key] ?? null),
             },
             DB: {
@@ -150,8 +189,18 @@ describe('executeOrganizeItemsAction similar_existing_tags', () => {
         expect(response.success).toBe(true);
         expect(items.AAAAAAAA.state.tags).toEqual(['machine learning', 'ethics']);
         expect(response.result_data?.similar_existing_tags).toEqual([
-            { tag: 'machine learning', library_ref: 'u', existing: ['Machine Learning'] },
-            { tag: 'ethics', library_ref: 'u', existing: ['Ethics'] },
+            {
+                tag: 'machine learning',
+                library_ref: 'u',
+                existing: ['Machine Learning'],
+                existing_details: [{ name: 'Machine Learning', items: 1, automatic: false }],
+            },
+            {
+                tag: 'ethics',
+                library_ref: 'u',
+                existing: ['Ethics'],
+                existing_details: [{ name: 'Ethics', items: 1, automatic: false }],
+            },
         ]);
     });
 
@@ -193,13 +242,123 @@ describe('executeOrganizeItemsAction similar_existing_tags', () => {
         );
 
         expect(response.result_data?.similar_existing_tags).toEqual([
-            { tag: 'sandwich panel', library_ref: 'g42', existing: ['Sandwich panels'] },
+            {
+                tag: 'sandwich panel',
+                library_ref: 'g42',
+                existing: ['Sandwich panels'],
+                existing_details: [{ name: 'Sandwich panels', items: 1, automatic: false }],
+            },
         ]);
     });
 
-    it('does not flag a replacement that removes the old spelling in the same call', async () => {
+    it('ignores trashed items when reporting similar spellings, counts and automatic status', async ({ onTestFinished }) => {
+        const db = new MockDBConnection();
+        onTestFinished(() => db.closeDatabase());
+        db.getRawDB().exec(`
+            CREATE TABLE items (itemID INTEGER PRIMARY KEY, libraryID INTEGER);
+            CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+            CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE itemTags (itemID INTEGER, tagID INTEGER, type INTEGER);
+            INSERT INTO items VALUES (1, 1), (2, 1);
+            INSERT INTO deletedItems VALUES (2);
+            INSERT INTO tags VALUES (1, 'Ethics'), (2, 'ETHICS');
+            INSERT INTO itemTags VALUES (1, 1, 1), (2, 1, 0), (2, 2, 0);
+        `);
+        installZotero(db.queryAsync.bind(db));
+        items.AAAAAAAA = makeItem('AAAAAAAA', []);
+
+        const response = await executeOrganizeItemsAction(
+            buildRequest({ item_ids: ['u-AAAAAAAA'], tags: { add: ['ethics'] } }),
+            timeoutCtx(),
+        );
+
+        expect(response.result_data?.similar_existing_tags).toEqual([{
+            tag: 'ethics',
+            library_ref: 'u',
+            existing: ['Ethics'],
+            existing_details: [{ name: 'Ethics', items: 1, automatic: true }],
+        }]);
+    });
+
+    it('says how many items carry each existing spelling and whether it is only an imported tag', async () => {
+        // An imported keyword, a spelling the user typed, and one that is
+        // imported on some items but typed on another.
+        installZotero(fakeTagQueries(
+            { 1: ['RNA processing', 'RNA-processing', 'RNA Processing'] },
+            [],
+            {
+                'RNA processing': { items: 12, manual: false },
+                'RNA-processing': { items: 2, manual: true },
+                'RNA Processing': { items: 5, manual: true },
+            },
+        ));
+        items.AAAAAAAA = makeItem('AAAAAAAA', []);
+
+        const response = await executeOrganizeItemsAction(
+            buildRequest({ item_ids: ['u-AAAAAAAA'], tags: { add: ['rna processing'] } }),
+            timeoutCtx(),
+        );
+
+        expect(response.success).toBe(true);
+        const [entry] = response.result_data?.similar_existing_tags ?? [];
+        expect(entry.existing).toEqual(['RNA processing', 'RNA-processing', 'RNA Processing']);
+        // Same names, same order as `existing`.
+        expect(entry.existing_details?.map(detail => detail.name)).toEqual(entry.existing);
+        expect(Object.fromEntries(entry.existing_details!.map(({ name, ...rest }) => [name, rest]))).toEqual({
+            'RNA processing': { items: 12, automatic: true },
+            'RNA-processing': { items: 2, automatic: false },
+            'RNA Processing': { items: 5, automatic: false },
+        });
+    });
+
+    it('keeps a late manual spelling ahead of automatic ones when only three fit', async () => {
+        const spellings = ['Gut microbiome', 'gut-microbiome', 'gut_microbiome', 'Gut Microbiome', 'GUT MICROBIOME'];
+        installZotero(fakeTagQueries({ 1: spellings }, [], {
+            'gut-microbiome': { items: 3, manual: false },
+            'gut_microbiome': { items: 2, manual: false },
+            'Gut Microbiome': { items: 7, manual: false },
+        }));
+        items.AAAAAAAA = makeItem('AAAAAAAA', ['Gut microbiome']);
+
+        const response = await executeOrganizeItemsAction(
+            buildRequest({
+                item_ids: ['u-AAAAAAAA'],
+                tags: { add: ['gut microbiome'], remove: ['Gut microbiome'] },
+            }),
+            timeoutCtx(),
+        );
+
+        const [entry] = response.result_data?.similar_existing_tags ?? [];
+        expect(entry.existing).toEqual(['GUT MICROBIOME', 'gut-microbiome', 'gut_microbiome']);
+        expect(entry.existing_details).toEqual([
+            { name: 'GUT MICROBIOME', items: 1, automatic: false },
+            { name: 'gut-microbiome', items: 3, automatic: true },
+            { name: 'gut_microbiome', items: 2, automatic: true },
+        ]);
+    });
+
+    it.each([10, 11])('prioritizes manual matches only on overflow with %i new tags', async (count) => {
+        const imported = Array.from({ length: count - 1 }, (_, i) => `Topic ${i}`);
+        const added = [...imported.map(name => name.toLowerCase()), 'ethics'];
+        installZotero(fakeTagQueries({ 1: [...imported, 'Ethics', 'ETHICS'] }, [], {
+            ...Object.fromEntries(imported.map(name => [name, { items: 1, manual: false }])),
+            Ethics: { items: 2, manual: false },
+        }));
+        items.AAAAAAAA = makeItem('AAAAAAAA', []);
+
+        const response = await executeOrganizeItemsAction(
+            buildRequest({ item_ids: ['u-AAAAAAAA'], tags: { add: added } }),
+            timeoutCtx(),
+        );
+
+        const report = response.result_data?.similar_existing_tags ?? [];
+        expect(report.map(entry => entry.tag)).toEqual(count === 10 ? added : ['ethics', ...added.slice(0, 9)]);
+        expect(report.find(entry => entry.tag === 'ethics')?.existing).toEqual(['Ethics', 'ETHICS']);
+    });
+
+    it.each([true, false])('honors a legacy replacement even for a no-op removal (present: %s)', async (present) => {
         installZotero(fakeTagQueries({ 1: ['Machine Learning'] }));
-        items.AAAAAAAA = makeItem('AAAAAAAA', ['Machine Learning']);
+        items.AAAAAAAA = makeItem('AAAAAAAA', present ? ['Machine Learning'] : []);
 
         const response = await executeOrganizeItemsAction(
             buildRequest({
@@ -247,6 +406,7 @@ describe('executeOrganizeItemsAction tags_created', () => {
             },
             Collections: { get: vi.fn(() => null), getByLibraryAndKey: vi.fn(() => null) },
             Items: {
+                loadDataTypes: vi.fn(async () => undefined),
                 getByLibraryAndKeyAsync: vi.fn((_lib: number, key: string) => items[key] ?? null),
             },
             DB: {

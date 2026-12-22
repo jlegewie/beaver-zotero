@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { cloudConsentAtom, hasOcrAccessAtom, hasSearchIndexAccessAtom } from '../../atoms/profile';
+import { cloudConsentAtom, hasSearchIndexAccessAtom, ocrMaxPagesAtom, ocrOnReadStateAtom } from '../../atoms/profile';
+import OcrSettingsRow from './OcrSettingsRow';
 import {
     backgroundProcessingStatusAtom,
     type BackgroundProcessingStatus,
@@ -190,19 +191,15 @@ const CachedTextRow: React.FC<{ processing: boolean; onRebuild: () => void }> = 
  */
 function describeSetting(
     hasSearchAccess: boolean,
-    hasOcrAccess: boolean,
     locked: boolean,
 ): { title: string; description: string } {
     const title = hasSearchAccess ? 'Keep Full-Text Search Up to Date' : 'Process Files in the Background';
     if (!locked) {
         return { title, description: 'Process files ahead of time while your computer is idle for faster responses.' };
     }
-    const features = [hasSearchAccess && 'full-text search', hasOcrAccess && 'OCR']
-        .filter((feature): feature is string => Boolean(feature))
-        .join(' and ');
     return {
         title,
-        description: `Beaver reads new and changed files while your computer is idle. Required for ${features}.`,
+        description: 'Beaver reads new and changed files while your computer is idle. Required for full-text search.',
     };
 }
 
@@ -247,10 +244,12 @@ const MetadataIndexProblemRow: React.FC<{ indexState: EmbeddingIndexState }> = (
 
 export default function BackgroundProcessingSection(): React.ReactElement | null {
     const consent = useAtomValue(cloudConsentAtom);
-    const hasOcrAccess = useAtomValue(hasOcrAccessAtom);
     const hasSearchAccess = useAtomValue(hasSearchIndexAccessAtom);
-    const cloudRequired = hasOcrAccess || hasSearchAccess;
-    const locked = cloudRequired && consent === 'accepted';
+    // Background OCR is off: scans are read with OCR when a read needs them.
+    const hasOcrAccess = false;
+    const ocrOnRead = useAtomValue(ocrOnReadStateAtom);
+    const ocrMaxPages = useAtomValue(ocrMaxPagesAtom);
+    const locked = hasSearchAccess && consent === 'accepted';
     const snapshot = useAtomValue(backgroundProcessingStatusAtom);
     // Entitlements may change before the next status snapshot arrives.
     const status = hasSearchAccess ? snapshot : {
@@ -357,7 +356,7 @@ export default function BackgroundProcessingSection(): React.ReactElement | null
         && status.coverage?.namespace_exists === true
         && indexIssueCount === 0;
     const metadataProblem = hasMetadataIndexProblem(indexState);
-    const setting = describeSetting(hasSearchAccess, hasOcrAccess, locked);
+    const setting = describeSetting(hasSearchAccess, locked);
     const sentence = describeStatus(status, { searchIndexUpToDate });
     const showStatus = enabled || (status.worker?.inFlight ?? 0) > 0;
     const canRestoreCache = enabled
@@ -379,6 +378,7 @@ export default function BackgroundProcessingSection(): React.ReactElement | null
 
     return (
         <>
+            <OcrSettingsRow />
             <SectionLabel>Background Processing</SectionLabel>
             <SettingsGroup>
                 <SettingsRow
@@ -421,6 +421,8 @@ export default function BackgroundProcessingSection(): React.ReactElement | null
                         key={group.reason}
                         group={group}
                         hasOcrAccess={hasOcrAccess}
+                        ocrOnRead={ocrOnRead}
+                        ocrMaxPages={ocrMaxPages}
                         hasSearchAccess={hasSearchAccess}
                         issuesUpdatedAt={status.issuesUpdatedAt}
                         hasBorder

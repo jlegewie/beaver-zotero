@@ -5,9 +5,8 @@ import {
 } from "../../helpers/zoteroAvailability";
 import { post } from "../../helpers/zoteroHttpClient";
 import {
-    getExcludedLibraries,
     setExcludedLibraries,
-    restoreExcludedLibraries,
+    resetExcludedLibraries,
 } from "../../helpers/cacheInspector";
 
 const libraryRef = process.env.BEAVER_TEST_TABLE_LIBRARY_REF || "u";
@@ -214,7 +213,6 @@ describe("portable artifact provider in Zotero", () => {
     });
     it("refuses excluded tables and sources while preserving local snapshot opening", async (ctx) => {
         skipIfNoZotero(ctx, available);
-        const original = await getExcludedLibraries();
         try {
             expect(await setExcludedLibraries([created.zotero_item.library_id])).toMatchObject({ ok: true });
             const refused = await call("read");
@@ -233,7 +231,7 @@ describe("portable artifact provider in Zotero", () => {
             expect(listed.items[0]).not.toHaveProperty("title");
             expect(await post("/beaver/test/open-stored-table", at())).toMatchObject({ ok: true });
         } finally {
-            await restoreExcludedLibraries(original.excluded_libraries);
+            await resetExcludedLibraries();
         }
     });
 });

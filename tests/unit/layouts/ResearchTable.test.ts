@@ -468,12 +468,13 @@ describe("a page tag's passage card", () => {
 describe('pinned columns', () => {
     it('pins the rail and Paper column only while the grid has as much room again beside them', () => {
         let width = 1000;
-        let resized: (() => void) | undefined;
+        // Every observer the table makes (the grid's and the toolbar's).
+        const resized: Array<() => void> = [];
         const win = window as unknown as { ResizeObserver?: unknown };
         const originalObserver = win.ResizeObserver;
         win.ResizeObserver = class {
             constructor(callback: () => void) {
-                resized = callback;
+                resized.push(callback);
             }
             observe() {}
             disconnect() {}
@@ -498,7 +499,7 @@ describe('pinned columns', () => {
             expect(scroller.hasAttribute('data-pinned')).toBe(true);
             // 700 px is less than twice the pinned 360 px: nothing stays put.
             width = 700;
-            act(() => resized?.());
+            act(() => resized.forEach((callback) => callback()));
             expect(scroller.hasAttribute('data-pinned')).toBe(false);
         } finally {
             win.ResizeObserver = originalObserver;
@@ -509,13 +510,14 @@ describe('pinned columns', () => {
 
     it('keeps rows scrolled into view below the sticky header as its height changes', () => {
         let headHeight = 64;
-        let resized: (() => void) | undefined;
+        // Every observer the table makes (the grid's and the toolbar's).
+        const resized: Array<() => void> = [];
         const observed: Element[] = [];
         const win = window as unknown as { ResizeObserver?: unknown };
         const originalObserver = win.ResizeObserver;
         win.ResizeObserver = class {
             constructor(callback: () => void) {
-                resized = callback;
+                resized.push(callback);
             }
             observe(target: Element) {
                 observed.push(target);
@@ -536,7 +538,7 @@ describe('pinned columns', () => {
             // Wrapped column descriptions make the header taller.
             expect(observed).toContain(container!.querySelector('thead'));
             headHeight = 88;
-            act(() => resized?.());
+            act(() => resized.forEach((callback) => callback()));
             expect(scroller.style.scrollPaddingTop).toBe('88px');
         } finally {
             win.ResizeObserver = originalObserver;
@@ -941,16 +943,16 @@ describe('structural edit controls', () => {
         expect(header.classList.contains('rt-th-menu-open')).toBe(false);
     });
 
-    it('hides a column from its menu and shows it again from the toolbar', () => {
+    it('hides a column from its menu and shows it again from the toolbar', async () => {
         mount();
         click(container!.querySelector('button[aria-label="Column menu: Amount"]')!);
         click(menuItem('Hide column')!);
         expect(container!.querySelector('th[data-column-id="amount"]')).toBeNull();
-        click(container!.querySelector('.rt-hidden-columns')!);
+        await act(async () => container!.querySelector<HTMLButtonElement>('.rt-hidden-columns')!.click());
         expect(container!.querySelector('th[data-column-id="amount"]')).not.toBeNull();
     });
 
-    it('opens the sources popover from the chip and closes it on Escape', () => {
+    it('opens the sources popover from the chip and closes it on Escape', async () => {
         mount({ editing: { renderSources: (close) => h('button', { className: 'probe', onClick: close }, 'Inside') } });
         const chip = container!.querySelector<HTMLButtonElement>('.rt-sources-button')!;
         click(chip);
@@ -958,14 +960,14 @@ describe('structural edit controls', () => {
         key(document, { key: 'Escape' });
         expect(container!.querySelector('[aria-label="Sources"]')).toBeNull();
         click(chip);
-        click(container!.querySelector('.probe')!);
+        await act(async () => container!.querySelector<HTMLButtonElement>('.probe')!.click());
         expect(container!.querySelector('[aria-label="Sources"]')).toBeNull();
     });
 
     it('offers + Column in the toolbar, which adds a column like (+)', () => {
         const onAddColumn = vi.fn();
         mount({ editing: { onAddColumn, addItems: h('button', { className: 'probe-items' }, 'Items') } });
-        const toolbar = container!.querySelector('.rt-toolbar-left')!;
+        const toolbar = container!.querySelector('.rt-toolbar-changes')!;
         const button = toolbar.querySelector<HTMLButtonElement>('button.rt-add-column-action')!;
         expect(button.textContent).toBe('Column');
         expect(button.getAttribute('aria-label')).toBe('Add column');
@@ -1003,11 +1005,53 @@ describe('structural edit controls', () => {
         expect(button.parentElement!.title).toBe('This library is read-only.');
     });
 
-    it("adds the new papers from the notice's Add", () => {
-        const onAddNewPapers = vi.fn();
-        mount({ newPapers: { count: 3, sources: 1, sourceName: 'Cash transfers' }, editing: { onAddNewPapers } });
-        click(container!.querySelector('.rt-new-papers-add')!);
-        expect(onAddNewPapers).toHaveBeenCalledTimes(1);
+    it("takes the table's updates in from the notice's Update, unless edits are refused", () => {
+        const onUpdate = vi.fn();
+        mount({ updates: { text: '3 new items · 2 new PDFs', title: 'New items: 3 in “Cash transfers”.', onUpdate }, editing: {} });
+        const notice = container!.querySelector('.rt-updates')!;
+        expect(notice.textContent).toContain('3 new items · 2 new PDFs');
+        click(notice.querySelector('.rt-updates-action')!);
+        expect(onUpdate).toHaveBeenCalledTimes(1);
+        act(() => root!.unmount());
+        mount({ updates: { text: '2 new PDFs', onUpdate }, editing: { disabledReason: 'A fill of this table is running.' } });
+        const action = container!.querySelector<HTMLButtonElement>('.rt-updates-action')!;
+        expect(action.disabled).toBe(true);
+        expect(action.title).toBe('A fill of this table is running.');
+        // While an Update is under way, another waits.
+        act(() => root!.unmount());
+        mount({ updates: { text: '2 new PDFs', onUpdate, busy: true }, editing: {} });
+        const waiting = container!.querySelector<HTMLButtonElement>('.rt-updates-action')!;
+        expect(waiting.disabled).toBe(true);
+        expect(waiting.textContent).toBe('Updating…');
+    });
+
+    it('gives the changes group a row of its own only when the toolbar cannot hold everything in one', () => {
+        const width = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            return { width: this.closest('.rt-toolbar') ? 100 : 0 } as DOMRect;
+        });
+        const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get');
+        try {
+            // Sources chip, notice, + Column, search, sort, row height: 600 px and the gaps.
+            clientWidth.mockReturnValue(2000);
+            mount({ updates: { text: '2 new PDFs', onUpdate: vi.fn() }, editing: { onAddColumn: vi.fn() } });
+            const toolbar = container!.querySelector('.rt-toolbar')!;
+            expect(toolbar.classList.contains('rt-toolbar-stacked')).toBe(false);
+            act(() => root!.unmount());
+            clientWidth.mockReturnValue(400);
+            mount({ updates: { text: '2 new PDFs', onUpdate: vi.fn() }, editing: { onAddColumn: vi.fn() } });
+            expect(container!.querySelector('.rt-toolbar')!.classList.contains('rt-toolbar-stacked')).toBe(true);
+            // The notice and + Column are in the group that moves; search and sort are not.
+            const changes = container!.querySelector('.rt-toolbar-changes')!;
+            expect(changes.querySelector('.rt-updates')).not.toBeNull();
+            expect(changes.querySelector('.rt-add-column-action')).not.toBeNull();
+            // The notice follows the add actions, which keep their place when it comes and goes.
+            const notice = changes.querySelector('.rt-updates')!;
+            expect(changes.querySelector('.rt-add-column-action')!.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(changes.querySelector('.rt-search')).toBeNull();
+        } finally {
+            width.mockRestore();
+            clientWidth.mockRestore();
+        }
     });
 });
 
@@ -1197,7 +1241,7 @@ describe('editing cells and filling from rows and columns', () => {
         });
     });
 
-    it('edits a hidden column\'s cell in the inspector, leaving the column hidden', () => {
+    it('edits a hidden column\'s cell in the inspector, leaving the column hidden', async () => {
         mount({ cellEditing: editing() });
         click(cell('r1', 'amount'));
         act(() => {
@@ -1205,7 +1249,7 @@ describe('editing cells and filling from rows and columns', () => {
         });
         click(menuItem('Hide column')!);
         expect(container!.querySelector('th[data-column-id="amount"]')).toBeNull();
-        click(pencil()!);
+        await act(async () => pencil()!.click());
         expect(container!.querySelector('th[data-column-id="amount"]')).toBeNull();
         expect(inspector()!.querySelector('.rt-cell-editor')).not.toBeNull();
     });
@@ -1233,7 +1277,7 @@ describe('editing cells and filling from rows and columns', () => {
         expect(cellEditing.onChooseDocument).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }));
     });
 
-    it("offers Fill this column with its pending count, and the selection bar's Fill N rows", () => {
+    it("offers Fill this column with its pending count, and the selection bar's Fill N rows", async () => {
         const fill = { onFillRows: vi.fn(), onFillColumn: vi.fn() };
         mount({ fill, editing: { onEditColumn: vi.fn() } });
         click(container!.querySelector('button[aria-label="Column menu: Amount"]')!);
@@ -1243,7 +1287,7 @@ describe('editing cells and filling from rows and columns', () => {
         click(container!.querySelector('tr[data-row-id="r3"] button[aria-label="Select row"]')!);
         const fillRows = container!.querySelector<HTMLButtonElement>('.rt-selection-fill')!;
         expect(fillRows.textContent).toBe('Fill 2 rows');
-        click(fillRows);
+        await act(async () => fillRows.click());
         expect(fill.onFillRows).toHaveBeenCalledWith(['r1', 'r3']);
     });
 
@@ -1352,18 +1396,18 @@ describe('rows the user just added', () => {
         expect(added()).toEqual([]);
     });
 
-    it('waits for the table that has them', () => {
+    it('waits for the table that has them', async () => {
         mount();
         const grown = table();
         grown.rows = [...grown.rows, { id: 'r4', ref: { kind: 'item', library_ref: 'u', zotero_key: 'DDDD4444', library_id: 1 }, cells: {} }];
         render({ reveal: { rowIds: ['r4'], token: 1 } });
         expect(added()).toEqual([]);
-        render({ reveal: { rowIds: ['r4'], token: 1 } }, grown);
+        await act(async () => render({ reveal: { rowIds: ['r4'], token: 1 } }, grown));
         expect(added()).toEqual(['r4']);
         expect(scrolled).toHaveBeenCalledWith('r4', { block: 'center' });
     });
 
-    it('offers rows the search hides behind Show, keeping the search until the user asks', () => {
+    it('offers rows the search hides behind Show, keeping the search until the user asks', async () => {
         mount();
         const input = search('Baird');
         render({ reveal: { rowIds: ['r3'], token: 1 } });
@@ -1372,19 +1416,19 @@ describe('rows the user just added', () => {
         expect(showAdded()?.textContent).toBe('1 added item hidden · Show');
         expect(input.value).toBe('Baird');
 
-        click(showAdded()!);
+        await act(async () => showAdded()!.click());
         expect(input.value).toBe('');
         expect(added()).toEqual(['r3']);
         expect(scrolled).toHaveBeenCalledWith('r3', { block: 'center' });
         expect(showAdded()).toBeNull();
     });
 
-    it('forgets the hidden rows once the user changes the search', () => {
+    it('forgets the hidden rows once the user changes the search', async () => {
         mount();
         search('Baird');
         render({ reveal: { rowIds: ['r2', 'r3'], token: 1 } });
         expect(showAdded()?.textContent).toBe('2 added items hidden · Show');
-        search('Bai');
+        await act(async () => { search('Bai'); });
         expect(showAdded()).toBeNull();
     });
 });
@@ -2302,13 +2346,13 @@ describe('the handle a host drives from its own menus', () => {
         });
     });
 
-    it('changes the row height, selects every row and clears the selection-free view controls', () => {
+    it('changes the row height, selects every row and clears the selection-free view controls', async () => {
         const handle = mountWithHandle();
         act(() => handle.current!.setDensity('tall'));
         expect(handle.current!.viewState().density).toBe('tall');
         expect(container!.querySelector('button[aria-label="Tall rows"]')?.getAttribute('aria-pressed')).toBe('true');
 
-        act(() => handle.current!.selectAllRows());
+        await act(async () => handle.current!.selectAllRows());
         expect(handle.current!.viewState().selectedRowIds).toEqual(['r1', 'r2', 'r3']);
         // Selecting all again keeps them selected rather than toggling off.
         act(() => handle.current!.selectAllRows());
@@ -2370,13 +2414,13 @@ describe('the handle a host drives from its own menus', () => {
         document.getSelection()!.removeAllRanges();
     });
 
-    it('opens the Sources popover even with rows selected, clearing the selection that hides its chip', () => {
+    it('opens the Sources popover even with rows selected, clearing the selection that hides its chip', async () => {
         const handle = mountWithHandle({
             editing: { renderSources: () => h('p', { className: 'sources-body' }, 'Sources') } as never,
         });
         act(() => handle.current!.selectAllRows());
         expect(container!.querySelector('.rt-sources-button')).toBeNull();
-        act(() => handle.current!.openSources());
+        await act(async () => handle.current!.openSources());
         expect(handle.current!.viewState().selectedRowIds).toEqual([]);
         expect(document.querySelector('.sources-body')?.textContent).toBe('Sources');
     });

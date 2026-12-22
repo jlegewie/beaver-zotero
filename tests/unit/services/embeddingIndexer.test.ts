@@ -11,6 +11,7 @@ vi.mock('../../../src/utils/zoteroUtils', () => ({
     getClientDateModifiedBatch: vi.fn(),
 }));
 
+import { BeaverDB } from '../../../src/services/database';
 import { EmbeddingIndexer } from '../../../src/services/embeddingIndexer';
 import { getClientDateModifiedBatch } from '../../../src/utils/zoteroUtils';
 
@@ -21,6 +22,29 @@ describe('EmbeddingIndexer - incomplete batch recovery', () => {
             getAsync: vi.fn(),
             loadDataTypes: vi.fn().mockResolvedValue(undefined),
         };
+    });
+
+    it('distinguishes changed and new items from short and deleted items across batches', async () => {
+        const hashes = new Map([[1, 'Unchanged'], [2, 'Old title'], [3, 'Formerly long'], [5, 'Removed']]);
+        const indexer = new EmbeddingIndexer({ getEmbeddingContentHashMap: async () => hashes } as BeaverDB);
+        vi.spyOn(indexer, 'getItemMetadataForLibrary').mockResolvedValue(
+            [1, 2, 3, 4].map(itemId => ({ itemId, libraryId: 7, clientDateModified: '' })),
+        );
+        const titles = ['', 'Unchanged', 'Updated title', 'Tiny', 'New item'];
+        const getAsync = vi.fn(async (ids: number[]) => ids.map(id => ({
+            id, isRegularItem: () => true,
+            getField: (field: string) => field === 'title' ? titles[id] : '',
+        })));
+        Object.assign(Zotero.Items, { getAsync });
+        const hash = vi.spyOn(BeaverDB, 'computeContentHash').mockImplementation(text => text);
+        try {
+            expect(await indexer.computeIndexingDiff(7, 5, 2)).toEqual({
+                toIndex: [2, 4], toDelete: [3, 5], totalIndexable: 3,
+            });
+            expect(getAsync.mock.calls).toEqual([[[1, 2]], [[3, 4]]]);
+        } finally {
+            hash.mockRestore();
+        }
     });
 
     it('queues only items that passed the content-length gate after a pre-API failure', async () => {

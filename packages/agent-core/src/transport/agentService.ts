@@ -7,10 +7,11 @@
  * The Beaver agent is the primary agent that handles chat completions and tool execution.
  */
 
+import { AuthCheck, authErrorType, authSnapshot } from './authTelemetry';
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
 import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
-import { AgentRun, type ParkedCardAnswer } from '../agents/types';
+import { AgentRun, isContinuationPrompt, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
 import { toAgentAction } from '../agents/agentActionTypes';
 import { ApiService } from './apiService';
@@ -28,12 +29,25 @@ import {
 } from './agentDataDispatch';
 import {
     AgentRunRequest,
+    CLIENT_FEATURES,
+    isNotWordFeature,
+    WORD_ADDIN_CLIENT_TYPE,
     ExtractSchemaVersionsWire,
     ZoteroInstanceWire,
     askUserQuestionResponse,
     batchApprovalResponse,
     deferredApprovalResponse,
 } from '../protocol/agentProtocol';
+import {
+    WORD_REQUEST_EVENT,
+    WORD_RESPONSE_TYPE,
+    checkedWordResponse,
+    hasWordContext,
+    wordPromptForServer,
+    validWordParams,
+    wordError,
+    type WSWordRequest,
+} from '../protocol/wordProtocol';
 import {
     WSEvent,
     WSErrorEvent,
@@ -53,6 +67,8 @@ import {
     ReattachFailureReason,
     isReattachRequest,
 } from '../protocol/agentProtocol';
+import { promptForServer } from '../protocol/promptContext';
+import { watchInstanceIdentity } from './clientIdentity';
 import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, executedAction, promptKey } from './runLink';
 import type { WSTableCardResponse } from '../protocol/tableCardProtocol';
 import { resolveBusyContext } from './busyContextProvider';
@@ -83,17 +99,20 @@ import {
  * macOS sleep between getSession()'s internal Date.now() check and here).
  * Shared by the chat connection (AgentService) and the provider connection.
  */
-export async function getWSAuthToken(): Promise<string> {
+export async function getWSAuthToken(check: AuthCheck = { stage: 'get_session' }): Promise<string> {
     const generation = getCredentialGeneration();
     const { data, error } = await credentials.getSession();
     assertCredentialGeneration(generation);
 
     if (error) {
         logger(`AgentService: Error getting session: ${error.message}`, 2);
+        check.reason = 'session_error';
+        check.errorType = authErrorType(error);
         throw new Error('Error getting user session');
     }
 
     if (!data.session?.access_token) {
+        check.reason = 'no_session';
         throw new Error('User not authenticated');
     }
 
@@ -101,10 +120,13 @@ export async function getWSAuthToken(): Promise<string> {
     const expiresAt = data.session.expires_at;
     if (expiresAt && expiresAt - Math.floor(Date.now() / 1000) < 30) {
         logger('AgentService: Access token expired or near-expiry, refreshing session');
+        check.stage = 'refresh_session';
         const refreshResult = await credentials.refreshSession();
         assertCredentialGeneration(generation);
         if (refreshResult.error || !refreshResult.data.session?.access_token) {
             logger(`AgentService: Session refresh failed: ${refreshResult.error?.message}`, 2);
+            check.reason = 'refresh_failed';
+            if (refreshResult.error) check.errorType = authErrorType(refreshResult.error);
             throw new Error('Session expired and refresh failed');
         }
         return refreshResult.data.session.access_token;
@@ -172,13 +194,6 @@ export const HEARTBEAT_TIMEOUT_REASON = 'heartbeat_timeout';
  * any other code is recorded as a lost connection.
  */
 export const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
-/**
- * Close code for the socket of a run the user has left after it lost its
- * connection. The server holds a run whose socket closes with it, as after
- * any lost connection, instead of ending it as a deliberate close.
- */
-const LEFT_RUN_CLOSE_CODE = HEARTBEAT_TIMEOUT_CLOSE_CODE;
-
 /** How long `parkRun` waits for the server to settle a parked run. */
 const PARK_SETTLE_WAIT_MS = 1500;
 
@@ -198,6 +213,7 @@ export interface LiveJobWait {
 }
 
 interface ConnectionAttemptState {
+    auth: AuthCheck;
     stage: ConnectionFailureStage;
     socketOpened: boolean;
     readyReceived: boolean;
@@ -258,6 +274,7 @@ export class AgentService {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private ws: WebSocket | null = null;
+    private stopWatchingIdentity?: () => void;
     private callbacks: WSCallbacks | null = null;
     private connecting: boolean = false;
     /**
@@ -289,6 +306,10 @@ export class AgentService {
     private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
+    /** Belongs only to the socket that sent this turn's snapshot. Never reattached. */
+    private wordSession?: { id: string; catalogue: boolean };
+    /** Even a turn without a snapshot can quote a document from chat history. */
+    private wordConnection = false;
     /** Heartbeat pings written and pongs read on the current connection. */
     private pingsSent: number = 0;
     private pongsReceived: number = 0;
@@ -369,6 +390,8 @@ export class AgentService {
      */
     private resetConnectionState(options: { keepRunQueues?: boolean } = {}): void {
         this.ws = null;
+        this.stopWatchingIdentity?.();
+        this.stopWatchingIdentity = undefined;
         this.callbacks = null;
         this.connectionId++;
         // Nothing more arrives for a stopped run on this socket.
@@ -381,6 +404,8 @@ export class AgentService {
         this.serverSupportsRequestKeepalive = false;
         this.serverSupportsHeartbeat = false;
         this.serverSupportsRunReattach = false;
+        this.wordSession = undefined;
+        this.wordConnection = false;
         this.pingsSent = 0;
         this.pongsReceived = 0;
         if (this.heartbeatTimer !== null) {
@@ -391,20 +416,24 @@ export class AgentService {
         this.stopAllKeepalives();
     }
 
-    /** Stop carrying the current run; nothing will reattach it. */
     /**
-     * Stop carrying the current run. `reportUndelivered` is for a run the
-     * server keeps after the client let go of it (a failed reattach): actions
-     * it applied whose results never reached the server are reported to its
-     * owner. A deliberate close (Stop, sign-out, a library exclusion) reports
-     * nothing.
+     * Stop carrying the current run; nothing will reattach it.
+     *
+     * Every write Zotero applied for the run whose result the server is not
+     * known to have read is reported to the run's owner, however the run
+     * ends (`done`, an error, Stop, a failed reattach, sign-out, a library
+     * exclusion, the session ending) and whether the write settles before
+     * or after that moment. The owner keeps those results so the writes are
+     * never applied a second time; acknowledging one the server already
+     * holds changes nothing there. The owner also decides what of them may
+     * leave the computer.
      */
-    private dropRun(reportUndelivered = false): void {
+    private dropRun(): void {
         const run = this.run;
         if (!run) return;
         run.end();
         this.run = null;
-        if (reportUndelivered) this.reportUndeliveredActions(run);
+        this.reportUndeliveredActions(run);
     }
 
     /**
@@ -416,8 +445,7 @@ export class AgentService {
     private reportUndeliveredActions(run: RunLink): void {
         const report = run.callbacks.onUndeliveredActions;
         if (!report || !run.hasActionReplies) return;
-        void run.unconfirmedAppliedActions().then((actions) => {
-            if (actions.length === 0) return;
+        run.reportUnconfirmedAppliedActions((actions) => {
             logger(`AgentService: Run ${run.runId} ended with ${actions.length} applied action(s) the server may not have received`, 1);
             this.noteRunEvent(run.runId, 'undelivered_actions', actions.map((action) => action.actionId).join(','));
             report({ runId: run.runId, actions });
@@ -464,13 +492,6 @@ export class AgentService {
         const wsProtocol = this.baseUrl.startsWith('https') ? 'wss' : 'ws';
         const httpUrl = new URL(this.baseUrl);
         return `${wsProtocol}://${httpUrl.host}/api/v1/agents/beaver/run`;
-    }
-
-    /**
-     * Get auth token from Supabase session (see getWSAuthToken).
-     */
-    private async getAuthToken(): Promise<string> {
-        return getWSAuthToken();
     }
 
     /**
@@ -565,6 +586,7 @@ export class AgentService {
         // before it creates a socket.
         const setupConnectionId = this.connectionId;
         const attempt: ConnectionAttemptState = {
+            auth: { stage: 'get_session' },
             stage: 'auth',
             socketOpened: false,
             readyReceived: false,
@@ -593,7 +615,9 @@ export class AgentService {
                 // Reject before close(): close() resolves the pending
                 // establishConnection promise, so closing first would let the
                 // race settle as a success and mask the timeout.
-                reject(new ConnectTimeoutError(attemptEvidence(attempt), CONNECT_TIMEOUT_MS));
+                reject(new ConnectTimeoutError(attemptEvidence(attempt, {
+                    auth: attempt.stage === 'auth' ? authSnapshot(attempt.auth, 'timeout') : undefined,
+                }), CONNECT_TIMEOUT_MS));
                 // A reattach attempt is retried by its loop; the run it is
                 // for is still going and must not see a close.
                 this.closeSocket(1000, 'Connection attempt timed out', {
@@ -652,13 +676,16 @@ export class AgentService {
     ): Promise<void> {
         let token: string;
         try {
-            token = await this.getAuthToken();
+            token = await getWSAuthToken(attempt.auth);
         } catch (error) {
             if (error instanceof AgentConnectionError) throw error;
             const message = error instanceof Error ? error.message : String(error);
+            const changed = (error as { code?: string } | null)?.code === 'ACCOUNT_CHANGED';
+            if (!changed && !attempt.auth.reason) attempt.auth.errorType = authErrorType(error);
             throw new AgentConnectionError(message || 'Could not check user session', attemptEvidence(attempt, {
                 stage: 'auth',
-                errorName: error instanceof Error ? error.name : 'UnknownError',
+                auth: authSnapshot(attempt.auth, changed ? 'account_changed' : attempt.auth.reason ?? 'unexpected'),
+                errorName: error instanceof Error ? 'Error' : 'UnknownError',
             }));
         }
 
@@ -674,12 +701,15 @@ export class AgentService {
         // optional connect-recovery telemetry after client-side auto-retry.
         const resolvedConnectTelemetry = connectTelemetry ?? connectRecoveryAuthFields(1, null);
         const { connect_started_at_ms: connectStartedAtMs, ...wireTelemetry } = resolvedConnectTelemetry;
+        this.wordConnection = clientType === WORD_ADDIN_CLIENT_TYPE;
+        const declaresWord = this.wordConnection && clientFeatures?.includes(CLIENT_FEATURES.WORD_CONTEXT_V2);
+        const features = clientFeatures?.filter(feature => declaresWord || isNotWordFeature(feature));
         const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
             type: 'auth',
             token,
             frontend_version: frontendVersion,
             ...(clientType ? { client_type: clientType } : {}),
-            ...(clientFeatures ? { client_features: clientFeatures } : {}),
+            ...(features ? { client_features: features } : {}),
             ...(zoteroInstance ? { zotero_instance: zoteroInstance } : {}),
             ...(extractSchemaVersions ? { extract_schema_versions: extractSchemaVersions } : {}),
             ...wireTelemetry,
@@ -715,6 +745,7 @@ export class AgentService {
             const wrappedCallbacks: WSCallbacks = {
                 ...callbacks,
                 onReady: (data: WSReadyData) => {
+                    if (attempt.readyReceived) return;
                     attempt.stage = 'mid_run';
                     attempt.readyReceived = true;
                     if (reattach) {
@@ -737,15 +768,46 @@ export class AgentService {
                         this.closeSocket();
                         return;
                     }
+                    // Stopped, or no longer the client's to send, since the
+                    // connect began: the request never leaves.
+                    if (callbacks.shouldSendRequest && callbacks.shouldSendRequest() !== true) {
+                        logger(`AgentService: Run ${request.run_id} is no longer wanted; not sending it`, 1);
+                        finish();
+                        this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
+                        return;
+                    }
+                    const wordEnabled = declaresWord === true &&
+                        data.supports_word_context === true && data.supportsPromptContext === true;
+                    const catalogue = wordEnabled && features?.includes(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1) === true &&
+                        data.supports_word_citation_catalogue === true;
+                    const original = request.user_prompt;
+                    const usesWord = original && (hasWordContext(original) || (this.wordConnection && original.library_context != null));
+                    const prompt = usesWord ? wordPromptForServer(original, catalogue) : original;
+                    if (usesWord && (
+                        !wordEnabled || !prompt ||
+                        isContinuationPrompt(prompt) || prompt.resumes_run_id != null || prompt.resume_trigger != null ||
+                        prompt.continuation != null || request.retry_run_id != null || request.retry_trigger != null ||
+                        request.retry_keep_run_ids != null
+                    )) {
+                        const message = 'Word document context is unavailable. Remove it to send without the document.';
+                        callbacks.onError({ event: 'error', type: 'word_context_unavailable', message, is_retryable: false });
+                        finish(new Error(message));
+                        this.closeSocket();
+                        return;
+                    }
                     logger('AgentService: Server ready, sending agent run request', 1);
                     // Call the original onReady callback first
-                    callbacks.onReady(data);
+                    callbacks.onReady({ ...data, supports_word_context: wordEnabled, supports_word_citation_catalogue: catalogue });
+                    if (this.ws !== wsInstance) return;
                     // Send the chat request now that server is ready. A socket
                     // that reports OPEN can still refuse the write (half-open
                     // channel); failing the connect here is what surfaces that
                     // instead of leaving the user on an endless thinking state
                     // for a run the server never received.
-                    if (!this.send(request)) {
+                    const outgoing = prompt
+                        ? { ...request, user_prompt: promptForServer(prompt, data.supportsPromptContext) }
+                        : request;
+                    if (!this.send(outgoing)) {
                         // Reject before close(), matching the timeout path:
                         // close() settles this same promise, so closing first
                         // would let the failure resolve as a success. The socket
@@ -758,6 +820,7 @@ export class AgentService {
                         this.closeSocket(1000, 'Request could not be sent');
                         return;
                     }
+                    this.wordSession = prompt?.document ? { id: prompt.document.session_id, catalogue } : undefined;
                     this.startConnectionHeartbeat(wsInstance, attempt, reportClose);
                     // Resolve the connect promise
                     finish();
@@ -881,8 +944,8 @@ export class AgentService {
                         run.lastSeq = seq;
                     }
                     return this.handleMessage(parsed, receivedAt);
-                }).catch((err) => {
-                    logger(`AgentService: Unhandled error in message queue: ${err}`, 1);
+                }).catch(() => {
+                    logger('AgentService: Unhandled error in message queue', 1);
                 }).finally(() => {
                     // Entries stay until their handler settles, so the count
                     // includes the message currently being handled.
@@ -898,7 +961,8 @@ export class AgentService {
                 logger(`AgentService: WebSocket error event (close will follow)`, 1);
             };
 
-            const reportClose = (code: number, reason: string, wasClean: boolean) => {
+            const reportClose = (code: number, rawReason: string, wasClean: boolean) => {
+                const reason = this.wordConnection ? '' : rawReason;
                 logger(`AgentService: Connection closed - code=${code}, reason=${reason}, clean=${wasClean}`, 1);
                 const evidence = attemptEvidence(attempt, {
                     stage: attempt.readyReceived ? 'mid_run' : attempt.stage,
@@ -958,6 +1022,13 @@ export class AgentService {
                 }
                 reportClose(event.code, event.reason, event.wasClean);
             };
+            this.stopWatchingIdentity = watchInstanceIdentity(zoteroInstance, () => {
+                if (this.ws !== wsInstance) return;
+                // Use the same recoverable socket loss as a missed heartbeat.
+                // Retry/reattach resolves a fresh identity without resending the chat.
+                reportClose(1006, 'Zotero identity changed', false);
+                wsInstance.close(HEARTBEAT_TIMEOUT_CLOSE_CODE, 'Zotero identity changed');
+            });
         });
     }
 
@@ -1123,35 +1194,6 @@ export class AgentService {
     }
 
     /**
-     * Whether `runId` is reconnecting and can be left without stopping it (see
-     * `leaveRun`): it was not stopped, and holds no decision the user made
-     * meanwhile, which leaving would drop.
-     */
-    canLeaveRun(runId: string): boolean {
-        return this.isReattaching(runId) && !this.run!.cancelRequested && !this.run!.hasHeld;
-    }
-
-    /**
-     * Let go of `runId` without cancelling it. The server keeps the run as it
-     * keeps any run whose connection was lost: it finishes and saves it if it
-     * can, or ends it as interrupted once its grace period is over.
-     *
-     * Meant for a run that is reconnecting (`canLeaveRun`). One that has been
-     * picked up again since the user chose to leave is let go the same way.
-     * Returns false, and changes nothing, when the run is not this service's,
-     * was stopped, holds a decision, or cannot be held by the server.
-     */
-    leaveRun(runId: string): boolean {
-        const run = this.run;
-        if (!run || run.runId !== runId || run.cancelRequested || run.hasHeld || run.terminal || !run.token || !run.reattachable) return false;
-        logger(`AgentService: Leaving run ${runId} (${run.state}); the server keeps it`, 1);
-        this.close(LEFT_RUN_CLOSE_CODE, 'Run left after a lost connection', { notifyClose: false });
-        // The server keeps the run, still waiting on results it never got.
-        this.reportUndeliveredActions(run);
-        return true;
-    }
-
-    /**
      * Ask the server to park `runId`, which is waiting only on cards the user
      * can answer later, instead of stopping it. Waits briefly for the server
      * to settle the run; a refusal (the run also waits on something that
@@ -1259,7 +1301,7 @@ export class AgentService {
         this.noteRunEvent(runId, 'reattach_failed', reason);
         // An expired run was ended by the server, which settles a stop too.
         if (reason === 'expired') run.stopSettled = true;
-        this.dropRun(true);
+        this.dropRun();
         this.closeSocket(1000, 'Reattach failed', { notifyClose: false });
         run.callbacks.onReattachFailed?.({
             runId,
@@ -1286,7 +1328,8 @@ export class AgentService {
             // Stopped while reconnecting. The user has already left the run,
             // so nothing else they decided matters any more.
             run.takeHeld();
-            void this.sendCancel();
+            const held = run.heldCancel;
+            void this.sendCancel(held?.waitMs, { closeOnEnd: held?.closeOnEnd }).finally(() => run.settleHeldCancel());
         } else {
             for (const message of run.takeHeld()) {
                 const key = answeredPromptKey(message);
@@ -1502,13 +1545,16 @@ export class AgentService {
         if ('type' in sanitizedData && sanitizedData.type === 'zotero_document' && 'result' in sanitizedData) {
             sanitizedData.result = '[stripped document result for log]';
         }
-        // Log the sanitized and stripped data
-        logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        if (this.wordConnection || sanitizedData.type === WORD_RESPONSE_TYPE) {
+            logger(`AgentService: Sending "${sanitizedData.type}"`, 1);
+        } else {
+            logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        }
 
         try {
             this.ws.send(message);
-        } catch (error) {
-            logger(`AgentService: Send failed: ${error}`, 1);
+        } catch {
+            logger('AgentService: Send failed', 1);
             return false;
         }
         return true;
@@ -1620,6 +1666,53 @@ export class AgentService {
         this.pendingKeepalives.clear();
     }
 
+    /**
+     * Document reads belong to this exact socket. They never enter the replay
+     * cache or fall back to the library provider when the pane goes away.
+     */
+    private async handleWordRequest(request: WSWordRequest, receivedAt: number): Promise<void> {
+        const keepalive = this.takeKeepalive(request.request_id);
+        const owner = this.run;
+        const connection = this.connectionId;
+        const current = () => this.connectionId === connection && this.run === owner &&
+            !owner?.cancelRequested && !owner?.terminal;
+        try {
+            if (!current() || typeof request.request_id !== 'string' || !request.request_id ||
+                typeof request.op !== 'string') return;
+            if (request.op !== 'word_read' && request.op !== 'word_search') {
+                this.send(wordError(request, 'unsupported_op'));
+                return;
+            }
+            if (!validWordParams(request)) {
+                this.send(wordError(request, 'invalid_params'));
+                return;
+            }
+            const entry = this.dataProvider?.[WORD_REQUEST_EVENT];
+            const session = this.wordSession;
+            if (!entry || !owner || !session || request.params.session_id !== session.id ||
+                request.params.run_id !== owner.runId) {
+                this.send(wordError(request, 'access_denied'));
+                return;
+            }
+            keepalive.setPhase('running');
+            const reply = await entry.handle(request, {
+                receivedAt,
+                reportPhase: phase => keepalive.setPhase(phase),
+                run: { runId: owner.runId, threadId: owner.threadId },
+                wordCitationCatalogue: session.catalogue,
+                runStopped: owner.stopSignal,
+                assertCurrent: () => {
+                    if (!current()) throw new Error('Word request expired');
+                },
+            });
+            if (current()) this.send(checkedWordResponse(request, reply, session.catalogue));
+        } catch {
+            if (current()) this.send(wordError(request, 'operation_failed'));
+        } finally {
+            keepalive.stop();
+        }
+    }
+
     /** Parse a raw socket frame; null (after reporting) when it is not a usable event. */
     private parseMessage(rawData: unknown): WSEvent | null {
         if (!this.callbacks) return null;
@@ -1630,8 +1723,8 @@ export class AgentService {
         }
         try {
             return JSON.parse(rawData) as WSEvent;
-        } catch (error) {
-            logger(`AgentService: Failed to parse message: ${error}`, 1);
+        } catch {
+            logger('AgentService: Failed to parse message', 1);
             this.callbacks.onError({
                 event: 'error',
                 type: 'parse_error',
@@ -1649,6 +1742,9 @@ export class AgentService {
      */
     private async handleMessage(event: WSEvent, receivedAt: number = Date.now()): Promise<void> {
         if (!this.callbacks) return;
+        // Questions, approvals and late callback failures may quote the document.
+        const privateTurn = this.wordConnection || event.event === WORD_REQUEST_EVENT;
+        const eventForLog = privateTurn ? null : event;
 
         try {
             // A prompt re-sent after a reattach is not shown again.
@@ -1671,6 +1767,9 @@ export class AgentService {
                     }
                     // Convert snake_case backend response to camelCase frontend data
                     const readyData: WSReadyData = {
+                        supports_word_context: event.supports_word_context === true,
+                        supports_word_citation_catalogue: event.supports_word_citation_catalogue === true,
+                        supportsPromptContext: event.supports_prompt_context,
                         thread_admission_version:
                             event.thread_admission_version,
                         subscriptionStatus: event.subscription_status,
@@ -1697,8 +1796,16 @@ export class AgentService {
                     break;
                 }
 
+                case WORD_REQUEST_EVENT:
+                    void this.handleWordRequest(event, receivedAt);
+                    break;
+
                 case 'part':
                     await this.callbacks.onPart(event);
+                    break;
+
+                case 'part_delta':
+                    this.callbacks.onPartDelta?.(event);
                     break;
 
                 case 'tool_return':
@@ -1711,6 +1818,10 @@ export class AgentService {
 
                 case 'tool_call_args_stream':
                     this.callbacks.onToolCallArgsStream(event);
+                    break;
+
+                case 'tool_call_args_delta':
+                    this.callbacks.onToolCallArgsDelta?.(event);
                     break;
 
                 case 'run_complete':
@@ -1759,7 +1870,7 @@ export class AgentService {
                         // An error on a socket opened to reattach (an auth
                         // failure, say) is reported here; nothing is left
                         // to reattach.
-                        if (this.run.state === 'reattaching') this.dropRun(true);
+                        if (this.run.state === 'reattaching') this.dropRun();
                     }
                     // Call onError callback
                     this.callbacks.onError(event);
@@ -1804,7 +1915,7 @@ export class AgentService {
                     break;
 
                 case 'deferred_approval_request':
-                    logger("AgentService: Received deferred_approval_request", event, 1);
+                    logger("AgentService: Received deferred_approval_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onDeferredApprovalRequest) {
                         this.callbacks.onDeferredApprovalRequest(event);
@@ -1820,12 +1931,12 @@ export class AgentService {
                     break;
 
                 case 'deferred_approval_stale':
-                    logger("AgentService: Received deferred_approval_stale", event, 1);
+                    logger("AgentService: Received deferred_approval_stale", eventForLog, 1);
                     this.callbacks?.onDeferredApprovalStale?.(event);
                     break;
 
                 case 'credit_confirmation_request':
-                    logger("AgentService: Received credit_confirmation_request", event, 1);
+                    logger("AgentService: Received credit_confirmation_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onCreditConfirmationRequest) {
                         this.callbacks.onCreditConfirmationRequest(event);
@@ -1842,12 +1953,12 @@ export class AgentService {
                     break;
 
                 case 'credit_confirmation_stale':
-                    logger("AgentService: Received credit_confirmation_stale", event, 1);
+                    logger("AgentService: Received credit_confirmation_stale", eventForLog, 1);
                     this.callbacks?.onCreditConfirmationStale?.(event);
                     break;
 
                 case 'batch_approval_request':
-                    logger("AgentService: Received batch_approval_request", event, 1);
+                    logger("AgentService: Received batch_approval_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onBatchApprovalRequest) {
                         this.callbacks.onBatchApprovalRequest(event);
@@ -1870,7 +1981,7 @@ export class AgentService {
                     break;
 
                 case 'batch_approval_stale':
-                    logger("AgentService: Received batch_approval_stale", event, 1);
+                    logger("AgentService: Received batch_approval_stale", eventForLog, 1);
                     this.callbacks?.onBatchApprovalStale?.(event);
                     break;
 
@@ -1892,7 +2003,7 @@ export class AgentService {
                     break;
 
                 case 'table_card_stale':
-                    logger("AgentService: Received table_card_stale", event, 1);
+                    logger("AgentService: Received table_card_stale", eventForLog, 1);
                     this.callbacks?.onTableCardStale?.(event);
                     break;
 
@@ -1902,7 +2013,7 @@ export class AgentService {
                     break;
 
                 case 'ask_user_question_request':
-                    logger("AgentService: Received ask_user_question_request", event, 1);
+                    logger("AgentService: Received ask_user_question_request", eventForLog, 1);
                     // This event is handled by the UI via callback
                     if (this.callbacks?.onAskUserQuestionRequest) {
                         this.callbacks.onAskUserQuestionRequest(event);
@@ -1958,7 +2069,7 @@ export class AgentService {
                         });
                         break;
                     }
-                    logger(`AgentService: Received ${eventName}`, dataEvent, 1);
+                    logger(`AgentService: Received ${eventName}`, eventForLog, 1);
                     const requestConnectionId = this.connectionId;
                     const owner = this.run;
                     // Nothing queued for a run the user stopped runs, though
@@ -2015,7 +2126,7 @@ export class AgentService {
                         return entry.handle(dataEvent, context)
                             .then((res) => respond(res))
                             .catch((err) => {
-                                logger(`AgentService: ${eventName} failed: ${err}`, 1);
+                                logger(`AgentService: ${eventName} failed`, privateTurn ? null : err, 1);
                                 respond(entry.errorResponse(dataEvent, err));
                             });
                     };
@@ -2040,14 +2151,14 @@ export class AgentService {
                 }
             }
         } catch (error) {
-            logger(`AgentService: Error handling event: ${error}`, 1);
+            logger('AgentService: Error handling event', privateTurn ? null : error, 1);
             // Only report handling errors if we're still actively listening
             if (this.callbacks) {
                 this.callbacks.onError({
                     event: 'error',
                     type: 'event_handling_error',
                     message: 'Failed to handle server event',
-                    details: String(error),
+                    details: privateTurn ? undefined : String(error),
                 });
             }
         }
@@ -2140,11 +2251,19 @@ export class AgentService {
         return this.sendCancel(waitMs, options);
     }
 
+    /**
+     * Settles once the cancel held for reattaching run `runId` was sent and
+     * settled, or the run is gone; null when no cancel is held for it.
+     */
+    heldCancelDone(runId: string): Promise<void> | null {
+        return this.run?.runId === runId ? this.run.heldCancelDone : null;
+    }
+
     /** `cancel()` without abandoning a connect that is waiting to start. */
     private async sendCancel(waitMs: number = 250, options: { closeOnEnd?: boolean } = {}): Promise<void> {
         if (this.run?.state === 'reattaching') {
             logger(`AgentService: Run ${this.run.runId} is reattaching; cancelling it once reattached`, 1);
-            this.run.cancelRequested = true;
+            this.run.holdCancel(waitMs, options);
             this.run.markStopped();
             return;
         }
@@ -2356,23 +2475,27 @@ export class AgentRunService extends ApiService {
      */
     async getThreadRuns(
         threadId: string,
-        includeActions: boolean = false
+        includeActions: boolean = false,
     ): Promise<ThreadRunsResponse> {
-        let endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs`;
+        const params = new URLSearchParams();
         if (includeActions) {
-            endpoint += '?include_actions=true';
+            params.set('include_actions', 'true');
         }
+        params.set('slim', 'true');
+        const endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs?${params.toString()}`;
 
-        const response = await this.get<{ runs: AgentRun[]; agent_actions?: Record<string, any>[] | null
+        const response = await this.get<{
+            runs: AgentRun[];
+            agent_actions?: Record<string, any>[] | null;
             tail_run_id?: string | null;
             activity?: ThreadActivity;
-        }>(endpoint, { timeoutMs: 15000 });
+        }>(endpoint, { timeoutMs: 15000, etagCache: true, sensitiveResponse: true });
 
         return {
             runs: response.runs,
             tail_run_id: response.tail_run_id,
             activity: response.activity,
-            agent_actions: response.agent_actions?.map(toAgentAction) ?? null
+            agent_actions: response.agent_actions?.map(toAgentAction) ?? null,
         };
     }
 
@@ -2415,7 +2538,8 @@ export class AgentRunService extends ApiService {
             endpoint += '?include_actions=true';
         }
 
-        const response = await this.get<{ run: AgentRun; agent_actions?: Record<string, any>[] | null }>(endpoint);
+        const response = await this.get<{ run: AgentRun; agent_actions?: Record<string, any>[] | null }>(
+            endpoint, { sensitiveResponse: true });
 
         return {
             run: response.run,
@@ -2438,7 +2562,7 @@ export class AgentRunService extends ApiService {
             endpoint += `&after=${after}`;
         }
 
-        return this.get<PaginatedRunsResponse>(endpoint);
+        return this.get<PaginatedRunsResponse>(endpoint, { sensitiveResponse: true });
     }
 }
 

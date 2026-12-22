@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useRef } from "react";
 import Button from "@beaver/agent-ui/primitives/Button";
 import {SettingsGroup, SectionLabel, DocLink, ExternalLink, SectionDescription, INTELLIGENCE_INDEX_URL} from "./components/SettingsElements";
 import ApiKeyInput from "./ApiKeyInput";
@@ -52,45 +52,44 @@ const ApiKeysSection: React.FC = () => {
     // The newly added provider whose Name field should receive focus on mount.
     const [autoFocusProviderId, setAutoFocusProviderId] = useState<string | null>(null);
 
-    // Persist the providers list to preferences and refresh the live model selector.
-    const persistProviders = useCallback((entries: CustomProviderEntry[]) => {
-        saveCustomChatModelsToPreferences(entries.map((e) => e.model));
+    // Latest list, so handlers can derive the next one without a state updater.
+    // Updaters may run during render, and the preference write below notifies
+    // observers that set state in other components.
+    const customProvidersRef = useRef(customProviders);
+
+    // Apply a change to the providers list, persist it to preferences and
+    // refresh the live model selector.
+    const updateProviders = useCallback((change: (prev: CustomProviderEntry[]) => CustomProviderEntry[]) => {
+        const prev = customProvidersRef.current;
+        const next = change(prev);
+        if (next === prev) return;
+        customProvidersRef.current = next;
+        setCustomProviders(next);
+        saveCustomChatModelsToPreferences(next.map((e) => e.model));
         refreshCustomModels();
     }, [refreshCustomModels]);
 
     const handleAddProvider = useCallback(() => {
         const id = createProviderId();
         // Add new providers to the top of the list so they're immediately visible.
-        setCustomProviders((prev) => {
-            const next = [{ _id: id, model: emptyCustomModel() }, ...prev];
-            persistProviders(next);
-            return next;
-        });
+        updateProviders((prev) => [{ _id: id, model: emptyCustomModel() }, ...prev]);
         setExpandedProviderId(id);
         setAutoFocusProviderId(id);
-    }, [persistProviders]);
+    }, [updateProviders]);
 
     const handleProviderChange = useCallback((id: string, model: CustomChatModel) => {
-        setCustomProviders((prev) => {
-            const next = prev.map((e) => (e._id === id ? { ...e, model } : e));
-            persistProviders(next);
-            return next;
-        });
-    }, [persistProviders]);
+        updateProviders((prev) => prev.map((e) => (e._id === id ? { ...e, model } : e)));
+    }, [updateProviders]);
 
     const handleRemoveProvider = useCallback((id: string) => {
-        setCustomProviders((prev) => {
-            const next = prev.filter((e) => e._id !== id);
-            persistProviders(next);
-            return next;
-        });
+        updateProviders((prev) => prev.filter((e) => e._id !== id));
         setExpandedProviderId((current) => (current === id ? null : current));
-    }, [persistProviders]);
+    }, [updateProviders]);
 
     // Insert a copy named "{name} (copy)" directly below the source and expand it.
     const handleDuplicateProvider = useCallback((id: string) => {
         const copyId = createProviderId();
-        setCustomProviders((prev) => {
+        updateProviders((prev) => {
             const index = prev.findIndex((e) => e._id === id);
             if (index === -1) return prev;
             const source = prev[index].model;
@@ -100,11 +99,10 @@ const ApiKeysSection: React.FC = () => {
             };
             const next = [...prev];
             next.splice(index + 1, 0, { _id: copyId, model: copy });
-            persistProviders(next);
             return next;
         });
         setExpandedProviderId(copyId);
-    }, [persistProviders]);
+    }, [updateProviders]);
 
     const handleToggleExpand = useCallback((id: string) => {
         setExpandedProviderId((current) => (current === id ? null : id));

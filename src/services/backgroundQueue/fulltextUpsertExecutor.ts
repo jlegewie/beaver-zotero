@@ -33,7 +33,7 @@ import {
 } from '../backgroundProcessing/utils';
 import { getIndexScopeRef, getZoteroUserIdentifier } from '../../utils/zoteroUtils';
 import { safeIsInTrash } from '../../utils/zoteroItemUtils';
-import { isLibraryScopeKnown } from '../libraryScope';
+import { canSendIndexCleanup, isLibraryScopeKnown } from '../libraryScope';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { isApiError, isSessionExpiredError, isSessionRefreshError, isServerError } from '@beaver/agent-core/types/apiErrors';
 import { UntagBatcher } from './untagBatcher';
@@ -374,7 +374,9 @@ export class FulltextUpsertExecutor implements JobExecutor {
                 const eligibility = await checkEligibility();
                 if (eligibility) return eligibility;
                 phaseStart = Date.now();
-                const response = await this.api.upsertPayload({ ...baseRequest, payload });
+                const response = await this.api.upsertPayload(
+                    { ...baseRequest, payload }, accessChanged, requirements.supports_compact_payload,
+                );
                 timings.sendMs += Date.now() - phaseStart;
                 this.recordPayloadNeed(FulltextUpsertExecutor.payloadWasNeeded(response));
                 return response;
@@ -406,7 +408,7 @@ export class FulltextUpsertExecutor implements JobExecutor {
                 if (eligibility) return eligibility;
                 const probeStart = Date.now();
                 try {
-                    response = await this.api.upsertHash(baseRequest);
+                    response = await this.api.upsertHash(baseRequest, accessChanged);
                 } finally {
                     timings.probeMs += Date.now() - probeStart;
                 }
@@ -496,12 +498,13 @@ export class FulltextUpsertExecutor implements JobExecutor {
             return { kind: 'complete', reason: 'cleanup_account_unavailable' };
         }
         const accountIsCurrent = captureAccountGuard(accountId);
-        const accessChanged = () => this.disposed || ctx.shouldSkipDbWrites() || ctx.externalAbortSignal.aborted || !accountIsCurrent() || !isLibraryScopeKnown();
-        if (accessChanged()) return { kind: 'release', reason: 'access_changed' };
         const scopeRef = record.payload?.index_scope_ref ?? getIndexScopeRef(record.libraryId);
         const hash = record.payload?.doc_hash;
         if (!scopeRef || !hash) return { kind: 'complete', reason: 'invalid_untag' };
-        // Excluded libraries need no supersession read.
+        const accessChanged = () => this.disposed || ctx.shouldSkipDbWrites() || ctx.externalAbortSignal.aborted
+            || !accountIsCurrent() || !canSendIndexCleanup(record);
+        if (accessChanged()) return { kind: 'release', reason: 'access_changed' };
+        // Removed groups have no current attachment to supersede the cleanup.
         if (isBackgroundProcessingLibraryEnabled(record.libraryId)) {
             const current = await ctx.db.getAttachmentProcessingState(record.libraryId, record.zoteroKey);
             if (accessChanged()) return { kind: 'release', reason: 'access_changed' };

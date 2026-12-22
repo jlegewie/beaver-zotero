@@ -5,6 +5,7 @@
  */
 
 import type { PendingWork } from "../layouts/tableFill";
+import { newItemCount, type TableUpdates } from "../layouts/tableUpdates";
 import type {
     TableFillJobSnapshot,
     TableFillNotStartedReason,
@@ -51,15 +52,19 @@ export function filledText(answered: number, total: number): string {
     return answered === total ? `Filled ${count(total, "item")}` : `Filled ${answered.toLocaleString("en-US")} of ${count(total, "item")}`;
 }
 
-/** The pricing sentence, the same everywhere a fill is priced. */
-export function pricingSentence(
-    prices: TableFillPricing,
-    titleAbstractRows = 0,
-): string {
-    const sentence = `Filling costs ${creditsText(prices.document)} per item, charged as each item is filled. Items that can't be read are free.`;
-    if (titleAbstractRows > 0 && prices.title_abstract !== prices.document)
-        return `${sentence} An item answered from its title and abstract costs ${formatCredits(prices.title_abstract)}.`;
-    return sentence;
+/** Per-item rates for the sources this fill actually uses. */
+function fillRates(prices: TableFillPricing, documents: number, titleAbstract: number): string {
+    if (documents && titleAbstract && prices.document !== prices.title_abstract)
+        return `${creditsText(prices.document)} per full document or ${creditsText(prices.title_abstract)} for title and abstract only`;
+    return `${creditsText(documents ? prices.document : prices.title_abstract)} per item`;
+}
+
+export const FILL_CHARGE_NOTE = "Table fills are charged separately from chat. Failed items are free.";
+
+/** The table tab's pricing tooltip. */
+export function pricingSentence(plan: Pick<TableFillPlanSummary, "prices" | "documents" | "title_abstract">): string {
+    if (!plan.documents && !plan.title_abstract) return FILL_CHARGE_NOTE;
+    return `Filling costs ${fillRates(plan.prices, plan.documents, plan.title_abstract)}. ${FILL_CHARGE_NOTE}`;
 }
 
 /**
@@ -83,6 +88,66 @@ export function fillButtonLabel(rows: number): string {
     return rows > 0 ? `Fill ${count(rows, "row")}` : "Fill";
 }
 
+/** A document kind's noun: "PDF", "EPUB", "web snapshot"; "document" for any other or for mixed kinds. */
+function documentNoun(kinds: readonly string[]): string {
+    const distinct = new Set(kinds);
+    const kind = distinct.size === 1 ? [...distinct][0] : undefined;
+    return kind === "pdf" ? "PDF" : kind === "epub" ? "EPUB" : kind === "snapshot" ? "web snapshot" : "document";
+}
+
+/**
+ * A table's updates in a few words: "3 new items · 2 new PDFs". With
+ * `sourceName`, new items from one source alone are named by it: "3 new in
+ * “Heat stress”". "2 new documents" when the documents' kinds differ.
+ */
+export function updatesText(updates: TableUpdates, { sourceName = false }: { sourceName?: boolean } = {}): string {
+    const parts: string[] = [];
+    const items = newItemCount(updates);
+    const documents = updates.new_documents.length;
+    if (items) {
+        const only = updates.new_items.length === 1 ? updates.new_items[0] : undefined;
+        parts.push(
+            sourceName && !documents && only?.name
+                ? `${items.toLocaleString("en-US")} new in “${only.name}”`
+                : `${count(items, "new item")}`,
+        );
+    }
+    if (documents)
+        parts.push(count(documents, `new ${documentNoun(updates.new_documents.map((entry) => entry.kind))}`));
+    return parts.join(" · ");
+}
+
+/**
+ * The longer account of a table's updates, for a tooltip: where the new
+ * items are, which items gained a document, and what Update does. A table
+ * without questions (`fills: false`) only gains the items.
+ */
+export function updatesTitle(updates: TableUpdates, { fills = true }: { fills?: boolean } = {}): string {
+    const sentences: string[] = [];
+    const named = updates.new_items.map((source) =>
+        source.name ? `${source.ids.length.toLocaleString("en-US")} in “${source.name}”` : `${source.ids.length.toLocaleString("en-US")} in a source`,
+    );
+    if (named.length) sentences.push(`New items: ${named.join(", ")}.`);
+    const documents = updates.new_documents.length;
+    if (documents) {
+        const noun = documentNoun(updates.new_documents.map((entry) => entry.kind));
+        const article = noun === "EPUB" ? "an" : "a";
+        sentences.push(
+            documents === 1
+                ? `1 item filled without a document now has ${article} ${noun}.`
+                : `${documents.toLocaleString("en-US")} items filled without a document now have ${article} ${noun}.`,
+        );
+    }
+    sentences.push(
+        !named.length
+            ? "Update shows what filling them costs before anything is filled."
+            : fills
+              ? "Update adds the new items and shows what filling costs before anything is filled."
+              : "Update adds the new items to the table.",
+    );
+    return sentences.join(" ");
+}
+
 /** One line of what a plan fills: a short label and its value, or a sentence. */
 export interface PendingLine {
     label?: string;
@@ -90,27 +155,38 @@ export interface PendingLine {
 }
 
 /**
- * What a plan fills, by kind: new items, new columns, empty cells, changed
- * questions, retries. `answeredColumns` holds the columns with any answer in
- * the table: a column with unanswered cells reads as new only when it has
- * none, else its empty cells are named (cells an earlier fill did not reach).
- * New items are named only beside other work: when they are all there is
- * (a table never filled), the plan's heading already says it.
+ * What a plan fills, by kind: new items, rows read from a document found since
+ * they were filled without one, new columns, empty cells, changed questions,
+ * retries. A plan of chosen cells (an Update's) names only its new items and
+ * found documents. `answeredColumns` holds the columns with any answer in the
+ * table: a column with unanswered cells reads as new only when it has none,
+ * else its empty cells are named (cells an earlier fill did not reach). A
+ * pending plan names new items only beside other work: when they are all
+ * there is (a table never filled), its heading already says it.
  */
 export function pendingLines(
-    plan: Pick<TableFillPlanSummary, "pending" | "scope" | "rows">,
+    plan: Pick<TableFillPlanSummary, "pending" | "scope" | "rows" | "documents_found" | "new_rows">,
     answeredColumns: ReadonlySet<string> = new Set(),
 ): PendingLine[] {
     if (plan.scope.kind === "retry_failed")
         return [{ value: `Retry ${count(plan.rows, "item")} that failed last time` }];
-    if (plan.scope.kind === "cells") return [];
-    if (plan.scope.limit)
+    if (plan.scope.kind === "pending" && plan.scope.limit)
         return [{ value: `Trial run on the first ${count(plan.rows, "row")} with work to do` }];
+    const found = plan.documents_found ?? 0;
+    const foundLine: PendingLine = { label: found === 1 ? "Document found" : "Documents found", value: found.toLocaleString("en-US") };
+    if (plan.scope.kind === "cells") {
+        const fresh = plan.new_rows ?? 0;
+        return [
+            ...(fresh ? [{ label: "New items", value: fresh.toLocaleString("en-US") }] : []),
+            ...(found ? [foundLine] : []),
+        ];
+    }
     const pending = plan.pending;
     const lines: PendingLine[] = [];
     const headers = (columns: { header: string }[]) => columns.map((c) => c.header).join(", ");
-    if (pending.new_rows > 0 && pending.new_rows < pending.rows)
+    if (pending.new_rows > 0 && (pending.new_rows < pending.rows || found > 0))
         lines.push({ label: "New items", value: pending.new_rows.toLocaleString("en-US") });
+    if (found) lines.push(foundLine);
     const unanswered = pending.columns.filter((c) => c.reason === "new");
     const added = unanswered.filter((c) => !answeredColumns.has(c.id));
     const gaps = unanswered.filter((c) => answeredColumns.has(c.id));
@@ -438,8 +514,8 @@ function cheapestItem(
 
 /**
  * Why a plan cannot start when the balance cannot pay for a single item it
- * fills, so the fill would stop before answering anything: "Filling uses
- * Beaver credits: 0.2 per item. You have 0 credits." When running fills hold
+ * fills, so the fill would stop before answering anything: "Filling costs
+ * 0.2 credits per item. You have 0 credits." When running fills hold
  * the account's credits, that is the reason, and waiting for them is a way
  * out: "… Fills already running may use up to 2 of your 2.02 credits. Wait
  * for them to finish or add credits." Null when the balance pays for an item,
@@ -454,7 +530,7 @@ export function noCreditsText(
     if (balance == null || plan.credits <= 0) return null;
     const cheapest = cheapestItem(plan);
     if (cheapest == null || balance + 1e-9 >= cheapest) return null;
-    const price = `Filling uses Beaver credits: ${formatCredits(plan.documents ? plan.prices.document : plan.prices.title_abstract)} per item.`;
+    const price = `Filling costs ${fillRates(plan.prices, plan.documents, plan.title_abstract)}.`;
     const running = runningFillsText(balance, accountBalance);
     if (running) return `${price} ${running}. Wait for them to finish or add credits.`;
     return `${price} You have ${creditsText(accountBalance ?? balance)}.`;

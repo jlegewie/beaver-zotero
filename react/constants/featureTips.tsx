@@ -9,11 +9,14 @@
  * showcase of its own.
  */
 import React from 'react';
-import { BubbleChatQuestionIcon, IdeaIcon } from '../components/icons/icons';
+import { BubbleChatQuestionIcon, GlobeIcon, IdeaIcon } from '../components/icons/icons';
+import DraftIcon from '../components/icons/DraftIcon';
 import RunStatusTipShowcase, { RunStatusTipActions } from '../components/ui/popup/featureTips/RunStatusTipShowcase';
 import NoteExportTipShowcase from '../components/ui/popup/featureTips/NoteExportTipShowcase';
+import { PreferredLanguageTipActions } from '../components/ui/popup/featureTips/PreferredLanguageTipActions';
+import ChatDraftTipShowcase, { ChatDraftTipActions } from '../components/ui/popup/featureTips/ChatDraftTipShowcase';
 
-export type FeatureTipId = 'run-status-popup' | 'note-export';
+export type FeatureTipId = 'run-status-popup' | 'note-export' | 'preferred-language' | 'chat-drafts';
 
 export interface FeatureTipActionsProps {
     /** Retires the tip. */
@@ -25,13 +28,20 @@ export interface FeatureTipDefinition {
     /** One line, the feature's promise. Truncates, so keep it short. */
     title: string;
     /** One or two sentences under it. */
-    text: string;
+    text: React.ReactNode;
     icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
     /**
      * Inside the sidebar, above the composer, like in-panel release notes;
      * otherwise the floating card in the main window's corner.
      */
     inPanel: boolean;
+    /**
+     * Not held back by the welcome card's gap: the tip answers something the
+     * user just did, which is most useful in their first session.
+     */
+    skipsWelcomeGap?: boolean;
+    /** Feedback for an action just completed, even if a previous tip was recent. */
+    skipsTipGap?: boolean;
     /** A visual between the text and the buttons — a taste of the feature. */
     Showcase?: React.ComponentType;
     /** The button row. Defaults to a single "Got it". */
@@ -39,6 +49,25 @@ export interface FeatureTipDefinition {
 }
 
 export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
+    'chat-drafts': {
+        id: 'chat-drafts',
+        title: 'Draft saved on this device',
+        text: (
+            <>
+                Beaver saves drafts when you switch chats. Find replies in chats{' '}
+                <span className="whitespace-nowrap">
+                    marked <DraftIcon className="beaver-draft-tip__inline" />
+                    <span className="sr-only">with a pencil</span>
+                </span>{' '}
+                or under <span className="font-medium">Drafts</span>.
+            </>
+        ),
+        icon: props => <IdeaIcon {...props} width={15} height={15} />,
+        inPanel: true,
+        skipsTipGap: true,
+        Showcase: ChatDraftTipShowcase,
+        Actions: ChatDraftTipActions,
+    },
     'run-status-popup': {
         id: 'run-status-popup',
         title: 'Beaver keeps going when closed',
@@ -55,5 +84,14 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
         icon: IdeaIcon,
         inPanel: true,
         Showcase: NoteExportTipShowcase,
+    },
+    'preferred-language': {
+        id: 'preferred-language',
+        title: 'Language for actions',
+        text: 'Which language should Beaver use when you run an action without typing? You can change this later in Settings → Actions.',
+        icon: GlobeIcon,
+        inPanel: true,
+        skipsWelcomeGap: true,
+        Actions: PreferredLanguageTipActions,
     },
 };

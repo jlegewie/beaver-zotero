@@ -170,6 +170,41 @@ describe('getToolResultLabelSuffix', () => {
         expect(getToolResultLabelSuffix(itemListView(1), 'item_search_by_topic')).toBe(' (1 result)');
     });
 
+    it('counts the documents find_highlight_passages read, not results', () => {
+        const view = (count: number): ItemListView => ({ ...itemListView(count), tool_name: 'find_highlight_passages' });
+        expect(getToolResultLabelSuffix(view(2), 'find_highlight_passages')).toBe(' (2 documents)');
+        expect(getToolResultLabelSuffix(view(1), 'find_highlight_passages')).toBe(' (1 document)');
+        expect(getToolResultLabelSuffix(view(0), 'find_highlight_passages')).toBeNull();
+    });
+
+    it('leaves documents the passage finder failed on out of its count', () => {
+        const view = (statuses: Array<'ok' | 'error' | undefined>): ItemListView => ({
+            view_type: 'item_list',
+            tool_name: 'find_highlight_passages',
+            items: statuses.map((status, i) => ({
+                kind: 'item' as const, library_id: 1, zotero_key: `K${i}`, display_name: `Item ${i}`, status,
+            })),
+        });
+        expect(getToolResultLabelSuffix(view(['ok', 'ok', undefined, 'ok', 'ok', 'error']), 'find_highlight_passages'))
+            .toBe(' (5 documents)');
+        expect(getToolResultLabelSuffix(view(['ok', 'error']), 'find_highlight_passages')).toBe(' (1 document)');
+        expect(getToolResultLabelSuffix(view(['error', 'error']), 'find_highlight_passages'))
+            .toBe(' (no documents read)');
+    });
+
+    it('leaves failed rows out of an item-list result count', () => {
+        const view: ItemListView = {
+            view_type: 'item_list',
+            tool_name: 'extract',
+            items: [
+                { kind: 'item', library_id: 1, zotero_key: 'AAA', display_name: 'Smith 2020', status: 'ok' },
+                { kind: 'web_page', web_id: 'web-X', display_name: 'cdc.gov', status: 'error' },
+            ],
+        };
+        expect(getToolResultLabelSuffix(view, 'extract')).toBe(' (1 result)');
+        expect(getToolResultLabelSuffix({ ...view, items: [view.items[1]] }, 'extract')).toBeNull();
+    });
+
     it('returns a match count for attachment search', () => {
         const view: AttachmentSearchView = {
             view_type: 'attachment_search', tool_name: 'find_in_attachments', query: 'q',

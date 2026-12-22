@@ -276,6 +276,27 @@ describe('getChangesCardHeading trail', () => {
         expect(getChangesCardHeading(rows).trail).toBe('1 changed since proposed, 1 failed');
     });
 
+    it('counts an undone item edit by the items it changed, not every item it named', () => {
+        const rows = rowsOf([action({
+            action_type: 'edit_item_tags',
+            status: 'undone',
+            proposed_data: {
+                items: [
+                    { item_id: 'u-AAAA2222', add_tags: ['x'] },
+                    { item_id: 'u-BBBB3333', add_tags: ['x'] },
+                    { item_id: 'u-CCCC4444', add_tags: ['x'], remove_tags: ['gone'] },
+                ],
+                current_state: {
+                    'u-AAAA2222': { tags: [] },
+                    'u-BBBB3333': { tags: ['x'] },
+                    'u-CCCC4444': { tags: ['x'] },
+                },
+            },
+        })]);
+
+        expect(getChangesCardHeading(rows).trail).toMatch(/^1 /);
+    });
+
     it('names underlines apart from highlights', () => {
         const created = (count: number) => ({
             created: Array.from({ length: count }, (_, index) => ({ client_item_id: `c${index}` })),

@@ -1,28 +1,132 @@
 import React, { useState, useRef, useCallback, useMemo } from 'react';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
-import { PlusSignIcon, BookSearchIcon, LayersIcon, HighlighterIcon, ZapIcon, QuillWriteIcon } from '../components/icons/icons';
-import { CSSIcon, CSSItemTypeIcon } from '../components/icons/zotero';
+import { PlusSignIcon } from '../components/icons/icons';
+import { actionIcon } from '../components/icons/categoryIcons';
+import GroupIcon from '../components/icons/GroupIcon';
 import { currentMessageContentAtom } from '../atoms/messageComposition';
-import { actionsAtom, actionContextAtom, resolveActionForStagingAtom } from '../atoms/actions';
-import { computeActionGroups } from '../utils/actionVisibility';
+import { actionGroupsAtom, resolveActionForStagingAtom } from '../atoms/actions';
+import { allowActionStartAtom } from '../atoms/plusToolsGate';
+import type { ActionBinding, ActionGroup } from '../utils/actionVisibility';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
-import { Action, ActionCategory, ActionTargetType, KnownActionCategory } from '@beaver/agent-core/types/actions';
+import { RETIRED_COMMANDS } from '../types/archivedActions';
+import { Action } from '@beaver/agent-core/types/actions';
 import { SlashCommandDescriptor, getActionCommand } from '@beaver/agent-ui/composer/slashCommands';
 import { matchMenuTrigger, queryForMenuTrigger, OpenTrigger } from '@beaver/agent-ui/composer/useAddSourcesMenu';
 import { MenuPosition, SearchMenuItem } from '@beaver/agent-ui/primitives/SearchMenu';
 
-// Category icons match the homepage launcher and Actions preferences. Zap for missing/unknown categories.
-const CATEGORY_ICON_ENTRIES = {
-    research: BookSearchIcon,
-    write: QuillWriteIcon,
-    organize: LayersIcon,
-    annotate: HighlighterIcon,
-} satisfies Record<KnownActionCategory, React.ComponentType<React.SVGProps<SVGSVGElement>>>;
+/** The names a slash query matches an action by: its title, the short title
+ *  its home button shows, its /command, and the commands of retired built-ins
+ *  it took over. */
+export function searchNames(action: Action): string[] {
+    const retired = Object.keys(RETIRED_COMMANDS).filter(command => RETIRED_COMMANDS[command] === action.id);
+    return [action.title, action.shortTitle, getActionCommand(action), ...retired]
+        .filter((name): name is string => !!name)
+        .map(name => name.toLowerCase());
+}
 
-/** Map so Object.prototype names (`constructor`, …) don't inherit a function. */
-const CATEGORY_ICONS = new Map<string, React.ComponentType<React.SVGProps<SVGSVGElement>>>(Object.entries(CATEGORY_ICON_ENTRIES));
-const categoryIcon = (cat: ActionCategory | undefined): React.ComponentType<React.SVGProps<SVGSVGElement>> =>
-    (cat && CATEGORY_ICONS.get(cat)) || ZapIcon;
+/** Where the typed query first matches one of the action's names (see
+ *  searchNames), or -1. */
+function queryPosition(action: Action, query: string): number {
+    const positions = searchNames(action).map(name => name.indexOf(query)).filter(position => position !== -1);
+    return positions.length > 0 ? Math.min(...positions) : -1;
+}
+
+/** Best match first when there is a query, then most recently used, then the
+ *  action's own sort order. */
+function sortByRelevance(actions: Action[], query: string): Action[] {
+    return [...actions].sort((a, b) => {
+        if (query) {
+            const posA = queryPosition(a, query);
+            const posB = queryPosition(b, query);
+            if (posA !== posB) return posA - posB;
+        }
+        if (a.lastUsed && !b.lastUsed) return -1;
+        if (!a.lastUsed && b.lastUsed) return 1;
+        if (a.lastUsed && b.lastUsed) {
+            const diff = new Date(b.lastUsed).getTime() - new Date(a.lastUsed).getTime();
+            if (diff !== 0) return diff;
+        }
+        return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
+    });
+}
+
+function groupHeaderItem(group: ActionGroup): SearchMenuItem {
+    const header: SearchMenuItem = { label: group.label, onClick: () => {}, isGroupHeader: true };
+    if (group.iconInfo) {
+        header.customContent = (
+            <span className="display-flex items-center gap-1 truncate">
+                <span className="scale-80 flex-shrink-0">
+                    <GroupIcon info={group.iconInfo} />
+                </span>
+                <span className="truncate">{group.label}</span>
+            </span>
+        );
+    }
+    return header;
+}
+
+/**
+ * The slash menu's rows for the given action groups and typed query.
+ *
+ * Groups keep their priority order (`computeActionGroups`): what the user is
+ * looking at — the open file or note, attached or selected items, the selected
+ * collection — comes before the actions that need no context, so picking the
+ * first suggestion acts on the selection, as the homepage actions tray does.
+ * Every group is headed once a context group is listed; with none, the general
+ * actions stand alone without a header.
+ *
+ * The first group sits next to the input and its best match takes the initial
+ * focus: at the top when the menu opens below the input, at the bottom when it
+ * opens above. Headers stay above their actions either way. `SearchMenu`
+ * reverses the rows of a menu that opens above, so for that case they are
+ * built from the bottom up.
+ */
+export function buildSlashMenuItems(
+    groups: readonly ActionGroup[],
+    rawQuery: string,
+    verticalPosition: 'above' | 'below',
+    handlers: {
+        onSelect: (action: Action, binding: ActionBinding) => void;
+        onCreateAction: () => void;
+    },
+): SearchMenuItem[] {
+    const query = rawQuery.toLowerCase();
+    const visibleGroups = groups
+        .map(group => ({
+            group,
+            actions: sortByRelevance(
+                query ? group.actions.filter(a => queryPosition(a, query) !== -1) : group.actions,
+                query,
+            ),
+        }))
+        .filter(entry => entry.actions.length > 0);
+    const showHeaders = visibleGroups.some(entry => entry.group.id !== 'global');
+
+    const items: SearchMenuItem[] = [];
+    for (const { group, actions } of visibleGroups) {
+        const actionItems = actions.map((action): SearchMenuItem => ({
+            label: action.title,
+            icon: actionIcon(action),
+            onClick: () => handlers.onSelect(action, group.bind(action)),
+        }));
+        // Opening above, SearchMenu reverses every row, so a group's header
+        // goes after its actions to end up above them.
+        if (verticalPosition === 'above') {
+            items.push(...actionItems);
+            if (showHeaders) items.push(groupHeaderItem(group));
+        } else {
+            if (showHeaders) items.push(groupHeaderItem(group));
+            items.push(...actionItems);
+        }
+    }
+
+    // "Create Action" sits at the far end from the input.
+    if (!query || items.length === 0) {
+        if (items.length > 0) items.push({ label: '', isDivider: true, onClick: () => {} });
+        items.push({ label: 'Create Action', icon: PlusSignIcon, onClick: handlers.onCreateAction });
+    }
+    return items;
+}
 
 export function useSlashMenu(
     inputRef: React.RefObject<HTMLElement | null>,
@@ -48,9 +152,9 @@ export function useSlashMenu(
     const setMessageContent = options?.setContent ?? setComposeMessageContent;
     const attachTargets = options?.attachTargets ?? true;
     const getCaretOffset = options?.getCaretOffset;
-    const allActions = useAtomValue(actionsAtom);
-    const ctx = useAtomValue(actionContextAtom);
+    const actionGroups = useAtomValue(actionGroupsAtom);
     const resolveActionForStaging = useSetAtom(resolveActionForStagingAtom);
+    const allowActionStart = useSetAtom(allowActionStartAtom);
 
     const [isSlashMenuOpen, setIsSlashMenuOpen] = useState(false);
     const [slashMenuPosition, setSlashMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
@@ -65,9 +169,10 @@ export function useSlashMenu(
     // Selecting an action attaches the targets it binds to and completes the
     // typed "/query" into a styled command pill. Both happen in this click, so
     // the text after the query is still what it was when the `/` was typed.
-    // When the action cannot run nothing is staged, the typed text is left
-    // alone, and a popup explains why.
-    const handleSlashSelect = useCallback((action: Action, groupTargetType?: ActionTargetType) => {
+    // When the action cannot run (it needs Plus Tools the next message would
+    // not get, or its target is gone) nothing is staged, the typed text is
+    // left alone, and a popup explains why.
+    const handleSlashSelect = useCallback((action: Action, binding: ActionBinding) => {
         const queryLength = slashQueryRef.current.length;
         const keepAfter = slashTriggerRef.current?.suffix.length ?? 0;
         setIsSlashMenuOpen(false);
@@ -75,17 +180,20 @@ export function useSlashMenu(
         slashQueryRef.current = '';
         slashTriggerRef.current = null;
 
+        if (!allowActionStart(action)) return;
         const descriptor = resolveActionForStaging({
             actionId: action.id,
-            targetType: groupTargetType,
+            targetType: binding.targetType,
+            contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
             fallbackTitle: action.title,
             attachToComposer: attachTargets,
+            selectionCap: binding.selectionCap,
         });
         if (!descriptor) return;
 
         insertSlashCommand?.(descriptor, queryLength, keepAfter);
         setTimeout(() => focusInput ? focusInput() : inputRef.current?.focus(), 0);
-    }, [attachTargets, focusInput, inputRef, insertSlashCommand, resolveActionForStaging]);
+    }, [allowActionStart, attachTargets, focusInput, inputRef, insertSlashCommand, resolveActionForStaging]);
 
     const handleSlashDismiss = useCallback(() => {
         slashTriggerRef.current = null;
@@ -93,148 +201,20 @@ export function useSlashMenu(
         setSlashSearchQuery('');
     }, []);
 
+    // Built only while the menu is open: every message in the chat history
+    // mounts this hook for its edit overlay.
     const slashMenuItems = useMemo<SearchMenuItem[]>(() => {
-        const query = slashSearchQuery.toLowerCase();
-        const groups = computeActionGroups(allActions, ctx);
-
-        // "Create Action" footer
-        const createActionItem: SearchMenuItem = {
-            label: 'Create Action',
-            icon: PlusSignIcon,
-            onClick: () => {
+        if (!isSlashMenuOpen) return [];
+        return buildSlashMenuItems(actionGroups, slashSearchQuery, verticalPosition, {
+            onSelect: handleSlashSelect,
+            onCreateAction: () => {
                 slashTriggerRef.current = null;
                 setIsSlashMenuOpen(false);
                 setSlashSearchQuery('');
                 openPreferencesWindow('actions');
             },
-        };
-
-        // The typed query matches against both the action title and its
-        // /command name (what the pill will actually insert).
-        const queryPosition = (a: Action): number => {
-            const inTitle = a.title.toLowerCase().indexOf(query);
-            const inCommand = getActionCommand(a).toLowerCase().indexOf(query);
-            if (inTitle === -1) return inCommand;
-            if (inCommand === -1) return inTitle;
-            return Math.min(inTitle, inCommand);
-        };
-
-        const sortByRelevance = (actions: Action[]): Action[] => {
-            return [...actions].sort((a, b) => {
-                if (query) {
-                    const posA = queryPosition(a);
-                    const posB = queryPosition(b);
-                    if (posA !== posB) return posA - posB;
-                }
-                if (a.lastUsed && !b.lastUsed) return -1;
-                if (!a.lastUsed && b.lastUsed) return 1;
-                if (a.lastUsed && b.lastUsed) {
-                    const diff = new Date(b.lastUsed).getTime() - new Date(a.lastUsed).getTime();
-                    if (diff !== 0) return diff;
-                }
-                return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
-            });
-        };
-
-        // Filter each group's actions by query, sort, and drop empty groups
-        const visibleGroups = groups
-            .map(g => ({
-                ...g,
-                filtered: sortByRelevance(
-                    query
-                        ? g.actions.filter(a => queryPosition(a) !== -1)
-                        : g.actions
-                ),
-            }))
-            .filter(g => g.filtered.length > 0);
-
-        const globalFirstGroups = [...visibleGroups].sort((a, b) => {
-            if (a.id === 'global' && b.id !== 'global') return -1;
-            if (a.id !== 'global' && b.id === 'global') return 1;
-            return 0;
         });
-
-        // Always show headers when there are context-specific groups (non-global).
-        // General actions are intentionally unheaded so they sit directly at the
-        // top of the slash menu before any context-specific sections.
-        const hasContextGroup = visibleGroups.some(g => g.id !== 'global');
-        const showHeaders = hasContextGroup;
-
-        const items: SearchMenuItem[] = [];
-        let lastHeader: string | null = null;
-
-        const buildHeaderItem = (group: typeof visibleGroups[0]): SearchMenuItem => {
-            const headerItem: SearchMenuItem = {
-                label: group.label,
-                onClick: () => {},
-                isGroupHeader: true,
-            };
-            if (group.iconInfo) {
-                headerItem.customContent = (
-                    <span className="display-flex items-center gap-1 truncate">
-                        <span className="scale-80 flex-shrink-0">
-                            {group.iconInfo.type === 'item-type'
-                                ? <CSSItemTypeIcon itemType={group.iconInfo.name} className="icon-16" />
-                                : <CSSIcon name={group.iconInfo.name} className="icon-16" />}
-                        </span>
-                        <span className="truncate">{group.label}</span>
-                    </span>
-                );
-            }
-            return headerItem;
-        };
-
-        if (verticalPosition === 'above') {
-            // For "above" mode, SearchMenu reverses the array for display.
-            // Build in reverse visual order:
-            //   - Groups: general actions first visually, context groups after
-            //   - Within each group: actions first, then header
-            //     (after reverse: header above its actions)
-            //   - Create Action last (ends up at top after reverse)
-            for (const group of [...globalFirstGroups].reverse()) {
-                for (const action of group.filtered) {
-                    items.push({
-                        label: action.title,
-                        icon: categoryIcon(action.category),
-                        onClick: () => handleSlashSelect(action, group.targetType),
-                    });
-                }
-                if (showHeaders && group.id !== 'global' && group.label !== lastHeader) {
-                    items.push(buildHeaderItem(group));
-                    lastHeader = group.label;
-                }
-            }
-        } else {
-            // For "below" mode, SearchMenu does NOT reverse.
-            // Build in normal visual order (top-to-bottom):
-            //   - Groups: general actions first, context groups after
-            //   - Within each group: header first, then actions
-            //   - Create Action last (at bottom)
-            for (const group of globalFirstGroups) {
-                if (showHeaders && group.id !== 'global' && group.label !== lastHeader) {
-                    items.push(buildHeaderItem(group));
-                    lastHeader = group.label;
-                }
-                for (const action of group.filtered) {
-                    items.push({
-                        label: action.title,
-                        icon: categoryIcon(action.category),
-                        onClick: () => handleSlashSelect(action, group.targetType),
-                    });
-                }
-            }
-        }
-
-        // Create Action at end of array (top after reverse for "above", bottom for "below")
-        if (!query || items.length === 0) {
-            if (items.length > 0) {
-                items.push({ label: '', isDivider: true, onClick: () => {} });
-            }
-            items.push(createActionItem);
-        }
-
-        return items;
-    }, [allActions, ctx, slashSearchQuery, handleSlashSelect, verticalPosition]);
+    }, [isSlashMenuOpen, actionGroups, slashSearchQuery, handleSlashSelect, verticalPosition]);
 
     /** Handle onChange for the textarea when the slash menu is open. Returns true if handled. */
     const handleSlashMenuChange = useCallback((value: string): boolean => {

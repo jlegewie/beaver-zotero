@@ -14,7 +14,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 const mocks = vi.hoisted(() => ({
     resolveObjectId: vi.fn(),
     resolveItemReference: vi.fn(),
-    checkLibraryExcluded: vi.fn(() => null),
+    checkLibraryExcluded: vi.fn<() => { message: string } | null>(() => null),
     getAttachmentInfoForItem: vi.fn(),
     getCreatorTypeInfo: vi.fn(() => null),
 }));
@@ -132,6 +132,23 @@ beforeEach(() => {
 });
 
 describe('metadata identity and field quality', () => {
+    it('checks permission before resolving a parent ID or inspecting its files', async () => {
+        mocks.checkLibraryExcluded.mockReturnValueOnce({ message: 'Excluded' });
+        const result = await handleGetMetadataRequest(request({ include_attachments: true }));
+        expect(result.items).toEqual([]);
+        expect(result.not_found).toEqual(['u-AAAAAAAA']);
+        expect(mocks.resolveItemReference).not.toHaveBeenCalled();
+    });
+
+    it('withholds a trashed work and its files before expanding the parent', async () => {
+        const item = regularItem('AAAAAAAA', { deleted: true });
+        mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });
+        const result = await handleGetMetadataRequest(request({ include_attachments: true }));
+        expect(result.items).toEqual([]);
+        expect(result.not_found).toEqual(['u-AAAAAAAA']);
+        expect(getAsync).not.toHaveBeenCalled();
+    });
+
     it('adds qualified memberships without changing legacy key and name fields', async () => {
         vi.mocked(libraryRefForLibraryID).mockReturnValue('g12345');
         mocks.resolveObjectId.mockReturnValue({ library_id: 7, zotero_key: 'AAAAAAAA' });

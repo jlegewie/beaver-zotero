@@ -160,6 +160,16 @@ describe('locator resolution by id scheme', () => {
         expect(extractAndCacheResolvedPdfDocument).not.toHaveBeenCalled();
     });
 
+    it('looks up no document for a table cell or row, which names no page', async () => {
+        const resolved = await preloadStructuralLocatorPages(
+            '<citation id="1-TABLE123" loc="cell:u-PAPER123/design"/><citation id="1-TABLE123" loc="row:u-PAPER123"/>',
+        );
+
+        expect(resolved).toEqual({ pages: {}, unresolved: [], unavailable: [], missing: [] });
+        expect(Zotero.Items.getByLibraryAndKeyAsync).not.toHaveBeenCalled();
+        expect(getResult).not.toHaveBeenCalled();
+    });
+
     it('never extracts a remote-only file for the current version', async () => {
         getResult.mockResolvedValue(null);
         attachment.getFilePathAsync = vi.fn().mockResolvedValue(null);

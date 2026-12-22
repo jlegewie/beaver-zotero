@@ -56,7 +56,7 @@ export type TableViewCommand =
     | 'sources'
     | 'add-items'
     | 'add-column'
-    | 'add-new-items'
+    | 'apply-updates'
     | 'fill-pending'
     | 'fill-trial'
     | 'fill-selected'
@@ -80,7 +80,7 @@ export interface TableTabMountOptions {
     initial?: { spec: TableSpec; version: number };
     /** A row or cell to bring into view once the table is on screen. */
     focus?: TableFocusTarget;
-    /** A fill's failed rows, shown once the table is on screen. */
+    /** A fill's failed rows to show, or the table's updates to take in, once the table is on screen. */
     request?: TableTabRequest;
     /** The spec's title changed; the tab and the window title follow it. */
     onTitle(title: string): void;
@@ -99,7 +99,7 @@ export interface TableTabHandle {
     reload(): void;
     /** Brings a row or cell into view, clearing filters that hide it. */
     focus(target: TableFocusTarget): void;
-    /** Shows a fill's failed rows. */
+    /** Shows a fill's failed rows, or takes the table's updates in. */
     request(request: TableTabRequest): void;
     /** The window's selected tab changed: the tab may have been shown or hidden. */
     selectionChanged(): void;

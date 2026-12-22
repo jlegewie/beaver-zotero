@@ -37,6 +37,7 @@ describe('zoteroItemData.resolveItemDisplay', () => {
         resolveLibraryRef.mockReturnValue(7);
         getByLibraryAndKeyAsync.mockResolvedValue({
             isNote: () => false,
+            isAnnotation: () => false,
             isAttachment: () => false,
             isRegularItem: () => true,
             getBestAttachment: vi.fn().mockResolvedValue({ id: 10 }),
@@ -71,6 +72,7 @@ describe('zoteroItemData.resolveItemDisplay', () => {
         resolveLibraryRef.mockReturnValue(7);
         getByLibraryAndKeyAsync.mockResolvedValue({
             isNote: () => false,
+            isAnnotation: () => false,
             isAttachment: () => false,
             isRegularItem: () => true,
             getBestAttachment,
@@ -104,6 +106,7 @@ describe('zoteroItemData.resolveItemDisplay', () => {
     it('loads an attachment parent asynchronously before deriving its display name', async () => {
         const attachment = {
             isNote: () => false,
+            isAnnotation: () => false,
             isAttachment: () => true,
             isRegularItem: () => false,
             parentItemID: 23,
@@ -111,6 +114,7 @@ describe('zoteroItemData.resolveItemDisplay', () => {
         };
         const parent = {
             isNote: () => false,
+            isAnnotation: () => false,
             isAttachment: () => false,
             isRegularItem: () => true,
             firstCreator: 'Jones',
@@ -133,6 +137,69 @@ describe('zoteroItemData.resolveItemDisplay', () => {
         expect(loadDataTypes).toHaveBeenCalledWith([parent], ['itemData', 'creators']);
         expect(display?.displayName).toBe('Jones 2022');
         expect(display?.creator).toBe('Jones');
+    });
+
+    it('names an item with no creator by its title and year', async () => {
+        resolveLibraryRef.mockReturnValue(7);
+        getByLibraryAndKeyAsync.mockResolvedValue({
+            isNote: () => false,
+            isAnnotation: () => false,
+            isAttachment: () => false,
+            isRegularItem: () => true,
+            getBestAttachment: vi.fn().mockResolvedValue(null),
+            firstCreator: '',
+            getDisplayTitle: () => 'Annual Report on Housing',
+            getField: (field: string) => field === 'date' ? '2019-05-01' : '',
+            itemType: 'report',
+        });
+
+        const display = await zoteroItemData.resolveItemDisplay(
+            { library_id: 7, zotero_key: 'NOAUTH01' },
+            { attachment: false },
+        );
+
+        expect(display?.displayName).toBe('Annual Report on Housing 2019');
+        expect(display?.creator).toBeUndefined();
+    });
+
+    it('names a standalone attachment by its own title', async () => {
+        resolveLibraryRef.mockReturnValue(7);
+        getByLibraryAndKeyAsync.mockResolvedValue({
+            isNote: () => false,
+            isAnnotation: () => false,
+            isAttachment: () => true,
+            isRegularItem: () => false,
+            parentItemID: undefined,
+            parentItem: undefined,
+            firstCreator: '',
+            getDisplayTitle: () => 'scan-0042.pdf',
+            getField: (field: string) => field === 'title' ? 'scan-0042.pdf' : '',
+            itemType: 'attachment',
+        });
+
+        const display = await zoteroItemData.resolveItemDisplay({ library_id: 7, zotero_key: 'STANDA01' });
+
+        expect(getAsync).not.toHaveBeenCalled();
+        expect(display?.displayName).toBe('scan-0042.pdf');
+        expect(display?.hasReadableAttachment).toBe(true);
+    });
+
+    it('names an annotation by its highlighted text', async () => {
+        resolveLibraryRef.mockReturnValue(7);
+        getByLibraryAndKeyAsync.mockResolvedValue({
+            isNote: () => false,
+            isAnnotation: () => true,
+            isAttachment: () => false,
+            isRegularItem: () => false,
+            firstCreator: '',
+            getDisplayTitle: () => 'Housing costs rose',
+            getField: () => '',
+            itemType: 'annotation',
+        });
+
+        const display = await zoteroItemData.resolveItemDisplay({ library_id: 7, zotero_key: 'ANNOT001' });
+
+        expect(display?.displayName).toBe('Housing costs rose');
     });
 });
 
@@ -178,6 +245,27 @@ describe('zoteroItemData.resolveLinkedObject', () => {
             attachmentLinkMode: 0,
         }));
         expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'attachment', contentKind: 'pdf' });
+    });
+
+    it('names a research table rather than its snapshot attachment', async () => {
+        (Zotero as any).Attachments = { LINK_MODE_IMPORTED_URL: 1 };
+        const loadDataTypes = vi.fn().mockResolvedValue(undefined);
+        (Zotero as any).Items.loadDataTypes = loadDataTypes;
+        const snapshot = (url: string) => itemOf('attachment', {
+            attachmentContentType: 'text/html',
+            attachmentFilename: 'table.html',
+            attachmentLinkMode: 1,
+            isTopLevelItem: () => true,
+            getField: (field: string) => (field === 'url' ? url : ''),
+        });
+        getByLibraryAndKeyAsync.mockResolvedValueOnce(snapshot('beaver://table/ANVV522N'));
+        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'table' });
+        // Never item.loadDataType: it would drop the snapshot's unsaved field changes.
+        expect(loadDataTypes).toHaveBeenCalledWith([expect.anything()], ['itemData']);
+        getByLibraryAndKeyAsync.mockResolvedValueOnce(snapshot('https://example.org/page'));
+        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual(
+            expect.objectContaining({ kind: 'attachment' }),
+        );
     });
 
     it('falls back to a collection when the key names no item', async () => {

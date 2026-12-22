@@ -21,6 +21,8 @@ import {
     SessionRefreshError,
 } from '@beaver/agent-core/types/apiErrors';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
+import { AgentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { ThreadRepository } from '../../../src/services/threads/threadRepository';
 import { ApiService } from '@beaver/agent-core/transport/apiService';
 import { getRuntimeAdapter, setRuntimeAdapter, type RuntimeAdapter } from '@beaver/agent-core/platform/runtime';
 
@@ -50,6 +52,19 @@ describe('ApiService authentication recovery', () => {
     afterEach(() => {
         setCredentialAdapter(undefined);
         vi.unstubAllGlobals();
+    });
+
+    it.each([true, false])('rejects a refreshed token for another account (proactive=%s)', async proactive => {
+        mockSupabase.auth.getSession.mockResolvedValue({ data: {
+            session: { access_token: 'initial', user: { id: 'first' }, expires_at: proactive ? 1 : undefined },
+        } });
+        mockSupabase.auth.refreshSession.mockResolvedValue({ data: {
+            session: { access_token: 'replacement', user: { id: 'second' } },
+        } });
+        fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+        await expect(service.post('/request', {}, { expectedAccountId: 'first' }))
+            .rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+        expect(fetchMock).toHaveBeenCalledTimes(proactive ? 0 : 1);
     });
 
     it('reports a repeated 401 once with the originating generation', async () => {
@@ -120,6 +135,41 @@ describe('ApiService authentication recovery', () => {
             .rejects.toThrow('no longer allowed');
         expect(assertDispatch).toHaveBeenCalledTimes(2);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['getSession', 'refreshSession'] as const)('rechecks item history scope after %s', async (step) => {
+        const beaver = { ...Zotero.Beaver, libraryScopeInitialized: true, searchableLibraryIds: [7] };
+        vi.stubGlobal('Zotero', { ...Zotero, Beaver: beaver });
+        const repo = new ThreadRepository();
+        const filter = { libraryId: 7, libraryRef: 'g42', keys: ['A'], itemKey: 'A', label: 'Book', itemType: 'book' };
+        mockSupabase.auth[step].mockImplementationOnce(async () => {
+            beaver.searchableLibraryIds = [];
+            return { data: { session: { access_token: 'fixture' } }, error: null };
+        });
+        fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
+        await repo.loadThreadsByItem({ key: 'item', filter });
+        expect(beaver.searchableLibraryIds).toEqual([]);
+        expect(fetchMock).toHaveBeenCalledTimes(step === 'getSession' ? 0 : 1);
+    });
+
+    it('drops a revoked action after authentication without losing unrelated updates in the batch', async () => {
+        const actions = new AgentActionsService('https://api.example.com');
+        let allowed = true;
+        mockSupabase.auth.getSession.mockImplementationOnce(async () => {
+            allowed = false;
+            return { data: { session: { access_token: 'token' } }, error: null };
+        });
+        fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true, updated: 1, errors: [] })));
+        const guarded = actions.updateAction('private', { result_data: { zotero_key: 'PRIVATE' } }, {
+            assertDispatch: () => { if (!allowed) throw new Error('revoked'); },
+        });
+        const merged = actions.updateAction('private', { status: 'error' });
+        const other = actions.updateAction('other', { status: 'undone' });
+        const results = await Promise.allSettled([guarded, merged, other]);
+        expect(results.map(r => r.status)).toEqual(['rejected', 'rejected', 'fulfilled']);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ updates: [{ action_id: 'other', status: 'undone' }] });
+        actions.dispose();
     });
 
     it('refreshes and retries once when the backend returns 401', async () => {
@@ -485,6 +535,25 @@ describe('ApiService version headers', () => {
         await expect(service.patch('/api/v1/threads/t1/star', {}, { timeoutMs: 20 }))
             .rejects.toBeInstanceOf(SessionRefreshError);
         expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    });
+
+    it('honours a deadline on DELETE, also when the server never answers', async () => {
+        fetchMock.mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }));
+
+        await expect(service.delete('/api/v1/threads/t1', { timeoutMs: 20 }))
+            .rejects.toBeInstanceOf(RequestTimeoutError);
+        expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    });
+
+    it('bounds the chat delete and rename requests, which hold the chat until they settle', async () => {
+        const { ThreadService } = await import('@beaver/agent-core/transport/threadService');
+        const threads = new ThreadService('https://api.example.com');
+        fetchMock.mockImplementation(async () => new Response('{"id":"t1"}', { status: 200 }));
+        await threads.deleteThread('t1');
+        await threads.renameThread('t1', 'Renamed');
+        expect(fetchMock.mock.calls.map(([, init]) => [init.method, init.signal instanceof AbortSignal])).toEqual([['DELETE', true], ['PATCH', true]]);
     });
 
     it('leaves PATCH unbounded when no deadline is given', async () => {

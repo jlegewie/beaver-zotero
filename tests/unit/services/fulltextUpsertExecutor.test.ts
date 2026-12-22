@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,6 +185,46 @@ describe('FulltextUpsertExecutor', () => {
         if (storageDir) rmSync(storageDir, { recursive: true, force: true });
     });
 
+    describe.each(['hash', 'gzip'] as const)('%s dispatch', (kind) => {
+        it.each(['authentication', '401 refresh'] as const)('rechecks library scope after %s', async (wait) => {
+            const { SearchIndexApiClient } = await vi.importActual<typeof import('../../../src/services/searchIndex/searchIndexApiClient')>(
+                '../../../src/services/searchIndex/searchIndexApiClient',
+            );
+            const client = new SearchIndexApiClient('http://127.0.0.1:1');
+            vi.spyOn(client, 'requirements').mockImplementation(api.requirements);
+            const sent: any[] = [];
+            const revoke = () => vi.mocked(isBackgroundProcessingLibraryEnabled).mockReturnValue(false);
+            vi.spyOn(client, 'getAuthHeaders').mockImplementation(async () => {
+                if (wait === 'authentication' && (kind === 'hash' || sent.length === 1)) revoke();
+                return {};
+            });
+            const refresh = vi.spyOn(client as any, 'refreshAccessToken').mockImplementation(async () => {
+                revoke();
+                return 'synthetic';
+            });
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+                const gzip = (init!.headers as Record<string, string>)['Content-Encoding'] === 'gzip';
+                sent.push(JSON.parse(gzip ? gunzipSync(init!.body as Uint8Array).toString() : String(init!.body)));
+                if (kind === 'gzip' && !gzip) {
+                    return Response.json({ detail: { code: 'payload_required', message: 'payload required' } }, { status: 409 });
+                }
+                return new Response(null, { status: 401 });
+            });
+            const executor = new FulltextUpsertExecutor(client);
+            expect(await executor.execute(record, ctx)).toEqual({ kind: 'release', reason: 'access_changed' });
+            expect(refresh).toHaveBeenCalledTimes(wait === '401 refresh' ? 1 : 0);
+            // Only attempts made before the revocation reached the recorder.
+            expect(sent).toHaveLength(Number(kind === 'gzip') + Number(wait === '401 refresh'));
+            if (sent.length) {
+                expect(sent[0]).toMatchObject({ scope_ref: 'lLOCAL123', zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64) });
+                expect(sent[0]).not.toHaveProperty('payload');
+            }
+            if (sent.length === 2) expect(sent[1].payload).toBeDefined();
+            expect(await executor.execute(record, ctx)).toMatchObject({ reason: 'library_excluded' });
+            expect(fetch).toHaveBeenCalledTimes(sent.length);
+        });
+    });
+
     function parentTrashFixture() {
         const parent = { deleted: false };
         let loaded = false;
@@ -279,7 +320,62 @@ describe('FulltextUpsertExecutor', () => {
         record.payload = { ...record.payload!, doc_hash: 'a'.repeat(64), index_account_id: 'account-a', index_scope_ref: 'g123', index_local_id: 'OLDDEVICE' };
         api.untag.mockResolvedValue({ results: [{ outcome: 'untagged' }] });
         expect(await new FulltextUpsertExecutor(api as any).execute(record, ctx)).toEqual({ kind: 'complete', reason: 'index_untagged' });
-        expect(api.untag).toHaveBeenCalledWith('OLDDEVICE', [{ scope_ref: 'g123', zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64) }]);
+        expect(api.untag).toHaveBeenCalledWith('OLDDEVICE', [{ scope_ref: 'g123', zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64) }], expect.any(Function));
+    });
+
+    it('restores cleanup for a departed group only when its stored scope is allowed', async () => {
+        const { canSendIndexCleanup } = await import('../../../src/services/libraryScope');
+        let excluded = true;
+        Zotero.Beaver.account = { getGeneration: () => 1, getSnapshot: () => ({
+            session: { user: { id: 'owner' } }, libraries: [],
+            data: { profile: { excluded_libraries: excluded ? [{ type: 'group', group_id: 123 }] : [] } },
+        }) } as any;
+        Zotero.Beaver.searchableLibraryIds = [];
+        vi.mocked(isBackgroundProcessingLibraryEnabled).mockReturnValue(false);
+        await db.enqueueBackgroundJob({ ...record, now: 0, jobType: 'fulltext_untag', payload: {
+            ...record.payload!, index_account_id: 'owner', index_scope_ref: 'g123',
+            index_local_id: 'OLDDEVICE', doc_hash: 'a'.repeat(64),
+        } });
+        const proc = new BackgroundExtractor();
+        proc.registerExecutor(new FulltextUpsertExecutor(api as any, 'fulltext_untag'), { maxInFlight: 1 });
+        await proc.processOnce({ awaitLaunchedJobs: true });
+        expect(api.untag).not.toHaveBeenCalled();
+        expect(await db.peekBackgroundJobs()).toEqual([]);
+        expect(await db.restoreIndexCleanup('owner', canSendIndexCleanup)).toBe(0);
+        excluded = false;
+        expect(await db.restoreIndexCleanup('owner', canSendIndexCleanup)).toBe(1);
+        api.untag.mockResolvedValue({ results: [{ outcome: 'untagged' }] });
+        await proc.processOnce({ awaitLaunchedJobs: true });
+        expect(api.untag).toHaveBeenCalledTimes(1);
+        expect(await countCleanupIntents(connection, 'owner')).toBe(0);
+    });
+
+    it.each([1, 4])('blocks a rejoined fixture group under its old library id %s', async libraryId => {
+        Zotero.Beaver.account = { getGeneration: () => 1, getSnapshot: () => ({
+            session: { user: { id: 'owner' } },
+            data: { profile: { excluded_libraries: [] } },
+            libraries: [{ library_id: 2, is_group: true, group_id: 123 }],
+            testExcludedLibraryIds: [2],
+        }) } as any;
+        const result = await new FulltextUpsertExecutor(api as any).execute({
+            ...record, libraryId, jobType: 'fulltext_untag',
+            payload: { ...record.payload!, doc_hash: 'a'.repeat(64),
+                index_account_id: 'owner', index_scope_ref: 'g123', index_local_id: 'OLDDEVICE' },
+        }, ctx);
+        expect(result).toMatchObject({ reason: 'access_changed' });
+        expect(api.untag).not.toHaveBeenCalled();
+    });
+
+    it('blocks a stored excluded group even when the local library id is searchable', async () => {
+        Zotero.Beaver.account = { getGeneration: () => 1, getSnapshot: () => ({
+            session: { user: { id: 'owner' } },
+            data: { profile: { excluded_libraries: [{ type: 'group', group_id: 123 }] } },
+        }) } as any;
+        record.jobType = 'fulltext_untag';
+        record.payload = { ...record.payload!, doc_hash: 'a'.repeat(64),
+            index_account_id: 'owner', index_scope_ref: 'g123', index_local_id: 'OLDDEVICE' };
+        expect(await new FulltextUpsertExecutor(api as any).execute(record, ctx)).toMatchObject({ reason: 'access_changed' });
+        expect(api.untag).not.toHaveBeenCalled();
     });
 
     describe('batched cleanup', () => {
@@ -310,7 +406,7 @@ describe('FulltextUpsertExecutor', () => {
             expect(api.untag).toHaveBeenCalledWith('OLDDEVICE', [
                 { scope_ref: 'g123', zotero_key: 'KEYAAAA1', doc_hash: 'b'.repeat(64) },
                 { scope_ref: 'g123', zotero_key: 'KEYBBBB2', doc_hash: 'c'.repeat(64) },
-            ]);
+            ], expect.any(Function));
         });
 
         it('pauses the lane for a failed ref only when its whole batch failed', async () => {
@@ -366,7 +462,7 @@ describe('FulltextUpsertExecutor', () => {
             expect(api.untag).toHaveBeenCalledTimes(1);
             expect(api.untag).toHaveBeenCalledWith('OLDDEVICE', [
                 { scope_ref: 'g123', zotero_key: 'KEYBBBB2', doc_hash: 'c'.repeat(64) },
-            ]);
+            ], expect.any(Function));
         });
 
         it('releases waiting cleanup jobs when the executor is disposed', async () => {
@@ -503,10 +599,6 @@ describe('FulltextUpsertExecutor', () => {
                 await queueCleanupForA();
                 prefs.backgroundProcessingEnabled = false;
             }],
-            ['excluded library', async () => {
-                await queueCleanupForA();
-                vi.mocked(isBackgroundProcessingLibraryEnabled).mockReturnValue(false);
-            }],
         ] as const)('untags when it cannot reacquire: %s', async (_case, arrange) => {
             await arrange();
             expect(await new FulltextUpsertExecutor(api as any).execute(record, ctx))
@@ -585,7 +677,7 @@ describe('FulltextUpsertExecutor', () => {
             expect(await countCleanupIntents(connection, 'account-a')).toBe(0);
         });
 
-        it.each(['done', 'failed'] as const)('untags exclusion cleanup while its %s ledger row is still present', async (status) => {
+        it.each(['done', 'failed'] as const)('retains cleanup locally while its %s ledger row is excluded', async (status) => {
             await queueCleanupForA({ index_cleanup_reason: 'exclusion' });
             await db.recordAttachmentIndexIdentity(1, record.zoteroKey, 'a'.repeat(64),
                 { ...ownerB, index_account_id: 'account-a' });
@@ -595,13 +687,15 @@ describe('FulltextUpsertExecutor', () => {
             } else {
                 await db.markAttachmentUpsertFailed(1, record.zoteroKey, 'a'.repeat(64), 'index_unexpected_error');
             }
+            Zotero.Beaver.searchableLibraryIds = [];
             vi.mocked(isBackgroundProcessingLibraryEnabled).mockReturnValue(false);
             const read = vi.spyOn(db, 'getAttachmentProcessingState');
             expect(await new FulltextUpsertExecutor(api as any).execute(record, ctx))
-                .toEqual({ kind: 'complete', reason: 'index_untagged' });
+                .toEqual({ kind: 'release', reason: 'access_changed' });
+            expect(api.untag).not.toHaveBeenCalled();
             expect(read).not.toHaveBeenCalled();
             expect(await db.getAttachmentProcessingState(1, record.zoteroKey)).toMatchObject({ upsertStatus: status });
-            expect(await countCleanupIntents(connection, 'account-a')).toBe(0);
+            expect(await countCleanupIntents(connection, 'account-a')).toBe(1);
         });
 
         it('untags a deleted attachment instead of trusting its failed acquisition', async () => {
@@ -872,7 +966,7 @@ describe('FulltextUpsertExecutor', () => {
                 expect(result).toMatchObject({ kind: 'retry', error: 'index_untag_busy', countsAsAttempt: false });
                 expect(result).not.toHaveProperty('laneCooldownMs');
                 expect(api.untag).toHaveBeenCalledWith('OLDDEVICE', [{ scope_ref: 'g123',
-                    zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64) }]);
+                    zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64) }], expect.any(Function));
                 expect(await countCleanupIntents(connection, 'owner')).toBe(1);
             }
         });
@@ -938,7 +1032,7 @@ describe('FulltextUpsertExecutor', () => {
         expect(api.upsertPayload).toHaveBeenCalledWith(expect.objectContaining({
             doc_hash: 'a'.repeat(64),
             payload: expect.objectContaining({ schemaVersion: SCHEMA_VERSION }),
-        }));
+        }), expect.any(Function), undefined);
     });
 
     describe('hash-only probe skipping', () => {
@@ -1123,7 +1217,7 @@ describe('FulltextUpsertExecutor', () => {
             scope_ref: 'lLOCAL123',
             zotero_key: 'ABCDEFGH',
             doc_hash: 'b'.repeat(64),
-        }]);
+        }], expect.any(Function));
     });
 
     it.each(['deleted', 'replaced', 'restored', 'acquiring'] as const)('re-inclusion checks the exact exclusion reference: %s', async (state) => {
@@ -1155,7 +1249,7 @@ describe('FulltextUpsertExecutor', () => {
             expect(outcome).toEqual({ kind: 'complete', reason: 'index_untagged' });
             expect(api.untag).toHaveBeenCalledWith(identity.index_local_id, [{
                 scope_ref: identity.index_scope_ref, zotero_key: record.zoteroKey, doc_hash: 'a'.repeat(64),
-            }]);
+            }], expect.any(Function));
         } else {
             expect(outcome).toEqual(state === 'restored'
                 ? { kind: 'complete', reason: 'cleanup_superseded' }
@@ -1398,7 +1492,6 @@ describe('FulltextUpsertExecutor', () => {
             const executor = new FulltextUpsertExecutor(api as any, jobType);
             proc.registerExecutor(executor, {
                 maxInFlight: 1,
-                survivesLibraryExclusion: jobType === 'fulltext_untag',
             });
             proc.start();
 
@@ -1463,7 +1556,7 @@ describe('FulltextUpsertExecutor', () => {
         const proc = new BackgroundExtractor();
         Zotero.Beaver.backgroundExtractor = proc;
         proc.registerExecutor(new FulltextUpsertExecutor(api as any, 'fulltext_untag'),
-            { maxInFlight: 1, survivesLibraryExclusion: true });
+            { maxInFlight: 1 });
         const queued = await db.enqueueBackgroundJob({ ...record, jobType: 'fulltext_untag', now,
             payload: { ...record.payload!, doc_hash: 'b'.repeat(64), index_account_id: 'owner',
                 index_scope_ref: 'lLOCAL123', index_local_id: 'LOCAL123' } });

@@ -341,7 +341,8 @@ async function handleAttachmentDocumentHttpRequest(request: any) {
         timeout_seconds: request.timeout_seconds,
     };
 
-    const response = await handleZoteroDocumentRequest(wsRequest);
+    // Downloads into Zotero's storage only when the caller names a run to count them against.
+    const response = await handleZoteroDocumentRequest(wsRequest, { fileDownloadRunId: request.file_download_run_id });
 
     return {
         resolved_attachment: response.resolved_attachment,
@@ -352,6 +353,7 @@ async function handleAttachmentDocumentHttpRequest(request: any) {
         total_pages: response.total_pages,
         error: response.error,
         error_code: response.error_code,
+        file_download: response.file_download ?? null,
     };
 }
 
@@ -370,7 +372,7 @@ async function handleAttachmentPageImagesHttpRequest(request: any) {
         timeout_seconds: request.timeout_seconds,
     };
     
-    const response = await handleZoteroAttachmentPageImagesRequest(wsRequest);
+    const response = await handleZoteroAttachmentPageImagesRequest(wsRequest, { fileDownloadRunId: request.file_download_run_id });
     
     return {
         attachment: response.attachment,
@@ -378,6 +380,7 @@ async function handleAttachmentPageImagesHttpRequest(request: any) {
         total_pages: response.total_pages,
         error: response.error,
         error_code: response.error_code,
+        file_download: response.file_download ?? null,
     };
 }
 
@@ -496,6 +499,7 @@ async function handleResolvePopulationHttpRequest(request: any) {
         has_attachments: request.has_attachments ?? null,
         max_items: request.max_items ?? 1000,
         exclude_item_ids: request.exclude_item_ids ?? [],
+        order: request.order === 'newest_first' ? 'newest_first' : null,
     };
 
     const response = await handleResolvePopulationRequest(wsRequest);
@@ -529,6 +533,7 @@ async function handleResolvePopulationHttpRequest(request: any) {
         any_conditions_applied: response.any_conditions_applied,
         standalone_attachments_included: response.standalone_attachments_included,
         sibling_snapshots_skipped: response.sibling_snapshots_skipped,
+        order_applied: response.order_applied,
         // A dropped condition widens the population; the caller must not act on
         // ids that came back with a warning.
         warnings: response.warnings,
@@ -1166,11 +1171,40 @@ export function registerEndpoints(): (() => void) | undefined {
         endpoints['/beaver/test/run-snapshot'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/run-snapshot', request));
         // The instance's run sessions (plugin realm); with `sessionId`, one
         // session's state.
-        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string } | undefined) => {
+        // `capacity` changes how many chats may run at once; `stopThreadId`
+        // stops that chat as Stop on its row in a chat list does.
+        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string; capacity?: number; stopThreadId?: string } | undefined) => {
             const runs = Zotero.Beaver.agentRuns;
             if (!runs) return { error: 'agent_runs_unavailable' };
+            if (typeof request?.capacity === 'number') runs.setCapacity(request.capacity);
+            if (typeof request?.stopThreadId === 'string') return { stopped: await runs.stopChat(request.stopThreadId) };
             if (request?.sessionId) return runs.snapshot(request.sessionId) ?? { error: 'session_not_found' };
-            return { sessions: runs.list() };
+            const { entries, atCapacity } = runs.activitySnapshot();
+            return { sessions: runs.list(), activity: entries, atCapacity, unseen: runs.listUnseen(), unsent: runs.listUnsentMessages(), onCard: runs.listMessagesOnCards() };
+        });
+        // A command to a session, as a window's controls send it: `stop`
+        // (with `runId`, only that run), or `approve` / `reject` with `actionId`.
+        endpoints['/beaver/test/run-command'] = createEndpoint(async (request: { sessionId?: string; op?: string; actionId?: string; runId?: string } | undefined) => {
+            const port = request?.sessionId ? Zotero.Beaver.agentRuns?.portOf(request.sessionId) : null;
+            if (!port) return { error: 'session_not_found' };
+            switch (request?.op) {
+                case 'stop': {
+                    // A session parked on a fill stops the fill, as the composer's Stop does.
+                    const fill = port.set('stopParkedFill', request.runId ?? null);
+                    if (fill) return { ok: true, stopped: 'fill' };
+                    if (fill === null) return { ok: false, stopped: null };
+                    await port.set('closeWSConnection', request.runId ?? null);
+                    return { ok: true, stopped: 'run' };
+                }
+                case 'approve':
+                case 'reject': {
+                    if (!request.actionId) return { error: 'action_required' };
+                    const answered = port.set('answerPendingApprovals', { actionIds: [request.actionId], approved: request.op === 'approve' });
+                    return { ok: true, answered };
+                }
+                default:
+                    return { error: 'unknown_op' };
+            }
         });
         endpoints['/beaver/test/chat-stop'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-stop', request));
         endpoints['/beaver/test/chat-continue'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-continue', request));

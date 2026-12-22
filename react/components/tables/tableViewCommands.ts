@@ -28,8 +28,9 @@ export interface TableViewCommandContext {
     /** Adding a column is possible now (the table's limits allow one). */
     canAddColumn: boolean;
     addColumn?(): void;
-    newItems: number;
-    addNewItems?(): void;
+    /** The table has updates to take in (`useTableUpdates`). */
+    hasUpdates: boolean;
+    applyUpdates?(): void;
     removeRows(rowIds: string[]): void;
     fillRunning: boolean;
     /** Opens the Fill button's plan. */
@@ -70,7 +71,7 @@ export function tableViewAvailability(context: TableViewCommandContext): Record<
         sources: loaded && view.canEditSources && context.sourcesEditable,
         'add-items': editable && !!addItemsControl(context.host),
         'add-column': editable && context.canAddColumn && !!context.addColumn,
-        'add-new-items': editable && context.newItems > 0 && !!context.addNewItems,
+        'apply-updates': editable && context.hasUpdates && !!context.applyUpdates,
         'fill-pending': editable,
         'fill-trial': editable,
         'fill-selected': editable && selected,
@@ -112,7 +113,7 @@ export function runTableViewCommand(command: TableViewCommand, context: TableVie
         case 'sources': view.openSources(); break;
         case 'add-items': addItemsControl(context.host)!.click(); break;
         case 'add-column': context.addColumn!(); break;
-        case 'add-new-items': context.addNewItems!(); break;
+        case 'apply-updates': context.applyUpdates!(); break;
         case 'fill-pending': context.openFillPlan({ kind: 'pending' }); break;
         case 'fill-trial': context.openFillPlan({ kind: 'pending', limit: TRIAL_ROWS }); break;
         case 'fill-selected': context.openFillPlan({ kind: 'cells', rows: selected() }); break;

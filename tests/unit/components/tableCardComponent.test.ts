@@ -13,7 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Provider, createStore } from 'jotai';
+import { Provider } from 'jotai';
 import type {
     WSTableCardResponse,
     WSTableCreateCardRequest,
@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // The card's window answers the short-window media query from `mocks.shortWindow`.
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({
     useSurfaceWindow: () => ({
         matchMedia: () => ({ matches: mocks.shortWindow, addEventListener: () => {}, removeEventListener: () => {} }),
@@ -90,7 +91,7 @@ import { initialTableCardDraft } from '@beaver/agent-core/run-state/tableCardDra
 import { TableCard } from '../../../react/components/tables/card/TableCard';
 import { TableFillCard } from '../../../react/components/tables/card/TableFillCard';
 import { searchableLibraryIdsAtom } from '../../../react/atoms/profile';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 const FIXTURES = join(__dirname, '../../fixtures/artifacts/table-cards');
 const read = (name: string) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'));
@@ -103,14 +104,12 @@ let root: Root | null = null;
 let container: HTMLDivElement;
 let sent: WSTableCardResponse[];
 
-/** A store that is also the run session's, as the card writes its draft there. */
-function withRunSession(store = createStore()) {
-    installStoreRunSession(store);
-    return store;
+/** The store of the run session the window shows, as the card writes its draft there. */
+function withRunSession() {
+    return openChatSession().store;
 }
 
-function render(request: WSTableCreateCardRequest, store = createStore()) {
-    withRunSession(store);
+function render(request: WSTableCreateCardRequest, store = withRunSession()) {
     sent = [];
     act(() => {
         root = createRoot(container);
@@ -893,16 +892,25 @@ describe('TableCard', () => {
         render(fixture('create-items'));
         const zone = container.firstElementChild!;
         const refused = dragEvent('drop', { 'zotero/item': '8' });
-        await act(async () => {
-            zone.dispatchEvent(refused);
-        });
-        expect(container.textContent).toContain('A note cannot be a table row');
-        expect(mocks.resolveItems).not.toHaveBeenCalledWith(expect.arrayContaining(['u-NOTE0008']));
-        await act(async () => {
-            zone.dispatchEvent(dragEvent('drop', { 'zotero/item': '5,8' }));
-        });
-        expect(container.textContent).toContain('1 item was not added: a note cannot be a table row.');
-        expect(mocks.resolveItems).toHaveBeenLastCalledWith(['u-PAPER001', 'u-PAPER002', 'u-PAPER005']);
+        vi.useFakeTimers();
+        try {
+            await act(async () => {
+                zone.dispatchEvent(refused);
+            });
+            expect(container.textContent).toContain('A note cannot be a table row');
+            expect(mocks.resolveItems).not.toHaveBeenCalledWith(expect.arrayContaining(['u-NOTE0008']));
+            await act(async () => {
+                zone.dispatchEvent(dragEvent('drop', { 'zotero/item': '5,8' }));
+            });
+            expect(container.textContent).toContain('1 item was not added: a note cannot be a table row.');
+            expect(mocks.resolveItems).toHaveBeenLastCalledWith(['u-PAPER001', 'u-PAPER002', 'u-PAPER005']);
+
+            // Let the transient error expire while the card and its window are still mounted.
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(container.textContent).not.toContain('A note cannot be a table row');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('adds a dropped collection as a source', async () => {
@@ -1092,7 +1100,7 @@ describe('TableCard', () => {
             await click('Next');
             await clickElement(runOption());
             expect(runOption()!.checked).toBe(false);
-            expect(receipt()).toBe('No credits used yet');
+            expect(receipt()).toBe('No table fill charge');
             expect(container.querySelector('button[aria-label="How this is priced"]')).toBeNull();
             // Unticked, the fill's warnings do not apply.
             expect(bands()).toEqual([]);
@@ -1120,8 +1128,9 @@ describe('TableCard', () => {
             await clickElement(info);
             const popover = container.querySelector('[role="dialog"][aria-label="How this is priced"]');
             const rows = [...popover!.querySelectorAll('.table-card-pricing-rows > span')].map((cell) => cell.textContent);
-            expect(rows).toEqual(['Full text', '10 items', '0.2 each', 'Abstract only', '2 items', '0.05 each']);
-            expect(popover?.textContent).toContain('Charged per item as it is filled.');
+            expect(rows).toEqual(['Full text', '10 items', '0.2 each', 'Title and abstract only', '2 items', '0.05 each']);
+            expect(popover?.textContent).toContain('Total for all items · 2.1 credits');
+            expect(popover?.textContent).toContain('Table fills are charged separately from chat. Failed items are free.');
             expect(info.getAttribute('aria-expanded')).toBe('true');
             // Escape closes it and gives focus back to the button.
             await press(document.activeElement ?? document.body, 'Escape');
@@ -1229,7 +1238,7 @@ describe('TableCard', () => {
                 render(costedFixture('create-trial'));
                 await click('Next');
                 const warning = container.querySelector('.table-card-footer-band-error')!;
-                expect(warning.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0 credits.Get credits');
+                expect(warning.textContent).toBe('Filling costs 0.2 credits per item. You have 0 credits.Get credits');
                 expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
                 await click('Create table');
                 expect(sent[0].choice).toBe('create_and_run');
@@ -1371,7 +1380,7 @@ describe('TableCard', () => {
             // An estimate makes no claim about which papers lack full text.
             expect(bands()).toEqual([]);
             await clickElement(container.querySelector('button[aria-label="How this is priced"]'));
-            expect(container.querySelector('[role="dialog"]')?.textContent).toContain('An estimate.');
+            expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Estimated fill total · 7.65 credits');
             await click('Create table');
             // The reply names the cost the card showed: the fill's ceiling.
             expect(sent[0]).toMatchObject({ choice: 'create_and_run', cost: { rows: 42, credits: 7.65 } });
@@ -1506,7 +1515,9 @@ describe('TableCard', () => {
             await clickElement(container.querySelector('.table-card-receipt-info'));
             const popover = container.querySelector('.table-card-pricing-popover');
             expect(popover?.textContent).toContain('Full text');
-            expect(popover?.textContent).toContain('Abstract only');
+            expect(popover?.textContent).toContain('Title and abstract only');
+            expect(popover?.textContent).toContain('Total for all items · 6.1 credits');
+            expect(popover?.textContent).toContain('Table fills are charged separately from chat. Failed items are free.');
         });
 
         it('while the answer is held, shows why and offers Stop in place of Fill table', async () => {
@@ -1620,7 +1631,7 @@ describe('TableCard', () => {
                 act(() => root?.unmount());
                 await act(async () => renderFill(request));
                 const band = container.querySelector('.table-card-footer-band-error');
-                expect(band?.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0.01 credits.');
+                expect(band?.textContent).toBe('Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. You have 0.01 credits.');
                 expect(band?.getAttribute('role')).toBe('alert');
                 expect(controls()).toEqual(['Cancel', 'Add credits']);
                 await click('Add credits');

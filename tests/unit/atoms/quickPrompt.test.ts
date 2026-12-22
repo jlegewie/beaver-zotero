@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 
 const mocks = vi.hoisted(() => ({
-    newThread: vi.fn(async (_options?: unknown) => {}),
+    newThread: vi.fn(async (_options?: unknown): Promise<number | undefined> => 0),
     addItems: vi.fn(async (_items: unknown) => {}),
     reader: null as any,
     annotationItems: new Map<string, any>(),
@@ -32,6 +32,7 @@ vi.mock('../../../react/atoms/ui', async () => {
     return {
         isSidebarVisibleAtom: atom(false),
         isThreadListViewAtom: atom(false),
+        selectedZoteroTabIdAtom: atom('reader-1'),
         quickPromptStateAtom,
         isQuickPromptOpenAtom: atom((get) => get(quickPromptStateAtom) !== null),
     };
@@ -47,15 +48,15 @@ vi.mock('../../../react/utils/readerUtils', () => ({ getCurrentReader: () => moc
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom, currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { chatAccessGateAtom } from '../../../react/atoms/chatAccess';
-import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../../react/atoms/ui';
+import { isSidebarVisibleAtom, isThreadListViewAtom, selectedZoteroTabIdAtom } from '../../../react/atoms/ui';
 import { currentReaderAttachmentAtom } from '../../../react/atoms/messageComposition';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import {
     closeQuickPromptAtom,
-    hasActiveWorkAtom,
     isQuickPromptOpenAtom,
     openQuickPromptAtom,
     quickPromptStateAtom,
@@ -102,35 +103,51 @@ function annotation(key: string) {
 }
 
 describe('openQuickPromptAtom', () => {
+    it('leaves a reply with its chat instead of carrying it into a new prompt', async () => {
+        store.set(currentThreadIdAtom, 'chat');
+        await store.set(openQuickPromptAtom);
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: false });
+    });
+
     it('starts a fresh thread but keeps the draft, and leaves the chat list view', async () => {
         store.set(isThreadListViewAtom, true);
         await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).toHaveBeenCalledWith({ skipActiveRunConfirm: true, preserveDraft: true });
+        expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft: true });
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
         expect(store.get(isThreadListViewAtom)).toBe(false);
         expect(store.get(isQuickPromptOpenAtom)).toBe(true);
     });
 
-    it('shows the busy notice instead of touching a thread whose run is live', async () => {
+    it('opens on a fresh thread while the open chat is responding, waiting on a fill or sending: that chat goes on behind it', async () => {
+        for (const [live, preserveDraft] of [
+            [() => store.set(activeRunAtom, run('in_progress')), false],
+            [() => store.set(jobWaitAtom, { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' }), true],
+            [() => store.set(isWSChatPendingAtom, true), true],
+        ] as const) {
+            store = createStore();
+            mocks.newThread.mockClear();
+            live();
+            await store.set(openQuickPromptAtom);
+            expect(mocks.newThread).toHaveBeenCalledWith({ window: null, preserveDraft });
+            expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
+        }
+    });
+
+    it.each(['new chat', 'annotation lookup', 'reader tab switch'])('yields to navigation during %s', async (phase) => {
         store.set(activeRunAtom, run('in_progress'));
-        await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
-    });
+        store.set(currentReaderAttachmentAtom, attachment(82));
+        mocks.reader = { itemID: 82, _internalReader: { _state: { selectedAnnotationIDs: ['ANN1'] } } };
+        if (phase === 'new chat') mocks.newThread.mockResolvedValueOnce(undefined);
+        vi.spyOn(Zotero.Items, 'getByLibraryAndKeyAsync').mockImplementationOnce(async () => {
+            if (phase === 'annotation lookup') store.set(threadNavigationSeqAtom, 1);
+            if (phase === 'reader tab switch') store.set(selectedZoteroTabIdAtom, 'reader-2');
+            return annotation('ANN1');
+        });
 
-    it('shows the busy notice in a chat that waits on a table fill, which leaving would stop', async () => {
-        store.set(jobWaitAtom, { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
         await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
-    });
 
-    it('treats a pending send as live work even before the run arrives', async () => {
-        store.set(isWSChatPendingAtom, true);
-        expect(store.get(hasActiveWorkAtom)).toBe(true);
-        await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
+        expect(mocks.addItems).not.toHaveBeenCalled();
+        expect(store.get(quickPromptStateAtom)).toBeNull();
     });
 
     it('attaches the annotations selected in the open reader', async () => {
@@ -165,12 +182,6 @@ describe('openQuickPromptAtom', () => {
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
     });
 
-    it('does not count a finished run as live work', async () => {
-        store.set(activeRunAtom, run('completed'));
-        expect(store.get(hasActiveWorkAtom)).toBe(false);
-        await store.set(openQuickPromptAtom);
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
-    });
 });
 
 describe('toggleQuickPromptAtom', () => {
@@ -181,7 +192,7 @@ describe('toggleQuickPromptAtom', () => {
 
     it('treats a second press while the first is still opening as the same press', async () => {
         let finish: () => void = () => {};
-        mocks.newThread.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+        mocks.newThread.mockImplementationOnce(() => new Promise<number>((resolve) => { finish = () => resolve(0); }));
         const first = store.set(toggleQuickPromptAtom);
         const second = store.set(toggleQuickPromptAtom);
         finish();

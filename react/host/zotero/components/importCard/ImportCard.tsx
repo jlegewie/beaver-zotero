@@ -1,37 +1,33 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { webPageDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
-import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { DocumentValidationIcon, PlusSignIcon, RepeatIcon } from '../../../../components/icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ReferenceMetadataDisplay from '../../../../components/externalReferences/ReferenceMetadataDisplay';
 import { ToolDisplayFooter } from '../../../../components/messages/ToolDisplayFooter';
 import { setToolExpandedAtom, toolExpandedAtom } from '../../../../atoms/messageUIState';
-import { markExternalReferenceImportedAtom } from '../../../../atoms/externalReferences';
-import { useSurfaceWindow } from '../../../../runtime/SurfaceWindowContext';
-import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { captureImportTarget } from '../../../../utils/importItemActions';
 import {
-    ackAgentActionsAtom,
     isImportItemAgentAction,
-    itemActionExternalId,
-    threadAgentActionsAtom,
     type ItemCreatingAgentAction,
 } from '../../../../agents/agentActions';
 import {
+    actionInSession,
+    agentActionsInProgressAtom,
     applyAgentActionsAtom,
-    getThreadIdForRun,
-    inFlightAgentActionIdsAtom,
+    linkExistingItemAtom,
     rejectAgentActionsAtom,
+    selectAppliedItem,
     undoAgentActionsAtom,
 } from '../../agentActionExecution';
+import { holdShownSession } from '../../../../runtime/windowRunSession';
 import AgentActionItemButtons from '../AgentActionItemButtons';
 import { DestinationBar, destinationLabel, destinationOf, type Destination } from '../ImportItemsPreview';
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
@@ -93,14 +89,6 @@ function namedDestination(action: ItemCreatingAgentAction): { key: string; desti
  */
 function fetchRecoveryPdfs(cardKey: string, papers: PdfRecoveryPaper[]): void {
     Zotero.Beaver.pdfRecovery?.start(cardKey, papers);
-}
-
-/** Select an item in the Zotero pane of the window the user works in. */
-async function selectInLibrary(ref: ZoteroItemReference): Promise<void> {
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.library_id, ref.zotero_key);
-    const contextWindow = tryGetWindowRuntime()?.contextWindow;
-    const pane = contextWindow && !contextWindow.closed ? contextWindow.ZoteroPane : undefined;
-    if (item && pane) pane.selectItem(item.id);
 }
 
 interface ImportRowProps {
@@ -198,9 +186,9 @@ interface ImportCardProps {
 /**
  * Every item one answer imports, whichever way: the items its `create_items`
  * calls proposed or added, and the cited works it offers. Imports from all
- * of the answer's runs share the card; each write goes through the shared
- * executor under its own run. The card imports; the PDFs a site's check
- * kept from the imported items have a tray under the collapsed card
+ * of the answer's runs share the card; each write is an operation of the
+ * chat's run session, under its own run. The card imports; the PDFs a site's
+ * check kept from the imported items have a tray under the collapsed card
  * (`ImportPdfTray`), and each row of the open card one PDF element
  * (`rowPdfView`).
  *
@@ -211,14 +199,12 @@ interface ImportCardProps {
  * place when imported after all.
  */
 export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRecovery }) => {
-    const store = useStore();
-    const surfaceWindow = useSurfaceWindow();
-    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    // The actions an operation is writing, from this window or another one.
+    const inFlight = useAtomValue(agentActionsInProgressAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const ackAgentActions = useSetAtom(ackAgentActionsAtom);
-    const markExternalReferenceImported = useSetAtom(markExternalReferenceImportedAtom);
+    const linkExistingItem = useSetAtom(linkExistingItemAtom);
     const [importing, setImporting] = useState(0);
 
     const expansionKey = `imports:${cardKey}`;
@@ -270,15 +256,15 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const busy = importing > 0;
 
     /**
-     * Import these items, each tool call's under its own run (the executor
-     * acknowledges per run, and per action type). A work found already in the
-     * library marks its reference, so citations to it reveal it; a single
-     * import is selected in the library.
+     * Import these items as operations of the chat's run session, each tool
+     * call's under its own run (an apply acknowledges per run, and per action
+     * type). The session marks a work found already in the library, so
+     * citations to it reveal it; a single import is selected in the library.
      *
-     * The destination (for imports that name no library) and the account are
-     * taken at the click: a later group goes where the first did, and none
-     * starts under another account. An item skipped elsewhere while an earlier
-     * group was importing is left out.
+     * The chat, the destination (for imports that name no library) and the
+     * account are taken at the click: a later group goes to the same chat and
+     * place as the first, and none starts under another account. An item
+     * skipped elsewhere while an earlier group was importing is left out.
      */
     const importItems = useCallback(async (toImport: ItemCreatingAgentAction[]) => {
         if (toImport.length === 0 || busy) return;
@@ -289,16 +275,16 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
             const key = `${action.run_id}:${action.action_type}:${isLegacyCitation(action)}`;
             groups.set(key, [...(groups.get(key) ?? []), action]);
         }
-        // Each run's thread, before any await: the view may move to another chat meanwhile.
-        const threadIds = new Map(toImport.map((action) => [action.run_id, getThreadIdForRun(store.get, action.run_id)]));
+        // Before any await: the window may show another chat meanwhile, and
+        // the session must last until the last group is written.
+        const { port: chat, release } = holdShownSession();
         try {
             const target = await captureImportTarget();
             const applied: string[] = [];
             for (const clicked of groups.values()) {
                 if (Zotero.Beaver.account?.getGeneration() !== generation) break;
-                const current = new Map(store.get(threadAgentActionsAtom).map((action) => [action.id, action]));
                 const group = clicked
-                    .map((action) => (current.get(action.id) ?? action) as ItemCreatingAgentAction)
+                    .map((action) => (actionInSession(chat, action.id) ?? action) as ItemCreatingAgentAction)
                     .filter((action, index) => action.status === clicked[index].status
                         || (action.status !== 'rejected' && action.status !== 'undone'));
                 if (group.length === 0) continue;
@@ -308,43 +294,35 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                 const result = await applyAgentActions({
                     actions: group,
                     runId,
-                    threadId: threadIds.get(runId),
-                    target: usesTarget ? target : undefined,
+                    chat,
+                    importTarget: usesTarget ? target : null,
                 });
                 applied.push(...result.applied);
-                for (const failure of result.failed) {
-                    const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
-                    const action = group.find((candidate) => candidate.id === failure.actionId);
-                    const externalId = action ? itemActionExternalId(action) : undefined;
-                    if (failure.errorDetails?.error_code === 'already_in_library' && existing && externalId) {
-                        markExternalReferenceImported(externalId, existing);
-                    }
-                }
             }
-            if (applied.length === 1) {
-                const action = store.get(threadAgentActionsAtom).find((candidate) => candidate.id === applied[0]);
-                const result = action?.result_data as CreateItemResultData | undefined;
-                if (result?.zotero_key) await selectInLibrary(result);
-            }
+            if (applied.length === 1) await selectAppliedItem(chat, applied[0]);
         } catch (error) {
             logger(`ImportCard: import failed: ${error}`, 1);
         } finally {
+            release();
             setImporting(0);
         }
-    }, [applyAgentActions, busy, markExternalReferenceImported, store]);
+    }, [applyAgentActions, busy]);
 
     const skip = useCallback((toSkip: ItemCreatingAgentAction[]) => {
         rejectAgentActions({ actions: toSkip.filter((action) => action.status === 'pending') });
     }, [rejectAgentActions]);
 
     const undo = useCallback((action: ItemCreatingAgentAction) => {
-        void undoAgentActions({ actions: [action], window: surfaceWindow });
-    }, [surfaceWindow, undoAgentActions]);
+        void undoAgentActions({ actions: [action] }).catch((error) => {
+            logger(`ImportCard: undo failed: ${error}`, 1);
+        });
+    }, [undoAgentActions]);
 
     // A cited work already in the library: its row shows that item. A legacy
-    // one is also acknowledged with that item, once. An import_item never
-    // adopts an existing item: its row shows it as already in the library,
-    // and nothing is acknowledged.
+    // one is also recorded as applied by that item, once
+    // (`linkExistingItemAtom`, which marks its reference imported). An
+    // import_item never adopts an existing item: its row shows it as already
+    // in the library, and nothing is recorded.
     const acknowledged = useRef(new Set<string>());
     const handleExistingMatch = useCallback((action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => {
         setMatches((current) => (current.get(action.id)?.zotero_key === itemRef.zotero_key
@@ -352,11 +330,8 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
             : new Map(current).set(action.id, itemRef)));
         if (!isLegacyCitation(action) || acknowledged.current.has(action.id)) return;
         acknowledged.current.add(action.id);
-        const externalId = itemActionExternalId(action);
-        if (externalId) markExternalReferenceImported(externalId, itemRef);
-        const result: CreateItemResultData = { ...itemRef, attachment_status: 'none' };
-        void ackAgentActions(action.run_id, [{ action_id: action.id, result_data: result }]);
-    }, [ackAgentActions, markExternalReferenceImported]);
+        void linkExistingItem({ action, runId: action.run_id, item: itemRef });
+    }, [linkExistingItem]);
 
     const toDecide = actions.filter((action) => importStatus(action) === 'pending');
     const failed = actions.filter((action) => importStatus(action) === 'failed');

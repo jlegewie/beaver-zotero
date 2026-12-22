@@ -146,10 +146,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // (`threadService`, `agentActionQueue`, `attachmentLimits`). Everything else in
 // transport/ is reached from one of them.
 //
-// `protocol/wordProtocol.ts` is a root for the same reason: it declares the op
-// envelope a Word client serves and the backend mirrors, so nothing inside the
-// package imports it.
-//
 // The run-state roots follow the same rule: each is a leaf a client calls to
 // turn an agent run into render state, and nothing else in the package imports
 // them. `run-state/atoms.ts` is deliberately absent — `toolLabels` imports it,
@@ -175,7 +171,9 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // `layouts/tableFill.ts` (selection and pending work) and
 // `protocol/tableFillProtocol.ts` (the fill endpoint and the plugin's fill job)
 // are roots for the same reason: a client plans and shows fills with them, and
-// nothing inside the package runs one.
+// nothing inside the package runs one. So is `layouts/tableUpdates.ts`: a
+// client detects a table's updates and shows them; nothing inside the package
+// looks at the library.
 // `protocol/jobCallProtocol.ts` and `run-state/jobCalls.ts` (job calls: the
 // wire shapes and the open thread's job calls) are roots too: a client runs
 // jobs and shows them, and nothing inside the package does.
@@ -186,7 +184,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 const entryPaths = [
   "src/globals.d.ts",
   "src/protocol/agentProtocol.ts",
-  "src/protocol/wordProtocol.ts",
   "src/transport/providerConnection.ts",
   "src/transport/connectWithRetry.ts",
   "src/transport/threadService.ts",
@@ -229,6 +226,7 @@ const entryPaths = [
   "src/layouts/table.ts",
   "src/layouts/tableMutations.ts",
   "src/layouts/tableFill.ts",
+  "src/layouts/tableUpdates.ts",
   "src/layouts/tableEdit.ts",
   "src/protocol/tableFillProtocol.ts",
   "src/protocol/jobCallProtocol.ts",

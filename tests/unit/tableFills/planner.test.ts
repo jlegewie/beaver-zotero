@@ -4,11 +4,13 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Cell, Row, TableSpec } from "@beaver/agent-core/layouts/table";
-import { questionHash } from "@beaver/agent-core/layouts/table";
+import { isFillableColumn, questionHash } from "@beaver/agent-core/layouts/table";
+import { filledWithoutDocument, rowFailure } from "@beaver/agent-core/layouts/tableFill";
 import {
     bestDocument,
     buildPlan,
     documentChanges,
+    foundDocuments,
     readFailureCode,
     rowReference,
     rowsToLookUp,
@@ -92,6 +94,75 @@ describe("rowsToLookUp", () => {
         const columns = spec.columns.filter((c) => !c.system);
         expect(rowsToLookUp(spec, {}, columns).map((row) => row.id)).toEqual(["sel", "ta", "blocked"]);
         expect(rowsToLookUp(spec, { rows: ["done"] }, columns).map((row) => row.id)).toEqual(["done"]);
+    });
+});
+
+describe("filledWithoutDocument", () => {
+    const fillable = table([]).columns.filter(isFillableColumn);
+
+    it("takes item rows that name no document and were answered from title and abstract, or had nothing to read", () => {
+        expect(filledWithoutDocument(itemRow("a", { cells: { method: fromAbstract("x") } }), fillable)).toBe(true);
+        const noSource = itemRow("b", { failure: rowFailure("no_source") });
+        expect(filledWithoutDocument(noSource, fillable)).toBe(true);
+    });
+
+    it("leaves out rows read from a document, rows that name one, user answers and other failures", () => {
+        // Names a document already: its title-and-abstract answers show as stale instead.
+        expect(filledWithoutDocument(itemRow("a", { documents: ["u-PDF"], cells: { method: fromAbstract("x") } }), fillable)).toBe(false);
+        expect(filledWithoutDocument(itemRow("b", { cells: { method: fromDocument("x", "u-PDF") } }), fillable)).toBe(false);
+        const byUser: Cell = { outcome: "answered", provenance: "user", value: { kind: "text", text: "x" } };
+        expect(filledWithoutDocument(itemRow("c", { cells: { method: byUser } }), fillable)).toBe(false);
+        expect(filledWithoutDocument(itemRow("d", { failure: rowFailure("timeout") }), fillable)).toBe(false);
+        expect(filledWithoutDocument(itemRow("e"), fillable)).toBe(false);
+        // Nothing left to fill: every question was answered by hand.
+        const handFilled = itemRow("f", { failure: rowFailure("no_source"), cells: { method: byUser, n: byUser } });
+        expect(filledWithoutDocument(handFilled, fillable)).toBe(false);
+        // A corrected answer from the abstract, and a question still to fill.
+        const corrected: Cell = { ...byUser, replaced: fromAbstract("x") } as Cell;
+        expect(filledWithoutDocument(itemRow("g", { cells: { method: corrected } }), fillable)).toBe(true);
+        expect(filledWithoutDocument(itemRow("h", { cells: { method: corrected, n: byUser } }), fillable)).toBe(false);
+        const external: Row = { id: "x", ref: { kind: "external", source: "openalex", source_id: "W1" }, cells: { method: fromAbstract("x") } };
+        expect(filledWithoutDocument(external, fillable)).toBe(false);
+    });
+});
+
+describe("foundDocuments", () => {
+    const spec = table([
+        itemRow("a", { cells: { method: fromAbstract("x") } }),
+        itemRow("b", { failure: rowFailure("no_source") }),
+        itemRow("c", { cells: { method: fromAbstract("x") } }),
+        itemRow("d", { cells: { method: fromAbstract("x") } }),
+        itemRow("e", { cells: { method: fromAbstract("x") } }),
+        itemRow("f", { cells: { method: fromDocument("x", "u-F") }, documents: ["u-F"] }),
+    ]);
+    const fillable = spec.columns.filter(isFillableColumn);
+
+    it("finds the document the fill would pick, for rows filled without one", () => {
+        const lookups = new Map<string, RowLookup>([
+            ["a", lookup([{ id: "u-SNAP", kind: "snapshot", primary: false }, { id: "u-EPUB", kind: "epub", primary: false }])],
+            ["b", lookup([{ id: "u-PDF", kind: "pdf", primary: true }])],
+            // Still no document.
+            ["c", lookup([])],
+            // Its pick could not be read here: a fill would only record that.
+            ["d", lookup([{ id: "u-GONE", kind: "pdf", primary: false, missing: true }])],
+            // An excluded library, or an item gone.
+            ["e", { error: "library_excluded", documents: [] }],
+            ["f", lookup([{ id: "u-F", kind: "pdf", primary: true }])],
+        ]);
+        const rows = spec.rows.filter((row) => filledWithoutDocument(row, fillable));
+        expect(rows.map((row) => row.id)).toEqual(["a", "b", "c", "d", "e"]);
+        expect(foundDocuments(rows, lookups)).toEqual([
+            { row: "a", document: "u-EPUB", kind: "epub" },
+            { row: "b", document: "u-PDF", kind: "pdf" },
+        ]);
+    });
+
+    it("agrees with the plan, which reads those rows from the document it found", () => {
+        const lookups = new Map<string, RowLookup>([["a", lookup([{ id: "u-PDF", kind: "pdf", primary: false }])]]);
+        const [found] = foundDocuments(spec.rows, lookups);
+        const plan = buildPlan(spec, { rows: [found.row] }, lookups);
+        expect(plan.rows).toMatchObject([{ row: "a", mode: "document", document: { id: found.document } }]);
+        expect(plan.documentUpdates).toEqual([{ row: "a", documents: ["u-PDF"], before: [] }]);
     });
 });
 
@@ -253,5 +324,13 @@ describe("readFailureCode", () => {
         expect(readFailureCode("no_text_layer", "pdf")).toBe("no_text_layer");
         expect(readFailureCode("no_text_layer", "epub")).toBe("no_text");
         expect(readFailureCode("encrypted", "pdf")).toBe("encrypted");
+    });
+
+    it("names a scan's failure by why OCR gave no text", () => {
+        expect(readFailureCode("no_text_layer", "pdf", "off")).toBe("ocr_off");
+        expect(readFailureCode("no_text_layer", "pdf", "not_available")).toBe("ocr_unavailable");
+        expect(readFailureCode("no_text_layer", "pdf", "too_many_pages")).toBe("ocr_unavailable");
+        expect(readFailureCode("no_text_layer", "pdf", "failed")).toBe("ocr_failed");
+        expect(readFailureCode("no_text_layer", "epub", "failed")).toBe("no_text");
     });
 });

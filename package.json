@@ -1,7 +1,7 @@
 {
     "name": "beaver-zotero",
     "type": "module",
-    "version": "0.28.1",
+    "version": "0.33.0",
     "description": "Academic research agent that lives in Zotero, instantly searching through all your documents and explaining complex concepts as you read.",
     "config": {
         "addonName": "Beaver",
@@ -33,6 +33,8 @@
         "test:live": "vitest run --config vitest.live.config.ts",
         "test:integration": "vitest run --config vitest.integration.config.ts",
         "test:all": "npm test && npm run test:live && npm run test:integration",
+        "bench:streaming": "node tests/performance/streaming/run.mjs",
+        "bench:streaming:release": "node tests/performance/streaming/run.mjs --release",
         "bench:pdf": "BEAVER_BENCH=1 vitest run --config vitest.live.config.ts tests/live/markdownEnginesBench.live.test.ts",
         "test:watch": "vitest",
         "update-deps": "npm update --save",
@@ -45,6 +47,7 @@
         "copy:agent-ui-css": "node scripts/copy-agent-ui-css.mjs",
         "watch:agent-ui-css": "node scripts/copy-agent-ui-css.mjs --watch",
         "beaver-extract": "tsx src/beaver-extract/cli/main.ts",
+        "typecheck:tests": "tsc -p tests --noEmit",
         "typecheck:cli": "tsc -p tsconfig.cli.json --noEmit",
         "typecheck:core": "tsc -p packages/agent-core --noEmit && node packages/agent-core/verify-program.mjs",
         "typecheck:ui": "tsc -p packages/agent-ui --noEmit && node packages/agent-ui/verify-program.mjs",
@@ -96,6 +99,7 @@
         "babel-loader": "^9.2.1",
         "commander": "^12.1.0",
         "concurrently": "^9.1.2",
+        "esbuild": "^0.28.2",
         "eslint": "^9.19.0",
         "jsdom": "^27.0.1",
         "prettier": "^3.10.1",
@@ -106,6 +110,7 @@
         "vitest": "^3.2.4",
         "webpack": "^5.112.2",
         "webpack-cli": "^6.0.1",
+        "ws": "^8.18.3",
         "zotero-plugin-scaffold": "^0.9.4",
         "zotero-types": "^4.1.3"
     },

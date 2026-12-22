@@ -14,6 +14,7 @@ import {
     importItemDisplayJson,
     itemJsonPmid,
     itemJsonDisplay,
+    type ImportFileRef,
     type ImportItemProposedData,
     type ZoteroItemJson,
 } from '@beaver/agent-core/types/itemImport';
@@ -89,6 +90,17 @@ export function importSourceBadge(data: ImportItemProposedData | undefined): Sou
     return null;
 }
 
+/** Zotero's attachment icon for an import's file, by its type. */
+export function importFileIconName(file: ImportFileRef): string {
+    const type = (file.mime_type ?? '').toLowerCase();
+    const name = (file.filename ?? '').toLowerCase();
+    if (type === 'application/pdf' || name.endsWith('.pdf')) return 'attachmentPDF';
+    if (type === 'application/epub+zip' || name.endsWith('.epub')) return 'attachmentEPUB';
+    if (type.startsWith('image/')) return 'attachmentImage';
+    if (type === 'text/html') return 'attachmentSnapshot';
+    return 'attachmentFile';
+}
+
 /**
  * What the item was looked up from, for the details view: "DOI 10.1038/…",
  * a URL, or the search result. Null for model-written metadata.
@@ -103,7 +115,7 @@ export function importSourceDetail(data: ImportItemProposedData | undefined): st
         const provider = externalSourceLabel(source.provider);
         return source.external_id ? `${provider} search result ${source.external_id}` : `${provider} search result`;
     }
-    if (data.resolution?.method === 'recognizer') return 'Identified from the attached file';
+    if (data.resolution?.method === 'recognizer') return data.file?.attachment ? 'Identified from the file' : 'Identified from the attached file';
     return null;
 }
 

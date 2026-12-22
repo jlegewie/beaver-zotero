@@ -48,6 +48,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 const libraryScope = vi.hoisted(() => ({ initialized: true, searchableIds: [1] }));
 import { DocumentExtractExecutor } from '../../../src/services/backgroundQueue/documentExtractExecutor';
+import { logger } from '@beaver/agent-core/platform/logger';
 import { OcrExecutor } from '../../../src/services/backgroundQueue/ocrExecutor';
 import { ocrApiClient } from '../../../src/services/ocr/ocrApiClient';
 import {
@@ -63,6 +64,11 @@ import {
 import { OCR_ENGINE_VERSION, OCR_PRIORITY_BACKFILL } from '../../../src/services/ocr/constants';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import type { JobExecutionContext } from '../../../src/services/backgroundQueue/jobExecutor';
+import { BeaverDB } from '../../../src/services/database';
+import { DocumentCache } from '../../../src/services/documentCache';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
+import { createMockAttachment } from '../../helpers/factories';
+import { SCHEMA_VERSION } from '@beaver/agent-core/extract/schema';
 
 const api = ocrApiClient as unknown as {
     requestOcr: ReturnType<typeof vi.fn>;
@@ -194,6 +200,22 @@ describe('OcrExecutor', () => {
         expect(api.status).not.toHaveBeenCalled();
     });
 
+    it('runs a read ticket on the OCR entitlement alone, as interactive work', async () => {
+        Zotero.Beaver.hasOcrAccess = false;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
+        api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/get' });
+        const onRead = { ...record, payload: { ...record.payload, request_context: 'interactive', on_read: true } } as any;
+        expect(await executor.execute(onRead, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive', true, expect.any(Function));
+    });
+
+    it('does not run a read ticket without the OCR entitlement', async () => {
+        (Zotero.Beaver as any).hasOcrEntitlement = false;
+        const onRead = { ...record, payload: { ...record.payload, on_read: true } } as any;
+        expect(await executor.execute(onRead, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+        expect(api.requestOcr).not.toHaveBeenCalled();
+    });
+
     it('exposes the document_ocr job type', () => {
         expect(executor.jobType).toBe('document_ocr');
     });
@@ -280,12 +302,116 @@ describe('OcrExecutor', () => {
 
         const outcome = await executor.execute(record, ctx);
 
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false, expect.any(Function));
         expect(mockedGet).toHaveBeenCalledWith('https://gcs/get', expect.anything());
         expect(mockedPut).not.toHaveBeenCalled();
         expect(ctx.runOnMuPDFWorker).toHaveBeenCalledOnce();
         expect(dbStub.clearDocumentProcessingFailure).toHaveBeenCalledWith('hash123', 'ocr', OCR_ENGINE_VERSION);
         expect(outcome).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+    });
+
+    describe('interactive batch results', () => {
+        const read = { ...record, payload: { on_read: true, request_context: 'interactive' } };
+        const url = 'https://gcs/result?signature=PRIVATE_TEST_MARKER';
+        let generation: number;
+
+        beforeEach(async () => {
+            vi.useFakeTimers();
+            generation = 1;
+            Object.assign(Zotero.Beaver, {
+                hasOcrAccess: false, hasOcrEntitlement: true, ocrConsented: true,
+                account: { getGeneration: () => generation, getSnapshot: () => ({ session: { user: { id: 'test' } } }) },
+            });
+            api.requestOcr.mockResolvedValue({ status: 'queued', job_id: 'job' });
+            api.status.mockResolvedValue({ status: 'completed', get_url: 'https://gcs/fresh' });
+            fakePoller.poll.mockResolvedValue({ kind: 'completed', getUrl: url });
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'defer', reason: 'ocr_polling' });
+            await executor.drainTracks();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('reuses once without a status call or logging the signed URL', async () => {
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+            expect(api.status).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(mockedGet).toHaveBeenCalledWith(url, expect.objectContaining({ retries: 0 }));
+            const logs = vi.mocked(logger).mock.calls.map(([message]) => message).join('\n');
+            expect(logs).toContain('"reused":true');
+            expect(logs).not.toContain('PRIVATE_TEST_MARKER');
+            expect(JSON.stringify(dbStub.releaseBackgroundJob.mock.calls)).not.toContain(url);
+        });
+
+        it('keeps the live poll result when the same row is claimed again before completion', async () => {
+            await executor.suspend();
+            let complete!: () => void;
+            fakePoller.poll.mockClear().mockReturnValueOnce(new Promise(resolve => {
+                complete = () => resolve({ kind: 'completed', getUrl: url });
+            }));
+            api.status.mockResolvedValueOnce({ status: 'queued' });
+            expect((await executor.execute(read, makeCtx())).kind).toBe('defer');
+            expect((await executor.execute(read, makeCtx())).kind).toBe('defer');
+            expect(fakePoller.poll).toHaveBeenCalledOnce();
+            complete();
+            await executor.drainTracks();
+            expect((await executor.execute(read, makeCtx())).kind).toBe('complete');
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet).toHaveBeenCalledWith(url, expect.objectContaining({ retries: 0 }));
+        });
+
+        it('refreshes a rejected URL through authenticated status only once', async () => {
+            mockedGet.mockRejectedValueOnce(new Error('expired'));
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual([url, 'https://gcs/fresh']);
+            expect(api.requestOcr).toHaveBeenCalledOnce();
+        });
+
+        it('uses authenticated status when the result URL expires', async () => {
+            await vi.advanceTimersByTimeAsync(30_001);
+            await executor.execute(read, makeCtx());
+            expect(api.status).toHaveBeenCalledOnce();
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/fresh']);
+        });
+
+        it('releases the row after an account change without using its URL or job ID', async () => {
+            generation++;
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+            expect(mockedGet).not.toHaveBeenCalled();
+            expect(api.status).not.toHaveBeenCalled();
+        });
+
+        it('drops the signed URL and its expiry timer on suspension', async () => {
+            await executor.suspend();
+            expect(vi.getTimerCount()).toBe(0);
+            api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/new' });
+            await executor.execute(read, makeCtx());
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/new']);
+        });
+
+        it('rejects a changed file before reusing a signed result', async () => {
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(1, 'AAAAAAAA');
+            vi.mocked(Zotero.Items.getByLibraryAndKeyAsync).mockResolvedValue({ ...item, attachmentHash: 'changed' } as any);
+            dbStub.getAttachmentProcessingState.mockResolvedValue({
+                fileHash: 'changed', extractStatus: 'done', ocrStatus: 'needed',
+            });
+            api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/other' });
+            await executor.execute(read, makeCtx());
+            expect(mockedGet.mock.calls.map(([target]) => target)).toEqual(['https://gcs/other']);
+            expect(api.status).not.toHaveBeenCalled();
+        });
+
+        it('does not refresh after revocation during download', async () => {
+            mockedGet.mockImplementationOnce(async () => {
+                (Zotero.Beaver as any).ocrConsented = false;
+                throw new Error('expired');
+            });
+            expect(await executor.execute(read, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+            expect(api.status).not.toHaveBeenCalled();
+            expect(mockedReextract).not.toHaveBeenCalled();
+        });
     });
 
     it('uploads, confirms, defers (slot-free), then finishes on re-claim (pending)', async () => {
@@ -298,7 +424,7 @@ describe('OcrExecutor', () => {
         const first = await executor.execute(record, makeCtx());
 
         expect(mockedPut).toHaveBeenCalledWith('https://gcs/put', expect.any(Uint8Array), expect.anything());
-        expect(api.markUploaded).toHaveBeenCalledWith('job-1');
+        expect(api.markUploaded).toHaveBeenCalledWith('job-1', expect.any(Function));
         expect(fakePoller.poll).toHaveBeenCalledWith('job-1', expect.objectContaining({ deadline: expect.any(Number) }));
         expect(first).toEqual({ kind: 'defer', reason: 'ocr_polling' });
         // Download and re-extraction wait until the row is re-claimed.
@@ -314,7 +440,7 @@ describe('OcrExecutor', () => {
         api.status.mockResolvedValue({ status: 'completed', get_url: 'https://gcs/get' });
         const second = await executor.execute(record, makeCtx());
 
-        expect(api.status).toHaveBeenCalledWith('job-1');
+        expect(api.status).toHaveBeenCalledWith('job-1', expect.any(Function));
         expect(mockedGet).toHaveBeenCalledWith('https://gcs/get', expect.anything());
         expect(second).toEqual({ kind: 'complete', reason: 'ocr_ok' });
     });
@@ -418,7 +544,7 @@ describe('OcrExecutor', () => {
         api.requestOcr.mockResolvedValue({ status: 'disabled' });
         await executor.execute(record, makeCtx());
         expect(recovery).toHaveBeenCalledWith(expect.objectContaining({ jobType: 'document_extract', payload: expect.objectContaining({ content_kind: 'pdf' }) }), expect.anything());
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false, expect.any(Function));
         recovery.mockRestore();
     });
 
@@ -479,7 +605,7 @@ describe('OcrExecutor', () => {
         expect(await executor.execute(record, makeCtx()))
             .toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).toHaveBeenCalledOnce();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill', false, expect.any(Function));
         recovery.mockRestore();
     });
 
@@ -496,7 +622,7 @@ describe('OcrExecutor', () => {
         expect(await executor.execute(preparation, makeCtx()))
             .toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false, expect.any(Function));
         recovery.mockRestore();
     });
 
@@ -514,7 +640,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false, expect.any(Function));
         expect(mockedPut).not.toHaveBeenCalled();
         expect(mockedReextract).toHaveBeenCalledWith(expect.objectContaining({ expectedPageCount: 5 }));
         expect(dbStub.markAttachmentOcrDone).toHaveBeenCalledWith(expect.objectContaining({
@@ -537,7 +663,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false, expect.any(Function));
         recovery.mockRestore();
     });
 
@@ -558,7 +684,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).toHaveBeenCalledOnce();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill', false, expect.any(Function));
         recovery.mockRestore();
     });
 
@@ -661,7 +787,7 @@ describe('OcrExecutor', () => {
             outcome_code: 'ocr_extracted', source_ref: '1-AAAAAAAA',
             download_ms: expect.any(Number), publication_ms: expect.any(Number),
             quality_result: 'text_and_geometry_passed',
-        }));
+        }), expect.any(Function));
         expect(dbStub.markAttachmentOcrDone).toHaveBeenCalledWith(expect.objectContaining({ attemptedAt: expect.any(Number) }));
         api.reportOutcome.mockClear();
         dbStub.markAttachmentOcrDone.mockResolvedValue(false);
@@ -689,7 +815,7 @@ describe('OcrExecutor', () => {
             engine_version: OCR_ENGINE_VERSION,
             page_count: 5,
             detail: undefined,
-        }));
+        }), expect.any(Function));
     });
 
     it('records a terminal failure on a geometry mismatch', async () => {
@@ -710,7 +836,7 @@ describe('OcrExecutor', () => {
             engine_version: OCR_ENGINE_VERSION,
             page_count: 5,
             detail: 'page 0 width',
-        }));
+        }), expect.any(Function));
     });
 
     it('still returns the terminal outcome when the outcome report fails (fire-and-forget)', async () => {
@@ -824,7 +950,7 @@ describe('OcrExecutor', () => {
         // in-memory download, not the (absent) local file.
         const first = await executor.execute(record, makeCtx());
         expect(first).toEqual({ kind: 'defer', reason: 'ocr_polling' });
-        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill', false, expect.any(Function));
         expect(mockedLoad).toHaveBeenCalledOnce();
         expect((globalThis as any).IOUtils.read).not.toHaveBeenCalled();
         expect(mockedPut).toHaveBeenCalledWith('https://gcs/put', expect.any(Uint8Array), expect.anything());
@@ -855,7 +981,7 @@ describe('OcrExecutor', () => {
         const outcome = await executor.execute(backfillRecord, makeCtx());
 
         expect(outcome).toEqual({ kind: 'defer', reason: 'ocr_polling' });
-        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill', false, expect.any(Function));
         expect(mockedLoad).toHaveBeenCalledOnce();
     });
 
@@ -1021,6 +1147,15 @@ describe('OcrExecutor', () => {
         expect(mockedReextract).not.toHaveBeenCalled();
     });
 
+    it('releases a parked row when permission to poll is lost', async () => {
+        api.requestOcr.mockResolvedValue({ status: 'queued', job_id: 'job-4' });
+        fakePoller.poll.mockResolvedValue({ kind: 'out_of_scope' });
+        expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'defer', reason: 'ocr_polling' });
+        await executor.drainTracks();
+        expect(dbStub.releaseBackgroundJob).toHaveBeenCalledWith(7, expect.any(Number));
+        expect(Zotero.Beaver.backgroundExtractor.notify).toHaveBeenCalled();
+    });
+
     it('defers; a track timeout leaves the row parked (no early wake)', async () => {
         api.requestOcr.mockResolvedValue({ status: 'queued', job_id: 'job-4' });
         fakePoller.poll.mockResolvedValue({ kind: 'timeout' });
@@ -1050,7 +1185,7 @@ describe('OcrExecutor', () => {
         const second = await ex.execute(record, makeCtx());
 
         expect(api.requestOcr).toHaveBeenCalledTimes(1);
-        expect(api.status).toHaveBeenCalledWith('job-r');
+        expect(api.status).toHaveBeenCalledWith('job-r', expect.any(Function));
         expect(mockedGet).toHaveBeenCalledWith('https://gcs/get', expect.anything());
         expect(second).toEqual({ kind: 'complete', reason: 'ocr_ok' });
     });
@@ -1064,11 +1199,11 @@ describe('OcrExecutor', () => {
         const promoted = { ...record, payload: { request_context: 'interactive' } };
         await ex.execute(promoted, makeCtx());
         await ex.drainTracks();
-        expect(api.requestOcr).toHaveBeenLastCalledWith('hash123', 5, 'interactive');
+        expect(api.requestOcr).toHaveBeenLastCalledWith('hash123', 5, 'interactive', false, expect.any(Function));
         api.status.mockResolvedValue({ status: 'completed', get_url: 'https://gcs/get' });
         expect(await ex.execute(promoted, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
         expect(api.requestOcr).toHaveBeenCalledTimes(2);
-        expect(api.status).toHaveBeenCalledWith('same-job');
+        expect(api.status).toHaveBeenCalledWith('same-job', expect.any(Function));
         ex.dispose();
     });
 
@@ -1077,7 +1212,7 @@ describe('OcrExecutor', () => {
         const persisted = JSON.parse(JSON.stringify({ ...record, payload: { request_context: 'interactive' } }));
         const restarted = new OcrExecutor(fakePoller as any);
         expect(await restarted.execute(persisted, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive', false, expect.any(Function));
         expect(mockedPut).not.toHaveBeenCalled();
         restarted.dispose();
     });
@@ -1136,7 +1271,7 @@ describe('OcrExecutor', () => {
         const second = await ex.execute(record, makeCtx());
 
         expect(api.requestOcr).toHaveBeenCalledTimes(2);
-        expect(api.requestOcr).toHaveBeenLastCalledWith('hashCHANGED', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenLastCalledWith('hashCHANGED', 5, 'backfill', false, expect.any(Function));
         expect(api.status.mock.calls.length).toBe(statusCallsAfterFirst);
         expect(second).toEqual({ kind: 'complete', reason: 'ocr_ok' });
     });
@@ -1189,5 +1324,92 @@ describe('OcrExecutor', () => {
 
         expect(dbStub.releaseBackgroundJob).not.toHaveBeenCalled();
         expect(executor.getRemoteWaitingCount()).toBe(0);
+    });
+});
+
+describe('OcrExecutor with a retained OCR preparation whose files are gone', () => {
+    const scanPath = '/scan.pdf';
+    let conn: MockDBConnection;
+    let files: Map<string, Uint8Array>;
+    let savedIOUtils: Record<string, unknown>;
+    let cache: DocumentCache;
+    const putOcrPreparation = () => cache.putResult({
+        item: createMockAttachment({ id: 42, key: 'AAAAAAAA', libraryID: 1 }) as any,
+        filePath: scanPath, mode: 'structured', sourceSizeBytes: 3, contentType: 'application/pdf',
+        result: {
+            schemaVersion: SCHEMA_VERSION, mode: 'structured',
+            document: {
+                pageCount: 1, pageLabels: { '0': '1' }, bboxOrigin: 'top-left', bboxPrecision: 2,
+                pages: [{ index: 0, label: '1', width: 100, height: 200, viewBox: [0, 0, 100, 200], rotation: 0, items: [] }],
+                citationIndex: {},
+            },
+        },
+        metadata: {
+            pageCount: 1, pageLabels: { '0': '1' },
+            pages: [{ viewBox: [0, 0, 100, 200], width: 100, height: 200, rotation: 0 }],
+            extractionSource: 'ocr',
+        },
+    });
+
+    beforeEach(async () => {
+        const io = (globalThis as any).IOUtils;
+        savedIOUtils = { ...io };
+        files = new Map([[scanPath, new Uint8Array([1, 2, 3])]]);
+        io.exists = vi.fn(async (path: string) => files.has(path));
+        io.stat = vi.fn(async () => ({ lastModified: 10, size: 3 }));
+        io.write = vi.fn(async (path: string, bytes: Uint8Array) => { files.set(path, new Uint8Array(bytes)); });
+        io.read = vi.fn(async (path: string) => {
+            const bytes = files.get(path);
+            if (!bytes) throw new Error(`missing ${path}`);
+            return bytes;
+        });
+        io.remove = vi.fn(async (path: string) => { files.delete(path); });
+        io.makeDirectory = vi.fn(async () => undefined);
+        mockedResolveSource.mockResolvedValue({
+            kind: 'ok', source: { kind: 'local', filePath: scanPath, isRemoteOnly: false },
+        } as any);
+
+        conn = new MockDBConnection();
+        const db = new BeaverDB(conn);
+        await db.initDatabase('0.99.0');
+        cache = new DocumentCache(db);
+        (cache as any).payloadCacheDir = '/old-profile/beaver/document-cache';
+        // An OCR preparation of this exact scan whose payload files no longer
+        // exist, e.g. after the profile was copied to another path. Its
+        // metadata carries no error verdict.
+        await putOcrPreparation();
+        for (const path of [...files.keys()]) if (path !== scanPath) files.delete(path);
+        Zotero.Beaver.documentCache = cache as any;
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).ocrConsented = true;
+    });
+
+    afterEach(async () => {
+        Object.assign((globalThis as any).IOUtils, savedIOUtils);
+        await conn.closeDatabase();
+    });
+
+    it('requests OCR for a read even though the cache row records no scan verdict', async () => {
+        expect((await Zotero.Beaver.documentCache!.getMetadata(
+            { libraryId: 1, zoteroKey: 'AAAAAAAA' }, scanPath))?.errorCode).toBeNull();
+        dbStub.getAttachmentProcessingState.mockResolvedValue({
+            fileHash: 'hash123', extractStatus: 'done', ocrStatus: 'needed',
+        });
+        const detection = vi.spyOn(DocumentExtractExecutor.prototype, 'execute')
+            .mockResolvedValue({ kind: 'complete', reason: 'needs_ocr' });
+        api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/get' });
+        const onRead = { ...record, payload: { request_context: 'interactive', on_read: true } } as any;
+
+        mockedReextract.mockImplementationOnce(async () => {
+            await putOcrPreparation();
+            return { kind: 'ok', pageCount: 1 } as any;
+        });
+
+        expect(await new OcrExecutor(fakePoller as any).execute(onRead, makeCtx()))
+            .toEqual({ kind: 'complete', reason: 'ocr_ok' });
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 1, 'interactive', true, expect.any(Function));
+        // The new preparation replaces the stale rows, so it is not reported again.
+        expect(await cache.getProtectedRepreparation({ libraryId: 1, zoteroKey: 'AAAAAAAA' }, scanPath)).toBeNull();
+        detection.mockRestore();
     });
 });

@@ -1,4 +1,5 @@
 import React, { useCallback } from "react";
+import { API_KEY_PRICING } from './CreditPricing';
 import Button from "@beaver/agent-ui/primitives/Button";
 import { SettingsGroup, SettingsRow, SectionLabel, DocLink } from "./components/SettingsElements";
 import { setPref } from "../../../src/utils/prefs";
@@ -11,6 +12,7 @@ const PlusToolsSection: React.FC = () => {
     const setActiveTab = useSetAtom(activePreferencePageTabAtom);
     const [requestPlusTools, setRequestPlusTools] = useAtom(requestPlusToolsAtom);
     const remainingBeaverCredits = useAtomValue(remainingBeaverCreditsAtom);
+    const hasCredits = remainingBeaverCredits > 0;
 
     const handleRequestPlusToolsToggle = useCallback(() => {
         const newValue = !requestPlusTools;
@@ -23,7 +25,7 @@ const PlusToolsSection: React.FC = () => {
             <div className="display-flex flex-row gap-2">
                 <SectionLabel>Plus Tools</SectionLabel>
                 {requestPlusTools ? (
-                    remainingBeaverCredits > 0 ? (
+                    hasCredits ? (
                         <span
                             className="text-sm font-color-secondary px-15 py-05 rounded-md bg-quinary border-quinary"
                             style={{
@@ -58,97 +60,44 @@ const PlusToolsSection: React.FC = () => {
                 )}
             </div>
             <SettingsGroup className="bg-senary">
-                {requestPlusTools && remainingBeaverCredits > 0 ? (
-                    /* State 1: Enabled + has credits */
-                    <SettingsRow
-                        className="items-start"
-                        title="Use Plus Tools with your API key"
-                        description={
-                            <>
-                                Plus tools include external search, batch extraction, and AI ranking with your own key for improved performance.
-                                {/* <DocLink path="credits">See the benchmarks</DocLink> */}
-                                {' '}<DocLink path="credits">Learn more</DocLink>
-                                <br /><br />
-                                <span className="font-semibold font-color-primary text-lg">{remainingBeaverCredits.toLocaleString()}</span>
-                                {' '}<span className="font-color-primary text-base">credits left</span>
-                                <br />
-                                <span className="font-color-secondary text-sm">
-                                    Just 0.25 credits per message. Some actions cost extra.
-                                </span>
-                            </>
-                        }
-                        control={
-                            <Button variant="outline" className="mt-1" onClick={handleRequestPlusToolsToggle} style={{ padding: '4px 6px' }}>
-                                Disable
-                            </Button>
-                        }
-                    />
-                ) : requestPlusTools && remainingBeaverCredits <= 0 ? (
-                    /* State 2: Enabled + no credits */
-                    <SettingsRow
-                        className="items-start"
-                        title="Use Plus Tools with your API key"
-                        description={
-                            <>
-                                You're out of credits, so Plus tools are paused. Your API key still works for basic chat.
-                                Add credits for external search, batch extraction, and AI ranking.
-                                <br />
-                                <br />
-                                <Button variant="outline" className="mt-1" onClick={handleRequestPlusToolsToggle} style={{ padding: '4px 6px' }}>
-                                    Disable Plus Tools
-                                </Button>
-                            </>
-                        }
-                        control={
-                            <Button variant="solid" className="mt-1" onClick={() => setActiveTab('billing')} style={{ padding: '4px 6px' }}>
-                                Get credits &rarr;
-                            </Button>
-                        }
-                    />
-                ) : !requestPlusTools && remainingBeaverCredits > 0 ? (
-                    /* State 3: Disabled + has credits */
-                    <SettingsRow
-                        className="items-start"
-                        title="Use Plus Tools with your API key"
-                        description={
-                            <>
-                                Plus tools include external search, batch extraction, and AI ranking with your own key for improved performance.
-                                {/* <DocLink path="credits">See the benchmarks</DocLink> */}
-                                {' '}<DocLink path="credits">Learn more</DocLink>
-                                <br /><br />
-                                <span className="font-semibold font-color-primary text-lg">{remainingBeaverCredits.toLocaleString()}</span>
-                                {' '}<span className="font-color-primary text-base">credits ready to use</span>
-                                <br />
-                                <span className="font-color-secondary text-sm">
-                                    Just 0.25 credits per message. Some actions cost extra.
-                                </span>
-                            </>
-                        }
-                        control={
-                            <Button variant="solid" className="mt-1" onClick={handleRequestPlusToolsToggle} style={{ padding: '4px 6px' }}>
-                                Enable
-                            </Button>
-                        }
-                    />
-                ) : (
-                    /* State 4: Disabled + no credits */
-                    <SettingsRow
-                        className="items-start"
-                        title="Use Plus Tools with your API key"
-                        description={
-                            <>
-                                Plus tools include external search, batch extraction, and AI ranking with your own key for improved performance.
-                                Costs 0.25 credits per message. Some actions cost extra.{' '}
-                                <DocLink path="credits">Learn more</DocLink>
-                            </>
-                        }
-                        control={
-                            <Button variant="solid" className="mt-1" onClick={() => {handleRequestPlusToolsToggle(); setActiveTab('billing')}} style={{ padding: '4px 6px' }}>
-                                Get credits &rarr;
-                            </Button>
-                        }
-                    />
-                )}
+                <SettingsRow
+                    className="items-start"
+                    title="Use Plus Tools with your API key"
+                    description={
+                        <>
+                            {requestPlusTools && !hasCredits && <>Plus Tools are paused until you add credits. </>}
+                            Plus Tools let you fill research tables, run batch jobs and rank results with AI.
+                            {' '}{API_KEY_PRICING} Your provider may charge separately.
+                            {' '}<DocLink path="credits">See file, batch and table pricing</DocLink>
+                            {hasCredits ? (
+                                <>
+                                    <br /><br />
+                                    <span className="font-semibold font-color-primary text-lg">{remainingBeaverCredits.toLocaleString()}</span>
+                                    {' '}<span className="font-color-primary text-base">{requestPlusTools ? 'credits left' : 'credits ready to use'}</span>
+                                </>
+                            ) : requestPlusTools && (
+                                <>
+                                    <br /><br />
+                                    <Button variant="outline" className="mt-1" onClick={handleRequestPlusToolsToggle} style={{ padding: '4px 6px' }}>
+                                        Disable Plus Tools
+                                    </Button>
+                                </>
+                            )}
+                        </>
+                    }
+                    control={hasCredits ? (
+                        <Button variant={requestPlusTools ? 'outline' : 'solid'} className="mt-1" onClick={handleRequestPlusToolsToggle} style={{ padding: '4px 6px' }}>
+                            {requestPlusTools ? 'Disable' : 'Enable'}
+                        </Button>
+                    ) : (
+                        <Button variant="solid" className="mt-1" onClick={() => {
+                            if (!requestPlusTools) handleRequestPlusToolsToggle();
+                            setActiveTab('billing');
+                        }} style={{ padding: '4px 6px' }}>
+                            Get credits &rarr;
+                        </Button>
+                    )}
+                />
             </SettingsGroup>
         </>
     );

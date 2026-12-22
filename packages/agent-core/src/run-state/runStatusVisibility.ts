@@ -96,6 +96,31 @@ export function hasInProgressToolCall(
 }
 
 /**
+ * How many scans the run's running tool calls wait on OCR for. A scan that
+ * several calls read at once counts once.
+ */
+export function ocrScansInProgress(
+    run: AgentRun,
+    toolResults: ReadonlyMap<string, ToolReturnPart | RetryPromptPart>,
+): number {
+    if (run.status !== "in_progress") return 0;
+    const scans = new Set<string>();
+    for (const message of run.model_messages) {
+        if (message.kind !== "response") continue;
+        for (const part of message.parts) {
+            if (
+                part.part_kind === "tool-call" &&
+                part.ocr_scans?.length &&
+                getToolCallStatus(part.tool_call_id, toolResults, run.status) === "in_progress"
+            ) {
+                for (const scan of part.ocr_scans) scans.add(scan);
+            }
+        }
+    }
+    return scans.size;
+}
+
+/**
  * Whether a run is working with nothing on screen to show for it.
  *
  * True in two kinds of gap. The first needs no clock: the run has produced

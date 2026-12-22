@@ -1,5 +1,6 @@
 import {
     MessageAttachment,
+    QuoteAttachment,
     SourceAttachment,
     AnnotationAttachment,
     NoteAttachment,
@@ -8,6 +9,8 @@ import {
     ItemMetadataAttachment,
     ExternalFileAttachment
 } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { ReaderSelection } from '../../../src/runtime/readerSelection';
+import { getContentKind } from '../../../src/services/documentExtraction/attachmentResolution';
 import type { ExternalFileRecord } from '../../../src/services/database';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { safeStub, serializeAttachmentStub, serializeItemStub } from '../../../src/utils/zoteroSerializers';
@@ -85,7 +88,6 @@ export function toMessageAttachment(item: Zotero.Item): MessageAttachment | null
             type: "source",
             attachment: safeStub(() => serializeAttachmentStub(item)),
             parent_item: safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined),
-            include: "fulltext",
             ...zoteroItemReference
         } as SourceAttachment;
 
@@ -146,4 +148,26 @@ export function enrichMessageAttachmentStub(att: MessageAttachment, item: Zotero
         };
     }
     return att;
+}
+
+/** Capture plain display and navigation data without retaining a reader or a live Zotero item. */
+export function toQuoteAttachment(
+    item: Zotero.Item,
+    selection: ReaderSelection,
+    origin: QuoteAttachment['origin'],
+    kind = getContentKind(item),
+): QuoteAttachment | null {
+    const library_ref = libraryRefForLibraryID(item.libraryID);
+    if (!library_ref || !selection.text.trim() || !item.isAttachment() || isTableAttachment(item)
+        || (kind !== 'pdf' && kind !== 'epub' && kind !== 'snapshot')) return null;
+    return {
+        type: 'quote', quote_id: crypto.randomUUID(), origin, content_kind: kind,
+        source: { library_id: item.libraryID, library_ref, zotero_key: item.key },
+        text: selection.text,
+        ...(kind === 'pdf' && selection.page && { page: selection.page }),
+        ...(selection.page_label && { page_label: selection.page_label }),
+        ...(selection.position && (kind === 'pdf') === ('pageIndex' in selection.position) && { position: selection.position }),
+        attachment: safeStub(() => serializeAttachmentStub(item, kind)),
+        parent_item: safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined),
+    };
 }

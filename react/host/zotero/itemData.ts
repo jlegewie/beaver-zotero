@@ -7,6 +7,8 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { getContentKind } from '../../../src/services/documentExtraction/attachmentResolution';
+import { loadIsTableAttachment } from '../../../src/services/artifacts/tableItemIdentity';
+import { getItemDisplayName } from '../../../src/utils/itemDisplayName';
 import type { ItemDataHost, LinkedObject, ResolvedItemDisplay } from '@beaver/agent-ui/host/types';
 
 /**
@@ -33,20 +35,19 @@ async function displayTarget(item: Zotero.Item): Promise<Zotero.Item> {
 }
 
 /**
- * Bibliographic display name for a tool-call header label.
+ * Display name for a tool-call header label, a cited source or a batch row.
  *
- * - Notes → the note's own title.
- * - Attachments → the parent item's "Author Year" identity.
- * - Regular items → their own "Author Year" identity.
+ * - Notes → the note's full title (not truncated like a source chip's).
+ * - Everything else → the canonical {@link getItemDisplayName} label: "Author
+ *   Year", the title when there is no creator, a standalone attachment's own
+ *   title. An attachment with a parent arrives here as that parent.
  */
 function displayNameOf(target: Zotero.Item): string | undefined {
     if (target.isNote()) {
         const title = target.getNoteTitle?.();
         return title || undefined;
     }
-    const firstCreator = target.firstCreator || 'Unknown';
-    const year = target.getField('date')?.match(/\d{4}/)?.[0] || '';
-    return `${firstCreator}${year ? ` ${year}` : ''}`;
+    return getItemDisplayName(target) || undefined;
 }
 
 /**
@@ -179,7 +180,11 @@ export const zoteroItemData: ItemDataHost = {
             if (item) {
                 if (item.isAnnotation()) return { kind: 'annotation' };
                 if (item.isNote()) return { kind: 'note' };
-                if (item.isAttachment()) return { kind: 'attachment', contentKind: contentKindOf(item) };
+                if (item.isAttachment()) {
+                    // A research table is stored as an HTML snapshot attachment.
+                    if (await loadIsTableAttachment(item)) return { kind: 'table' };
+                    return { kind: 'attachment', contentKind: contentKindOf(item) };
+                }
                 return { kind: 'item' };
             }
             // Items and collections have separate key spaces, as in revealObject.

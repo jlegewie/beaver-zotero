@@ -6,7 +6,6 @@ import {
     cloudBetaAtom,
     cloudConsentAtom,
     cloudProductNameAtom,
-    hasOcrAccessAtom,
     hasSearchIndexAccessAtom,
 } from '../../atoms/profile';
 import {
@@ -24,11 +23,10 @@ import {
 export default function CloudFeaturesBanner(): React.ReactElement | null {
     const consent = useAtomValue(cloudConsentAtom);
     const generation = useAtomValue(accountGenerationAtom);
-    const hasOcrAccess = useAtomValue(hasOcrAccessAtom);
     const hasSearchAccess = useAtomValue(hasSearchIndexAccessAtom);
     const productName = useAtomValue(cloudProductNameAtom);
     const beta = useAtomValue(cloudBetaAtom);
-    if ((!hasOcrAccess && !hasSearchAccess) || consent === 'accepted') return null;
+    if (!hasSearchAccess || consent === 'accepted') return null;
 
     const eyebrow = beta ? `${productName} Beta` : productName;
     return (

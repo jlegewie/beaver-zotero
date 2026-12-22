@@ -5,12 +5,13 @@
  *
  * Counts use the same three categories as {@link getCollectionItemCounts}:
  * regular items, and attachments and notes that stand on their own rather
- * than under a parent. Each view's filter mirrors the condition Zotero itself
- * uses to fill the view. Trash counts are what is actually in the trash (see
+ * than under a parent (Beaver tables left out). Each view's filter mirrors
+ * the condition Zotero itself uses to fill the view. Trash counts are what is actually in the trash (see
  * `standsAlone`), which can differ from the rows Zotero shows there.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
+import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
 import type { CollectionItemCounts } from './collectionCounts';
 import type { SpecialCollectionType } from '@beaver/agent-core/protocol/agentProtocol';
 
@@ -62,7 +63,7 @@ export async function getSpecialCollectionItemCounts(
         await Zotero.DB.queryAsync(`
             SELECT
                 COALESCE(SUM(CASE WHEN IA.itemID IS NULL AND INo.itemID IS NULL AND IAn.itemID IS NULL THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN IA.itemID IS NOT NULL AND ${standsAlone(view, 'IA.parentItemID')} THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN IA.itemID IS NOT NULL AND ${standsAlone(view, 'IA.parentItemID')} AND NOT ${tableAttachmentSql('IA')} THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN INo.itemID IS NOT NULL AND ${standsAlone(view, 'INo.parentItemID')} THEN 1 ELSE 0 END), 0)
             FROM items I
             LEFT JOIN itemAttachments IA ON I.itemID = IA.itemID

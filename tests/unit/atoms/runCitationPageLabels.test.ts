@@ -5,10 +5,10 @@
  * run's citations, once per host, are filled in as the citations are stored.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
-const { preloadPageLabelsForCitations, notifyRunComplete } = vi.hoisted(() => ({
+const { preloadPageLabelsForCitations } = vi.hoisted(() => ({
     preloadPageLabelsForCitations: vi.fn(),
-    notifyRunComplete: vi.fn(),
 }));
 
 vi.mock('../../../react/utils/pageLabels', () => ({ preloadPageLabelsForCitations }));
@@ -30,19 +30,14 @@ vi.mock('../../../src/utils/zoteroUtils', () => ({
 
 vi.mock('../../../src/services/agentDataProvider', () => ({}));
 
-vi.mock('../../../src/services/systemNotifications', () => ({
-    notifyRunComplete,
-    notifyUserQuestion: vi.fn(),
-}));
-
 import type { Setter } from 'jotai';
 import type { WSRunCitationsEvent, WSRunCompleteEvent } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import { getCitationBoundingBoxes, type Citation } from '@beaver/agent-core/types/citations';
 import { citationsAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { abandonActiveRunLocallyAtom, createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
 import { store } from '../../../react/store';
-import { chatStore } from '../../helpers/runSession';
 
 describe('run citation page labels', () => {
     beforeEach(() => {
@@ -60,7 +55,7 @@ describe('run citation page labels', () => {
         const runSet = ((...args: Parameters<Setter>) => {
             if (!revoked) return (chatStore().set as any)(...args);
         }) as Setter;
-        const callbacks = createWSCallbacks(runSet);
+        const callbacks = createWSCallbacks(runSet, shownSession());
 
         callbacks.onRunCitations({
             event: 'run_citations',
@@ -79,6 +74,28 @@ describe('run citation page labels', () => {
             expect(store.get(pageLabelsByAttachmentIdAtom)).toEqual({ 101: { 1: '1302' } });
         });
     });
+});
+
+it.each(['run_complete', 'run_citations'] as const)('preserves citation and coordinate origins independently on %s', async (event) => {
+    preloadPageLabelsForCitations.mockResolvedValue({});
+    chatStore().set(citationsAtom, []);
+    const callbacks = createWSCallbacks(chatStore().set, shownSession());
+    const citation: Citation = {
+        citation_id: 'c1',
+        resolved_ref: { kind: 'zotero', library_id: 2, library_ref: 'g123', zotero_key: 'ITEM0001' },
+        origin: { local_user_key: 'profile-a', zotero_user_id: '42', extract_schema_version: '4' },
+        locations: [{ part_id: 's1', page_idx: 0, boxes: [[1, 2, 3, 4]], origin: 'b' }],
+    };
+    const payload = { run_id: 'run-1', user_id: 'beaver-owner', citations: [citation] };
+    if (event === 'run_complete') {
+        await callbacks.onRunComplete({ event, ...payload, usage: null, cost: null, agent_actions: null });
+    } else {
+        await callbacks.onRunCitations?.({ event, ...payload });
+    }
+
+    const received = store.get(citationsAtom);
+    expect(received).toStrictEqual([{ ...citation, run_id: 'run-1' }]);
+    expect(getCitationBoundingBoxes(received[0])[0].bboxes[0].coord_origin).toBe('b');
 });
 
 const CITATION = {
@@ -112,7 +129,7 @@ function partialRunComplete(): WSRunCompleteEvent {
 /** Start a run, then press Stop: the callbacks the run streamed through are revoked. */
 function stopStreamingRun() {
     chatStore().set(activeRunAtom, streamingRun());
-    const callbacks = createWSCallbacks(chatStore().set);
+    const callbacks = createWSCallbacks(chatStore().set, shownSession());
     store.set(abandonActiveRunLocallyAtom);
     return callbacks;
 }
@@ -173,14 +190,6 @@ describe('citations of a stopped run', () => {
 
         expect(store.get(citationsAtom)).toHaveLength(1);
     });
-
-    it('does not announce the stopped run as complete', async () => {
-        const callbacks = stopStreamingRun();
-
-        await callbacks.onRunComplete(partialRunComplete());
-
-        expect(notifyRunComplete).not.toHaveBeenCalled();
-    });
 });
 
 const icon = 'data:image/webp;base64,UklGRhwAAABXRUJQ';
@@ -199,7 +208,7 @@ describe('run citation site icons', () => {
     });
 
     it('fills in the icons a run_citations event sends beside its citations', () => {
-        const callbacks = createWSCallbacks(chatStore().set);
+        const callbacks = createWSCallbacks(chatStore().set, shownSession());
 
         callbacks.onRunCitations({
             event: 'run_citations',
@@ -216,7 +225,7 @@ describe('run citation site icons', () => {
     });
 
     it('fills them in from a run_complete event that embeds the citations', async () => {
-        const callbacks = createWSCallbacks(chatStore().set);
+        const callbacks = createWSCallbacks(chatStore().set, shownSession());
 
         await callbacks.onRunComplete({
             event: 'run_complete',

@@ -4,7 +4,8 @@ import { currentReaderAttachmentAtom } from './messageComposition';
 import type { CollectionTargetViewType } from '../../src/utils/zoteroSelection';
 
 // --- Selected Items (library view) ---
-// Capped at first 10 items for display; full count tracked separately
+// The first `MAX_SELECTED_ROWS` (constants/selectionLimits) selected items;
+// the full count is tracked separately.
 export const selectedZoteroItemsAtom = atom<Zotero.Item[]>([]);
 export const selectedZoteroItemCountAtom = atom<number>(0);
 

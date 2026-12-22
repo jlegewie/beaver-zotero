@@ -40,7 +40,7 @@ export function useToggleSidebar() {
             }
 
             // If just opened, initialize
-            if (!currentlyOpen) {
+            if (!currentlyOpen && !detail?.keepDraft) {
                 setCurrentMessageItems([]);
                 removePopupMessagesByType(['items_summary']);
                 if (!detail?.skipAutoPopulate) {

@@ -64,18 +64,17 @@ export function saveInterruptedThread(
         ...record,
         closedAt: record.closedAt ?? new Date().toISOString(),
     };
-    const previous = getInterruptedThreads().find((value) =>
-        sameRecord(value, next),
-    );
-    if (previous?.presented) next.presented = true;
-    writeRecords(
-        [
-            next,
-            ...getInterruptedThreads().filter(
-                (value) => !sameRecord(value, next),
-            ),
-        ].slice(0, MAX_RECORDS),
-    );
+    const records = getInterruptedThreads();
+    if (records.find((value) => sameRecord(value, next))?.presented) next.presented = true;
+    const updated = [next, ...records.filter((value) => !sameRecord(value, next))];
+    // Full: the oldest record already presented goes, or else the oldest
+    // one, so a record still waiting for its popup is never dropped while
+    // one that was shown remains.
+    if (updated.length > MAX_RECORDS) {
+        const presented = updated.map((value) => !!value.presented).lastIndexOf(true);
+        updated.splice(presented > 0 ? presented : updated.length - 1, 1);
+    }
+    writeRecords(updated);
 }
 /** Synchronous consumption admits exactly one presenting surface. */
 export function takeInterruptedThread(
@@ -88,4 +87,10 @@ export function takeInterruptedThread(
         writeRecords(records);
     }
     return record;
+}
+/** The chat was deleted: nothing offers to reopen it. */
+export function forgetInterruptedThread(threadId: string): void {
+    const records = getInterruptedThreads();
+    const next = records.filter((record) => record.threadId !== threadId);
+    if (next.length !== records.length) writeRecords(next);
 }

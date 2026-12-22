@@ -87,11 +87,6 @@ describe('first run', () => {
         expect(mocks.invalidateProfile).toHaveBeenCalledTimes(1);
     });
 
-    it('skips the one-line prompt for existing users once a credits first run ends', async () => {
-        await storeWith([{ key: 'annotate' }]).set(completeCreditsFirstRunAtom, 'dismiss');
-        expect(mocks.prefs.get('featureCreditsTeaserDone')).toBe(true);
-    });
-
     it('keeps the first choice while it is being recorded', async () => {
         let release!: () => void;
         mocks.completeFirstRun.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
@@ -108,6 +103,5 @@ describe('first run', () => {
         await storeWith(null).set(completeCreditsFirstRunAtom, 'chat');
         await storeWith([{ key: 'annotate' }], true).set(completeCreditsFirstRunAtom, 'chat');
         expect(mocks.completeFirstRun).not.toHaveBeenCalled();
-        expect(mocks.prefs.has('featureCreditsTeaserDone')).toBe(false);
     });
 });

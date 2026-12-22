@@ -23,34 +23,41 @@ import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { getHost, type ResolvedItemDisplay } from '../host';
 import { useItemContextMenu } from './useItemContextMenu';
 
-interface CitedSourcesListProps {
-    citations: CitedSource[];
+interface CitedSourcesListProps<T extends CitedSource> {
+    /** Already grouped by the caller, which owns each row's occurrences. */
+    citations: readonly T[];
+    /** Supply the grouping key when it differs from the work within a run. */
+    getRowKey?: (source: T) => React.Key;
+    /** Replace the library controls and context menu. Hosts with navigation
+     * stubs should supply this or pass null for no actions. */
+    renderActions?: ((source: T) => React.ReactNode) | null;
+    /** Shown below the reference, with the original host data intact. */
+    renderOccurrences?: (source: T) => React.ReactNode;
 }
 
-const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
-    citations
-}) => {
-    const authorYearFormat = (getHost().config?.citationFormat() ?? 'author-year') !== 'numeric';
+function CitedSourcesList<T extends CitedSource>({
+    citations, getRowKey, renderActions, renderOccurrences,
+}: CitedSourcesListProps<T>) {
+    const { navigation, components, config } = getHost();
+    const defaultActions = renderActions === undefined;
+    const authorYearFormat = (config?.citationFormat() ?? 'author-year') !== 'numeric';
     const externalReferenceMapping = useAtomValue(externalReferenceMappingAtom);
     const externalItemMapping = useAtomValue(externalReferenceItemMappingAtom);
-    const { openItemMenu, itemMenu } = useItemContextMenu();
+    const { openItemMenu, itemMenu } = useItemContextMenu(defaultActions);
 
     // Per-citation display metadata (icon item type + attachment availability),
     // resolved via the host. Rows render from citation v2 metadata alone; this
     // only backs the icon for mapped external citations and the PDF-button
     // enabled state, neither of which is in the citation metadata yet.
+    // Cache by work: renumbering creates new row objects for the same items.
     const [displayMetaByKey, setDisplayMetaByKey] = useState<Map<string, ResolvedItemDisplay>>(new Map());
 
     useEffect(() => {
+        const itemData = getHost().itemData;
+        if (!itemData?.resolveItemDisplay) return;
         let cancelled = false;
 
         const resolveDisplayMeta = async () => {
-            const itemData = getHost().itemData;
-            if (!itemData?.resolveItemDisplay) {
-                setDisplayMetaByKey(new Map());
-                return;
-            }
-
             const next = new Map<string, ResolvedItemDisplay>();
             for (const citation of citations) {
                 if (cancelled) return;
@@ -69,7 +76,7 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
                 }
                 if (!ref) continue;
 
-                const meta = await itemData.resolveItemDisplay(ref);
+                const meta = await itemData.resolveItemDisplay(ref, { attachment: defaultActions });
                 if (cancelled) return;
                 if (meta) next.set(getCitationKey(citation), meta);
             }
@@ -82,7 +89,7 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [citations, externalItemMapping]);
+    }, [citations, externalItemMapping, defaultActions]);
 
     // Helper to get external reference from mapping
     const getExternalReference = (citation: CitedSource): ExternalReference | undefined => {
@@ -132,9 +139,8 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
 
                     // Item type icon for mapped external citations comes from the
                     // host-resolved display meta (not a render-time Zotero read).
-                    const mappedItemType = isExternal && mappedZoteroItem
-                        ? displayMetaByKey.get(getCitationKey(citation))?.itemType
-                        : undefined;
+                    const resolvedItemType = displayMetaByKey.get(getCitationKey(citation))?.itemType;
+                    const mappedItemType = isExternal && mappedZoteroItem ? resolvedItemType : undefined;
 
                     // Legacy item citations (pre-citation-v2) carry no item_type,
                     // so the icon would fall back to the generic document glyph.
@@ -142,10 +148,6 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
                     // PDF-button state (no extra lookup) to recover the precise
                     // icon; when absent (non-Zotero host / unresolvable) the
                     // metadata value stands.
-                    const resolvedItemType = displayMetaByKey.get(getCitationKey(citation))?.itemType;
-
-                    // Icon from citation metadata alone (citation v2), falling
-                    // back to the host-resolved item type for legacy citations.
                     const iconName = showAsExternal
                         ? undefined
                         : mappedItemType ?? itemTypeToIconName(citation.item_type ?? resolvedItemType, citation.content_kind);
@@ -155,7 +157,7 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
 
                     return (
                         <div
-                            key={getCitationKey(citation)}
+                            key={getRowKey?.(citation) ?? `${citation.run_id ?? ''}:${getCitationKey(citation) || citation.citation_id}`}
                             className={`p-2 rounded-md display-flex flex-row ${index > 0 ? 'pt-0' : ''}`}
                             onContextMenu={menuTarget ? (event) => openItemMenu(menuTarget, event) : undefined}
                         >
@@ -172,9 +174,8 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
                             {/* Right column */}
                             <div className="display-flex flex-col justify-between w-full min-w-0">
                                 {/* Right top section */}
-                                <div className="display-flex flex-row w-full items-center min-w-0">
-
-                                    <div className="display-flex flex-1 min-w-0 p-2">
+                                <div className={`display-flex flex-row w-full items-center min-w-0 ${defaultActions ? '' : 'flex-wrap'}`}>
+                                    <div className="display-flex flex-1 min-w-0 p-2" style={defaultActions ? undefined : { flexBasis: '9em' }}>
                                         {/* Icon */}
                                         {table ? (
                                             <span className="mr-2 flex-shrink-0 display-flex items-center font-color-secondary">
@@ -192,105 +193,109 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
                                             <span className="mr-2 flex-shrink-0" style={{ transform: 'translateY(-2px)' }}>
                                                 {/* The client owns its item-type artwork; the generic
                                                     document glyph is the honest fallback when it has none. */}
-                                                {getHost().components?.itemTypeIcon({ itemType: iconName, className: 'scale-85' })
+                                                {components?.itemTypeIcon({ itemType: iconName, className: 'scale-85' })
                                                     ?? <Icon icon={FileIcon} className="scale-85" />}
                                             </span>
                                         )}
                                         {/* Author-year heading; a web page's title, since its
                                             label (its site and year) would not tell pages apart. */}
                                         <span className="truncate">
-                                            {table ? table.title : (webPage?.title || citation.display_name)}
+                                            {table ? table.title : (webPage?.title || citation.display_name || citation.filename || 'Source')}
                                         </span>
                                     </div>
 
                                     {/* Action buttons */}
-                                    <div className="display-flex gap-4 flex-shrink-0 p-2">
-                                        {showAsExternal && externalRef ? (
-                                            getHost().components?.externalReferenceActions({
-                                                item: externalRef,
-                                                buttonVariant: 'ghost-secondary',
-                                                revealButtonMode: 'icon-only',
-                                                importButtonMode: 'none',
-                                                // A web page has no abstract or PDF of its own.
-                                                detailsButtonMode: webPageId(externalRef.source_id) ? 'none' : 'icon-only',
-                                                webButtonMode: 'icon-only',
-                                                pdfButtonMode: webPageId(externalRef.source_id) ? 'none' : 'icon-only',
-                                                showCitationCount: false,
-                                                className: 'scale-12',
-                                            })
-                                        ) : isExternalFile ? (
-                                            <Tooltip content="Open file" singleLine>
-                                                <IconButton
-                                                    icon={ExternalLinkIcon}
-                                                    variant="ghost-secondary"
-                                                    onClick={() => {
-                                                        const ref = getDisplayRef(citation);
-                                                        if (ref?.kind === 'external_file') {
-                                                            getHost().navigation?.launchExternalFile(ref.ext_key);
-                                                        }
-                                                    }}
-                                                    ariaLabel="Open file"
-                                                    title="Open file"
-                                                    className="display-flex scale-11"
-                                                />
-                                            </Tooltip>
-                                        ) : (
-                                            <>
-                                                <Tooltip content="Reveal in Zotero" singleLine>
+                                    {!defaultActions ? renderActions?.(citation) : (
+                                        <div className="display-flex gap-4 flex-shrink-0 p-2">
+                                            {showAsExternal ? (
+                                                externalRef && components?.externalReferenceActions({
+                                                    item: externalRef,
+                                                    buttonVariant: 'ghost-secondary',
+                                                    revealButtonMode: 'icon-only',
+                                                    importButtonMode: 'none',
+                                                    // A web page has no abstract or PDF of its own.
+                                                    detailsButtonMode: webPageId(externalRef.source_id) ? 'none' : 'icon-only',
+                                                    webButtonMode: 'icon-only',
+                                                    pdfButtonMode: webPageId(externalRef.source_id) ? 'none' : 'icon-only',
+                                                    showCitationCount: false,
+                                                    className: 'scale-12',
+                                                })
+                                            ) : isExternalFile ? (
+                                                navigation?.launchExternalFile && <Tooltip content="Open file" singleLine>
                                                     <IconButton
-                                                        icon={() => (
-                                                            <>
-                                                                {getHost().components?.revealInLibraryIcon({})
-                                                                    ?? <Icon icon={LibraryIcon} />}
-                                                            </>
-                                                        )}
+                                                        icon={ExternalLinkIcon}
                                                         variant="ghost-secondary"
                                                         onClick={() => {
-                                                            const target = mappedZoteroItem || zoteroRef;
-                                                            if (target) getHost().navigation?.revealInLibrary(target);
+                                                            const ref = getDisplayRef(citation);
+                                                            if (ref?.kind === 'external_file') {
+                                                                navigation.launchExternalFile(ref.ext_key);
+                                                            }
                                                         }}
-                                                        ariaLabel="Reveal source"
-                                                        title="Reveal in Zotero"
+                                                        ariaLabel="Open file"
+                                                        title="Open file"
                                                         className="display-flex scale-11"
-                                                        disabled={!mappedZoteroItem && !zoteroRef}
                                                     />
                                                 </Tooltip>
-                                                {table && zoteroRef && (
-                                                    <Tooltip content="Open table" singleLine>
-                                                        <IconButton
-                                                            icon={ArrowUpRightIcon}
-                                                            variant="ghost-secondary"
-                                                            onClick={(event) => {
-                                                                void getHost().navigation?.openTable?.(
-                                                                    `${zoteroRef.library_ref ?? zoteroRef.library_id}-${zoteroRef.zotero_key}`,
-                                                                    event.currentTarget.ownerDocument.defaultView,
-                                                                );
-                                                            }}
-                                                            ariaLabel="Open table"
-                                                            title="Open table"
-                                                            className="display-flex scale-11"
-                                                        />
-                                                    </Tooltip>
-                                                )}
-                                                {citation.citation_type !== "note" && !table && (
-                                                    <Tooltip content="Open PDF" singleLine>
-                                                        <IconButton
-                                                            icon={PdfIcon}
-                                                            variant="ghost-secondary"
-                                                            onClick={() => {
-                                                                const target = mappedZoteroItem || zoteroRef;
-                                                                if (target) getHost().navigation?.openSource(target);
-                                                            }}
-                                                            ariaLabel="Open PDF"
-                                                            title="Open PDF"
-                                                            className="display-flex scale-12"
-                                                            disabled={!isPdfButtonEnabled(citation, mappedZoteroItem)}
-                                                        />
-                                                    </Tooltip>
-                                                )}
-                                            </>
-                                        )}
-                                    </div>
+                                            ) : (
+                                                <>
+                                                    {navigation?.revealInLibrary && (
+                                                        <Tooltip content="Reveal in Zotero" singleLine>
+                                                            <IconButton
+                                                                icon={() => (
+                                                                    <>
+                                                                        {components?.revealInLibraryIcon({})
+                                                                            ?? <Icon icon={LibraryIcon} />}
+                                                                    </>
+                                                                )}
+                                                                variant="ghost-secondary"
+                                                                onClick={() => {
+                                                                    const target = mappedZoteroItem || zoteroRef;
+                                                                    if (target) navigation.revealInLibrary(target);
+                                                                }}
+                                                                ariaLabel="Reveal source"
+                                                                title="Reveal in Zotero"
+                                                                className="display-flex scale-11"
+                                                                disabled={!mappedZoteroItem && !zoteroRef}
+                                                            />
+                                                        </Tooltip>
+                                                    )}
+                                                    {table && zoteroRef && navigation?.openTable && (
+                                                        <Tooltip content="Open table" singleLine>
+                                                            <IconButton
+                                                                icon={ArrowUpRightIcon}
+                                                                variant="ghost-secondary"
+                                                                onClick={(event) => {
+                                                                    void navigation.openTable?.(
+                                                                        `${zoteroRef.library_ref ?? zoteroRef.library_id}-${zoteroRef.zotero_key}`,
+                                                                        event.currentTarget.ownerDocument.defaultView,
+                                                                    );
+                                                                }}
+                                                                ariaLabel="Open table"
+                                                                title="Open table"
+                                                                className="display-flex scale-11"
+                                                            />
+                                                        </Tooltip>
+                                                    )}
+                                                    {navigation?.openSource && citation.citation_type !== "note" && !table && (
+                                                        <Tooltip content="Open PDF" singleLine>
+                                                            <IconButton
+                                                                icon={PdfIcon}
+                                                                variant="ghost-secondary"
+                                                                onClick={() => {
+                                                                    const target = mappedZoteroItem || zoteroRef;
+                                                                    if (target) navigation.openSource(target);
+                                                                }}
+                                                                ariaLabel="Open PDF"
+                                                                title="Open PDF"
+                                                                className="display-flex scale-12"
+                                                                disabled={!isPdfButtonEnabled(citation, mappedZoteroItem)}
+                                                            />
+                                                        </Tooltip>
+                                                    )}
+                                                </>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Right bottom section - formatted citation */}
@@ -306,6 +311,7 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
                                         : stripUrlsFromCitation(citation.formatted_citation)
                                     }
                                 </div>
+                                {renderOccurrences?.(citation)}
                             </div>
                         </div>
                     );
@@ -314,7 +320,7 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
             {itemMenu}
         </div>
     );
-};
+}
 
 /**
  * One entry per work: a web page whose record names a work (a DOI, an arXiv

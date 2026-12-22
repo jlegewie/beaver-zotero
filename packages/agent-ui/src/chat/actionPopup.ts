@@ -1,7 +1,7 @@
 import type React from 'react';
 import type { ChipPopupContent } from './ChipPopup';
 import type { ActionCategory, KnownActionCategory } from '@beaver/agent-core/types/actions';
-import { ZapIcon, BookSearchIcon, LayersIcon, HighlighterIcon, QuillWriteIcon } from '../icons';
+import { ZapIcon, BookSearchIcon, LayersIcon, HighlighterIcon, QuillWriteIcon, TableIcon } from '../icons';
 import { truncateText } from '../utils/stringUtils';
 
 /**
@@ -15,7 +15,7 @@ import { truncateText } from '../utils/stringUtils';
  * client-agnostic.
  */
 
-/** Category icons matching the homepage launcher. Zap for missing/unknown categories. */
+/** Category icons matching the actions tray and slash menu. Zap for missing/unknown categories. */
 const CATEGORY_ICON_ENTRIES = {
     research: BookSearchIcon,
     write: QuillWriteIcon,
@@ -25,6 +25,20 @@ const CATEGORY_ICON_ENTRIES = {
 
 /** Map so Object.prototype names (`constructor`, …) don't inherit a function. */
 const CATEGORY_ICONS = new Map<string, React.ComponentType<React.SVGProps<SVGSVGElement>>>(Object.entries(CATEGORY_ICON_ENTRIES));
+
+/** Built-ins whose own icon says more than their category's. */
+const ACTION_ICONS = new Map<string, React.ComponentType<React.SVGProps<SVGSVGElement>>>([
+    ['builtin-research-table', TableIcon],
+]);
+
+/** The icon an action shows on every surface: its own, if it has one,
+ *  otherwise its category's (Zap for none or an unknown one). */
+export function actionIcon(
+    action: { id?: string | null; category?: ActionCategory },
+): React.ComponentType<React.SVGProps<SVGSVGElement>> {
+    return (action.id ? ACTION_ICONS.get(action.id) : undefined)
+        ?? ((action.category && CATEGORY_ICONS.get(action.category)) || ZapIcon);
+}
 
 /** Same cap as chip labels (MAX_CHIP_TEXT_LENGTH in RequestChipPrimitives). */
 const MAX_ACTION_TITLE_LENGTH = 30;
@@ -40,7 +54,8 @@ export interface ActionPopupSource {
     description?: string | null;
     /** Action prompt text (resolved or raw template); null/absent when the action definition no longer exists. */
     prompt?: string | null;
-    /** Skill category, drives the footer icon. */
+    /** Action id and skill category, which pick the footer icon (see `actionIcon`). */
+    id?: string | null;
     category?: ActionCategory;
     /** Footer icon. Pass this when the client has a glyph this package doesn't know. */
     icon?: React.ComponentType<React.SVGProps<SVGSVGElement>>;
@@ -57,9 +72,7 @@ export function buildActionPopup(source: ActionPopupSource): ChipPopupContent {
         title: truncateText(title, MAX_ACTION_TITLE_LENGTH),
         subtitle: subtitleText ? { text: subtitleText } : null,
         action: {
-            icon:
-                source.icon ??
-                ((source.category && CATEGORY_ICONS.get(source.category)) || ZapIcon),
+            icon: source.icon ?? actionIcon(source),
             label: 'Click to edit in preferences',
         },
     };

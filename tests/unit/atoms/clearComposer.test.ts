@@ -66,8 +66,15 @@ vi.mock('../../../react/atoms/profile', () => ({
 }));
 
 const {
+    addItemToCurrentMessageItemsAtom,
     addItemsToCurrentMessageItemsAtom,
+    attachCommandTargetsAtom,
+    automaticMessageCollectionsAtom,
+    automaticMessageItemKeysAtom,
     clearComposerAtom,
+    currentMessageCollectionsAtom,
+    currentMessageViewsAtom,
+    stagedCommandAttachmentsAtom,
     composerResetTokenAtom,
     currentMessageContentAtom,
     currentMessageItemsAtom,
@@ -78,7 +85,8 @@ const {
     removeItemFromMessageAtom,
     readerActionContextAtom,
     stagedReaderActionContextAtom,
-    effectiveReaderTextSelectionAtom,
+    liveQuoteAtom, attachQuoteAtom, updateLiveQuoteAtom, removeQuoteAtom,
+    dismissLiveQuoteAtom, currentMessageQuotesAtom, hasComposerDraftAtom,
     readerTextSelectionAtom,
 } = await import('../../../react/atoms/messageComposition');
 
@@ -170,31 +178,60 @@ it('does not revive an old reader selection when its removed source is reattache
     const store = createStore();
     const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
     store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: { text: 'old passage' } });
+    store.set(readerActionContextAtom, { item: source });
     store.set(removeItemFromMessageAtom, source);
     store.set(currentMessageItemsAtom, [source]);
     expect(store.get(stagedReaderActionContextAtom)).toBeNull();
 });
 
 
-it('displays and removes the staged selection without falling back to destination text', () => {
-    const store = createStore();
-    const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
-    store.set(readerTextSelectionAtom, { text: 'destination passage' });
-    store.set(currentMessageItemsAtom, [source]);
-    store.set(readerActionContextAtom, { item: source, selection: { text: 'source passage', page: 3 } });
-    expect(store.get(effectiveReaderTextSelectionAtom)).toEqual({ text: 'source passage', page: 3 });
-    store.set(effectiveReaderTextSelectionAtom, null);
-    expect(store.get(effectiveReaderTextSelectionAtom)).toBeNull();
-    expect(store.get(stagedReaderActionContextAtom)?.selection).toBeNull();
+const passage = (text: string, page = 3) => ({
+    type: 'quote' as const, quote_id: crypto.randomUUID(), origin: 'automatic' as const,
+    text, page, content_kind: 'pdf' as const, source: { library_id: 1, library_ref: 'u', zotero_key: 'ITEMKEY1' },
 });
 
-it('removes the live selection when no reader action is staged', () => {
+it('pins several passages while live context follows the reader and dismisses only the current selection', () => {
     const store = createStore();
-    store.set(readerTextSelectionAtom, { text: 'live passage' });
-    expect(store.get(effectiveReaderTextSelectionAtom)).toEqual({ text: 'live passage' });
-    store.set(effectiveReaderTextSelectionAtom, null);
-    expect(store.get(readerTextSelectionAtom)).toBeNull();
+    const a = passage('same words');
+    const b = passage('same words', 4);
+    store.set(updateLiveQuoteAtom, a);
+    expect(store.get(liveQuoteAtom)).toEqual(a);
+    expect(store.get(hasComposerDraftAtom)).toBe(false);
+    const manual = store.set(attachQuoteAtom, a);
+    store.set(attachQuoteAtom, passage('same  words'));
+    expect(store.get(hasComposerDraftAtom)).toBe(true);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(updateLiveQuoteAtom, b);
+    expect(store.get(liveQuoteAtom)).toEqual(b);
+    const second = store.set(attachQuoteAtom, b);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([manual, second]);
+    store.set(removeQuoteAtom, second);
+    store.set(updateLiveQuoteAtom, passage('same words', 4));
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(updateLiveQuoteAtom, null);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([manual]);
+    store.set(updateLiveQuoteAtom, b);
+    expect(store.get(liveQuoteAtom)).toEqual(b);
+    store.set(dismissLiveQuoteAtom);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(clearComposerAtom);
+    expect(store.get(currentMessageQuotesAtom)).toEqual([]);
+});
+
+it('suppresses a matching passage from sent history without preventing a deliberate new quote', async () => {
+    const { threadRunsAtom } = await import('@beaver/agent-core/run-state/atoms');
+    const store = createStore();
+    const prompt = { attachments: [passage('already sent')] };
+    store.set(threadRunsAtom, [{ status: 'error', user_prompt: prompt }] as any);
+    const live = passage('already sent');
+    store.set(updateLiveQuoteAtom, live);
+    expect(store.get(liveQuoteAtom)).toEqual(live);
+    store.set(threadRunsAtom, [{ status: 'completed', user_prompt: prompt }] as any);
+    expect(store.get(liveQuoteAtom)).toBeNull();
+    store.set(attachQuoteAtom, live);
+    expect(store.get(currentMessageQuotesAtom)).toHaveLength(1);
+    store.set(updateLiveQuoteAtom, { ...live, source: { ...live.source, library_ref: 'g42' } });
+    expect(store.get(liveQuoteAtom)?.text).toBe('already sent');
 });
 
 // An item from a library not opened this session carries only primary data;
@@ -254,5 +291,200 @@ describe('attached items with unloaded data', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
 
         expect(store.get(messageItemDataRevisionAtom)).toBe(0);
+    });
+});
+
+// A picked action attaches what it binds and remembers what it added to the
+// chat input. A pick that takes the place of earlier commands removes what
+// they added and it does not use, so swapping one action for another never
+// leaves the old one's targets attached, while anything the user attached, or
+// the Zotero selection put there, stays.
+const swapItem = (key: string) => ({
+    libraryID: 1,
+    key,
+    isRegularItem: () => key.startsWith('PAPER'),
+    isAttachment: () => !key.startsWith('PAPER'),
+    isNote: () => false,
+    isAnnotation: () => false,
+}) as unknown as Zotero.Item;
+
+const paper = swapItem('PAPER1');
+const pdf = swapItem('PDF1');
+const otherPdf = swapItem('PDF2');
+const collection = (key: string) => ({ library_id: 1, zotero_key: key }) as any;
+const view = (key: string) => ({ type: 'saved_search', library_ref: 'u', library_id: 1, zotero_key: key }) as any;
+
+const keys = (items: Zotero.Item[]) => items.map(i => i.key);
+
+/** The chat input with the paper the Zotero selection attached. */
+async function selectionStore() {
+    const store = createStore();
+    await store.set(addItemsToCurrentMessageItemsAtom, { items: [paper], automatic: true });
+    return store;
+}
+
+function pick(
+    store: ReturnType<typeof createStore>,
+    actionId: string,
+    targets: { items?: Zotero.Item[]; collections?: any[]; views?: any[]; using?: Zotero.Item[] },
+    replaces?: string[],
+) {
+    store.set(attachCommandTargetsAtom, {
+        actionId,
+        using: targets.using,
+        items: targets.items ?? [],
+        collections: targets.collections ?? [],
+        views: targets.views ?? [],
+        replaces,
+    });
+}
+
+describe('attachCommandTargetsAtom', () => {
+    beforeEach(() => {
+        vi.stubGlobal('Zotero', { Items: {} });
+    });
+
+    it('records only what the input did not carry yet', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [paper, pdf] });
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual(['1-PDF1']);
+    });
+
+    it('removes what the replaced command added and the new one does not bind', async () => {
+        // A file action on a paper attaches its PDF; an items action that
+        // takes its place binds the paper only.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'autotag', { items: [paper] }, ['skim']);
+
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+        expect(store.get(stagedCommandAttachmentsAtom)).toEqual({
+            autotag: { items: [], collections: [], views: [] },
+        });
+    });
+
+    it('keeps what the new command binds too, and takes it over', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'skim', { items: [pdf] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual(['1-PDF1']);
+
+        // So the next swap still removes it.
+        pick(store, 'autotag', { items: [paper] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+    });
+
+    it('keeps what the new command runs on without attaching it again', async () => {
+        // Picked again from the attached items, the action binds the PDF it
+        // already attached rather than attaching it a second time.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'skim', { using: [pdf] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual(['1-PDF1']);
+    });
+
+    it('keeps an item the user attached before the pick', async () => {
+        const store = await selectionStore();
+        await store.set(addItemsToCurrentMessageItemsAtom, [pdf]);
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'autotag', { items: [paper] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
+    });
+
+    it('swaps one file for another when the selection moved between picks', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'skim', { items: [otherPdf] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF2']);
+    });
+
+    it('keeps the selection\'s items when a pick replaces a command', async () => {
+        // The chat opened with the paper selected; the user then picked an
+        // action on another paper's file, and another in its place.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [otherPdf] });
+        pick(store, 'autotag', { items: [] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+    });
+
+    it('leaves an item the selection attached as the selection\'s when a command binds it too', async () => {
+        const store = await selectionStore();
+        pick(store, 'summarize', { items: [paper, otherPdf] });
+        expect([...store.get(automaticMessageItemKeysAtom)]).toEqual(['1-PAPER1']);
+        expect(store.get(stagedCommandAttachmentsAtom).summarize.items).toEqual(['1-PDF2']);
+    });
+
+    it('makes an item the user attaches theirs, even one a command attached first', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        await store.set(addItemsToCurrentMessageItemsAtom, [pdf]);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
+    });
+
+    it('removes nothing when it does not replace a command', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'autotag', { items: [paper] });
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
+        expect(Object.keys(store.get(stagedCommandAttachmentsAtom))).toEqual(['skim', 'autotag']);
+    });
+
+    it('removes collections and views the replaced command added', async () => {
+        const store = createStore();
+        pick(store, 'summarize-collection', { collections: [collection('COLL1')], views: [view('SEARCH1')] });
+        pick(store, 'general', {}, ['summarize-collection']);
+        expect(store.get(currentMessageCollectionsAtom)).toEqual([]);
+        expect(store.get(currentMessageViewsAtom)).toEqual([]);
+    });
+
+    it('keeps a collection the Zotero selection now attaches', () => {
+        const store = createStore();
+        pick(store, 'summarize-collection', { collections: [collection('COLL1')] });
+        store.set(automaticMessageCollectionsAtom, [collection('COLL1')]);
+        pick(store, 'general', {}, ['summarize-collection']);
+        expect(store.get(currentMessageCollectionsAtom)).toEqual([collection('COLL1')]);
+    });
+
+    it('is forgotten when the composer is cleared', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        store.set(clearComposerAtom);
+        expect(store.get(stagedCommandAttachmentsAtom)).toEqual({});
+    });
+
+    it('keeps what a command added when the same command is added again', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        store.set(currentMessagePillsAtom, [{ commandName: 'skim', actionId: 'skim' } as any]);
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'autotag', { items: [paper] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+    });
+
+    it('does not reclaim what a deleted command added when its action is picked again', async () => {
+        // The /skim pill was deleted (no pill in the input); its file stayed.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'skim', { using: [pdf] });
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
+    });
+
+    it('makes an item the user adds on its own theirs, even one a command attached first', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        await store.set(addItemToCurrentMessageItemsAtom, pdf);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
+    });
+
+    it('keeps an item the user removed and attached again', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        store.set(removeItemFromMessageAtom, pdf);
+        await store.set(addItemsToCurrentMessageItemsAtom, [pdf]);
+        pick(store, 'autotag', { items: [paper] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF1']);
     });
 });

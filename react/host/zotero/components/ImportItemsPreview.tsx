@@ -12,7 +12,6 @@ import {
     ArrowDownIcon,
     ArrowRightIcon,
     ArrowUpRightIcon,
-    AttachmentIcon,
     CancelCircleIcon,
     CSSIcon,
     CSSItemTypeIcon,
@@ -26,7 +25,7 @@ import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 import { revealSource } from '../../../utils/sourceUtils';
 import { selectCollection, selectLibrary } from '../../../utils/selectItem';
 import { usePdfFetchStatus } from '../../../hooks/useBackgroundTasks';
-import { enrichmentNote, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
+import { enrichmentNote, importFileIconName, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
 import { fullTextRowLabel, shortenActionError, type PdfRecoveryRowState } from './agentActionViewHelpers';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 
@@ -236,13 +235,18 @@ const ImportItemRow: React.FC<{
     const errorText = status === 'error' && action.error_message
         ? (alreadyInLibrary ? 'Already in your library' : shortenActionError(action.error_message))
         : null;
+    const notDone = status === 'error' || status === 'rejected' || status === 'undone';
+    // A library attachment is moved under the new item, not copied. Its status is
+    // only in the details: on the row, the file line under the item says enough.
     const fileStatus = !file
         ? null
-        : status === 'applied'
-            ? (file.mode === 'link' ? 'linked' : 'attached')
-            : status === 'error' || status === 'rejected' || status === 'undone'
-                ? 'not attached'
-                : (file.mode === 'link' ? 'will be linked' : 'will be attached');
+        : file.attachment
+            ? (status === 'applied' ? null : notDone ? 'stays standalone' : 'moves under the new item')
+            : status === 'applied'
+                ? (file.mode === 'link' ? 'linked' : 'attached')
+                : notDone
+                    ? 'not attached'
+                    : (file.mode === 'link' ? 'will be linked' : 'will be attached');
 
     const meta = display
         ? isWeb
@@ -304,9 +308,12 @@ const ImportItemRow: React.FC<{
                     )}
                     {file && !failed && (
                         <Tooltip content={file.path ?? file.filename ?? ''} singleLine>
-                            <span className="display-flex items-center gap-05 text-xs font-color-secondary truncate" style={{ maxWidth: '100%' }}>
-                                <Icon icon={AttachmentIcon} className="scale-80" />
-                                <span className="truncate">{file.filename ?? 'File'} · {fileStatus}</span>
+                            <span className="display-flex items-center gap-1 text-base font-color-secondary truncate" style={{ maxWidth: '100%' }}>
+                                {/* Kept whole: a long file name would otherwise squeeze the icon. */}
+                                <CSSItemTypeIcon itemType={importFileIconName(file)} className="flex-none" />
+                                <span className="truncate min-w-0">{file.filename ?? 'File'}</span>
+                                {/* The status stays whole; a long file name is what gets cut. */}
+                                {fileStatus && !file.attachment && <span className="flex-none">· {fileStatus}</span>}
                             </span>
                         </Tooltip>
                     )}

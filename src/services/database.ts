@@ -1,3 +1,4 @@
+import { ChatDraftStore } from './threads/chatDrafts';
 import type { SearchPreparationRow } from './searchIndexState';
 import { buildUntagJobInput, indexCleanupIdentity } from './backgroundProcessing/utils';
 import { ProcessingProgressStore, type ProcessingProgressScope } from './backgroundProcessing/progress';
@@ -548,6 +549,7 @@ export interface SyncLogsRecord {
  * Manages the beaver SQLite database using Zotero's DBConnection.
  */
 export class BeaverDB {
+    readonly chatDrafts = new ChatDraftStore((...args) => this.queryAsync(...args));
     private conn: any; // Instance of Zotero.DBConnection
 
     /**
@@ -1170,6 +1172,7 @@ export class BeaverDB {
             );
         `);
         await this.processingProgress.init();
+        await this.chatDrafts.init();
     }
 
     /**
@@ -4843,7 +4846,10 @@ export class BeaverDB {
                                          THEN json_set(?, '$.cache_recovery',
                                              json_extract(payload_json, '$.cache_recovery'))
                                          WHEN content_kind = ? AND json_extract(?, '$.request_context') = 'interactive'
-                                         THEN json_set(COALESCE(payload_json, ?), '$.request_context', 'interactive')
+                                         THEN json_set(COALESCE(payload_json, ?), '$.request_context', 'interactive',
+                                             '$.on_read', CASE WHEN json_extract(?, '$.on_read') = 1
+                                                 OR json_extract(payload_json, '$.on_read') = 1
+                                                 THEN json('true') ELSE json('false') END)
                                          WHEN priority >= 100 AND ? >= 100
                                               AND json_extract(?, '$.prepare_cache') = 1 THEN ?
                                          WHEN content_kind != ? OR ? < priority OR ? = 'fulltext_upsert'
@@ -4861,7 +4867,7 @@ export class BeaverDB {
                     input.now,
                     input.contentKind,
                     input.jobType, input.contentKind, priority, payloadJson, payloadJson,
-                    input.contentKind, payloadJson, payloadJson,
+                    input.contentKind, payloadJson, payloadJson, payloadJson,
                     priority, payloadJson, payloadJson,
                     input.contentKind, priority,
                     input.jobType,
@@ -4895,7 +4901,7 @@ export class BeaverDB {
     }
 
     /** Replay only the authenticated account's unacknowledged cleanup identities. */
-    public async restoreIndexCleanup(accountId: string): Promise<number> {
+    public async restoreIndexCleanup(accountId: string, allowed?: (job: BackgroundJobInput) => boolean): Promise<number> {
         let restored = 0;
         // Acknowledgment takes the same transaction lock, so a selected
         // identity cannot be acknowledged before its queue entry is restored.
@@ -4909,7 +4915,9 @@ export class BeaverDB {
                     AND dedupe_key = index_cleanup_outbox.identity
             ) FROM index_cleanup_outbox WHERE account_id = ?`, [accountId], {
                 onRow: (row: any) => {
-                    if (!row.getResultByIndex(1)) jobs.push(JSON.parse(row.getResultByIndex(0)));
+                    if (row.getResultByIndex(1)) return;
+                    const job: BackgroundJobInput = JSON.parse(row.getResultByIndex(0));
+                    if (!allowed || allowed(job)) jobs.push(job);
                 },
             });
             for (const job of jobs) {
@@ -4978,8 +4986,10 @@ export class BeaverDB {
         // Current priority doubles as the existence check (dedup key is UNIQUE).
         const current: number[] = [];
         const contexts: unknown[] = [];
+        const onRead: unknown[] = [];
         await this.queryAsync(
-            `SELECT priority, json_extract(payload_json, '$.request_context') FROM background_jobs
+            `SELECT priority, json_extract(payload_json, '$.request_context'),
+                    json_extract(payload_json, '$.on_read') FROM background_jobs
              WHERE job_type = ? AND library_id = ? AND zotero_key = ? AND payload_kind = ?
                AND dedupe_key = ''
              LIMIT 1`,
@@ -4987,6 +4997,7 @@ export class BeaverDB {
             { onRow: (row: any) => {
                 current.push(row.getResultByIndex(0));
                 contexts.push(row.getResultByIndex(1));
+                onRead.push(row.getResultByIndex(2));
             } },
         );
         if (current.length === 0) return { exists: false, promoted: false };
@@ -5002,25 +5013,30 @@ export class BeaverDB {
         // it without resetting attempts, cooldown or an active visibility lease.
         const contextPromoted = preparationPayload?.request_context === 'interactive'
             && contexts[0] !== 'interactive';
-        if (contextPromoted) {
-            await this.queryAsync(`UPDATE background_jobs SET payload_json =
-                json_set(COALESCE(payload_json, ?), '$.request_context', 'interactive')
-                WHERE job_type = ? AND library_id = ? AND zotero_key = ? AND payload_kind = ?
-                    AND dedupe_key = ''`,
-            [JSON.stringify(preparationPayload), jobType, libraryId, zoteroKey, payloadKind]);
-        }
-        if ((current[0] ?? 0) <= priority) return { exists: true, promoted: contextPromoted };
+        // A read joining an existing ticket makes it a read's ticket, which
+        // runs on the OCR entitlement alone.
+        const readPromoted = preparationPayload?.on_read === true && onRead[0] !== 1;
+        const priorityLowered = (current[0] ?? 0) > priority;
+        if (!contextPromoted && !readPromoted && !priorityLowered) return { exists: true, promoted: false };
 
-        // Lower priority only. The `priority > ?` guard keeps the value
-        // monotonically decreasing if the row changed since the read above.
-        await this.queryAsync(
-            `UPDATE background_jobs SET priority = ?
+        // One write, so a concurrent retirement cannot leave the ticket half
+        // promoted. `MIN` keeps the priority monotonically decreasing.
+        const payloadParams: unknown[] = [];
+        let payloadExpr = 'payload_json';
+        if (contextPromoted || readPromoted) {
+            payloadExpr = 'COALESCE(payload_json, ?)';
+            payloadParams.push(JSON.stringify(preparationPayload));
+        }
+        if (contextPromoted) payloadExpr = `json_set(${payloadExpr}, '$.request_context', 'interactive')`;
+        if (readPromoted) payloadExpr = `json_set(${payloadExpr}, '$.on_read', json('true'))`;
+        const updated = await this.executeChangedRow(
+            `UPDATE background_jobs SET priority = MIN(priority, ?), payload_json = ${payloadExpr}
              WHERE job_type = ? AND library_id = ? AND zotero_key = ? AND payload_kind = ?
-               AND dedupe_key = ''
-               AND priority > ?`,
-            [priority, jobType, libraryId, zoteroKey, payloadKind, priority],
+               AND dedupe_key = ''`,
+            [priority, ...payloadParams, jobType, libraryId, zoteroKey, payloadKind],
         );
-        return { exists: true, promoted: true };
+        // A row retired since the read above: the caller enqueues a new one.
+        return updated ? { exists: true, promoted: true } : { exists: false, promoted: false };
     }
 
     /** Mark a claimed upsert as waiting for this account's cached document. */
@@ -5116,12 +5132,20 @@ export class BeaverDB {
         visibilityTimeoutMs: number,
         maxPriority?: number,
         jobTypes?: BackgroundJobType[],
+        options: { onReadOnly?: boolean; pausedLibraryIds?: number[] } = {},
     ): Promise<BackgroundJobRecord | null> {
         const params: unknown[] = [now + visibilityTimeoutMs, now];
         let priorityClause = '';
         if (maxPriority !== undefined) {
             priorityClause = ' AND priority < ?';
             params.push(maxPriority);
+        }
+        if (options.onReadOnly) {
+            priorityClause += ` AND json_extract(payload_json, '$.on_read') = 1`;
+        }
+        if (options.pausedLibraryIds?.length) {
+            priorityClause += ' AND library_id NOT IN (SELECT value FROM json_each(?))';
+            params.push(JSON.stringify(options.pausedLibraryIds));
         }
         let jobTypesClause = '';
         if (jobTypes && jobTypes.length > 0) {

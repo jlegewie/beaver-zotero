@@ -1,3 +1,4 @@
+import type { OcrOnReadState } from '../../atoms/profile';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type ItemListRow } from '@beaver/agent-core/run-state/toolResultViews';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -23,17 +24,33 @@ interface ReasonCopy {
     plansLink?: boolean;
 }
 
-/** Title and one-line explanation per reason, as shown in preferences. */
-function reasonCopy(reason: ProcessingIssueReason, hasOcrAccess: boolean): ReasonCopy {
+/**
+ * Title and one-line explanation per reason, as shown in preferences.
+ * `ocrMaxPages` is the OCR page limit (null while OCR isn't offered); the
+ * scanned group also holds scans over it, which OCR never reads, so the copy
+ * states the limit.
+ */
+function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState, ocrMaxPages: number | null): ReasonCopy {
     switch (reason) {
-        case 'scanned':
+        case 'scanned': {
+            const description = ocrOnRead === 'on'
+                ? ocrMaxPages != null
+                    ? `Scans of up to ${ocrMaxPages} pages are read with OCR. Longer scans can only be viewed.`
+                    : 'These files contain only images of text. Beaver recognizes their text with OCR when it reads them.'
+                : ocrOnRead === 'needs_consent'
+                    ? ocrMaxPages != null
+                        ? `Turn on "Read scanned PDFs" to read scans of up to ${ocrMaxPages} pages.`
+                        : 'Turn on "Read scanned PDFs" to let Beaver read them with OCR.'
+                    : ocrMaxPages != null
+                        ? `Beaver plans include OCR, which reads scans of up to ${ocrMaxPages} pages.`
+                        : 'OCR can turn scans into readable text. It will be included with eligible plans.';
             return {
                 title: 'Scanned files without a text layer',
-                description: hasOcrAccess
-                    ? 'These files contain only images of text.'
-                    : 'OCR can turn scans into readable, searchable text. It will be included with eligible plans.',
-                plansLink: !hasOcrAccess,
+                description,
+                // "Coming soon" only while Beaver doesn't offer OCR at all.
+                plansLink: ocrOnRead === 'unavailable' && ocrMaxPages == null,
             };
+        }
         case 'no_text':
             return {
                 title: 'No readable text',
@@ -79,7 +96,7 @@ function reasonCopy(reason: ProcessingIssueReason, hasOcrAccess: boolean): Reaso
         case 'ocr_page_cap':
             return {
                 title: 'Exceeds the OCR page limit',
-                description: 'These scans exceed the 500-page OCR limit and will not be retried automatically. Retry after the limit or source changes.',
+                description: 'These scans exceeded the OCR page limit and will not be retried automatically. Retry after the limit or source changes.',
             };
         case 'index_failed':
             return {
@@ -197,15 +214,18 @@ const ProcessingIssuePage: React.FC<{
 export const ProcessingIssueGroupRow: React.FC<{
     group: ProcessingIssueSummary;
     hasOcrAccess: boolean;
+    ocrOnRead: OcrOnReadState;
+    /** The account's OCR page limit; null without OCR access. */
+    ocrMaxPages?: number | null;
     hasSearchAccess: boolean;
     issuesUpdatedAt: number | null;
     hasBorder?: boolean;
     onRetry?: (reason: ProcessingIssueReason, refs: AttachmentRef[] | null) => Promise<void>;
-}> = ({ group, hasOcrAccess, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
+}> = ({ group, hasOcrAccess, ocrOnRead, ocrMaxPages = null, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
     const [open, setOpen] = useState(false);
     const [page, setPage] = useState(0);
     const [retrying, setRetrying] = useState(false);
-    const copy = reasonCopy(group.reason, hasOcrAccess);
+    const copy = reasonCopy(group.reason, ocrOnRead, ocrMaxPages);
     const retryable = Boolean(onRetry) && isRetryableProcessingIssue(group.reason);
     const retry = async (refs: AttachmentRef[] | null) => {
         if (!onRetry || retrying) return;

@@ -1,18 +1,25 @@
 /**
- * Utilities for executing and undoing organize_items agent actions.
- * These functions are used by AgentActionView for post-run action handling.
+ * Apply and undo for stored item tag / collection change actions:
+ * `organize_items` and its successors `edit_item_tags` and
+ * `edit_item_collections`. Used by AgentActionView for post-run action handling.
  */
 import { assertLibraryWritable, recheckCollectionForUndo } from '../collections/collectionMutations';
 import { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
-import type { CollectionChanges, OrganizeItemsResultData, TagChanges } from '@beaver/agent-core/types/agentActions/base';
+import type {
+    CollectionChanges,
+    EditItemCollectionsResultData,
+    EditItemTagsResultData,
+    OrganizeItemsResultData,
+    TagChanges,
+} from '@beaver/agent-core/types/agentActions/base';
 import { parseItemReference, resolveItemReference } from '../../utils/libraryIdentity';
 import { unboundedExecutionContext } from '../agentDataProvider/actions/actionExecution';
-import { applyOrganizeItems } from '../agentDataProvider/actions/organizeItems';
+import { applyItemChanges, loadItemChangeData, type ItemChangeActionType } from '../agentDataProvider/actions/organizeItems';
 
 /**
- * Apply a stored organize_items action through the shared executor
- * (`applyOrganizeItems`): one transaction, all or nothing.
+ * Apply a stored item-change action through the shared executor
+ * (`applyItemChanges`): one transaction, all or nothing.
  *
  * There is no drift check: memberships are not a baseline, and the executor
  * records each item's tags and collections right before the write, which is
@@ -20,8 +27,8 @@ import { applyOrganizeItems } from '../agentDataProvider/actions/organizeItems';
  */
 export async function executeOrganizeItemsAction(
     action: AgentAction
-): Promise<OrganizeItemsResultData> {
-    return applyOrganizeItems(action.proposed_data, unboundedExecutionContext());
+): Promise<OrganizeItemsResultData | EditItemTagsResultData | EditItemCollectionsResultData> {
+    return applyItemChanges(action.action_type as ItemChangeActionType, action.proposed_data, unboundedExecutionContext());
 }
 
 /** Recorded memberships whose collection still exists; the rest are nothing to undo. */
@@ -32,13 +39,15 @@ function resolveForUndo(references: readonly string[] | null | undefined, librar
 }
 
 /**
- * Undo an organize_items agent action.
- * Restores items to their original tags and collections using current_state.
- * @param action The agent action to undo (must have been applied)
+ * Undo an item-change agent action (must have been applied), reverting only
+ * what the apply changed: a tag it added that the item already had stays.
  */
 export async function undoOrganizeItemsAction(
     action: AgentAction
 ): Promise<void> {
+    if (action.action_type === 'edit_item_tags' || action.action_type === 'edit_item_collections') {
+        return undoItemEditsAction(action);
+    }
     const { item_ids, tags, collections, current_state } = action.proposed_data as {
         item_ids: string[];
         tags?: TagChanges | null;
@@ -65,6 +74,7 @@ export async function undoOrganizeItemsAction(
                 continue;
             }
             const item = resolved.item;
+            await loadItemChangeData([item]);
             assertLibraryWritable(item.libraryID, { requirePortable: false });
 
             let modified = false;
@@ -152,6 +162,66 @@ export async function undoOrganizeItemsAction(
     }
 
     logger(`undoOrganizeItemsAction: Restored ${item_ids.length} items`, 1);
+    // One cause (an inaccessible library, say) fails every item; report it once.
+    if (failures.length) throw new Error([...new Set(failures)].join('; '));
+}
+
+/**
+ * Undo `edit_item_tags` / `edit_item_collections` by reversing what the apply
+ * recorded in `item_changes`: the diff between each item's execute-time
+ * snapshot (`result_data.current_state`) and what it wrote. Only the
+ * action's own dimension is touched, items the apply skipped or left
+ * unchanged are not, and a tag the user added since stays. Items are restored
+ * one save at a time, so one item that cannot be restored does not strand the
+ * others; the failures are reported together.
+ */
+async function undoItemEditsAction(action: AgentAction): Promise<void> {
+    const isTags = action.action_type === 'edit_item_tags';
+    const result = action.result_data as EditItemTagsResultData | EditItemCollectionsResultData | undefined;
+    const failures: string[] = [];
+
+    for (const [itemId, changes] of Object.entries(result?.item_changes ?? {})) {
+        try {
+            const parsed = parseItemReference(itemId);
+            if (!parsed) {
+                logger(`undoItemEditsAction: Invalid item id: ${itemId}`, 1);
+                continue;
+            }
+            const resolved = await resolveItemReference(parsed);
+            if (resolved.status !== 'found') {
+                logger(`undoItemEditsAction: Item not found: ${itemId}`, 1);
+                continue;
+            }
+            const item = resolved.item;
+            await loadItemChangeData([item]);
+            assertLibraryWritable(item.libraryID, { requirePortable: !isTags });
+
+            let modified = false;
+            if (isTags) {
+                for (const tag of changes.added ?? []) modified = item.removeTag(tag) || modified;
+                for (const tag of changes.removed ?? []) {
+                    item.addTag(tag);
+                    modified = true;
+                }
+            } else {
+                // A collection the user has since erased holds no membership to
+                // restore, so it is skipped rather than failing the undo.
+                for (const { collection } of resolveForUndo(changes.added, item.libraryID)) {
+                    item.removeFromCollection(collection.id);
+                    modified = true;
+                }
+                for (const { collection } of resolveForUndo(changes.removed, item.libraryID)) {
+                    item.addToCollection(collection.id);
+                    modified = true;
+                }
+            }
+            if (modified) await item.saveTx();
+        } catch (error) {
+            failures.push(String(error));
+            logger(`undoItemEditsAction: Failed to undo ${itemId}: ${error}`, 1);
+        }
+    }
+
     // One cause (an inaccessible library, say) fails every item; report it once.
     if (failures.length) throw new Error([...new Set(failures)].join('; '));
 }

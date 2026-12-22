@@ -7,10 +7,13 @@
  *
  * An action declares the kinds of context it accepts via `targets` (a set of
  * target types). Visibility is an OR over the set: the action shows whenever
- * at least one eligible item of an accepted kind is in context. At invocation
- * a single *resolved* target type is chosen by the entry point (slash-menu
- * group, context menu, launcher) and carried on the pill / wire — the list
- * exists only at the declaration layer.
+ * at least one eligible item of an accepted kind is in context, where a paper
+ * and its file stand in for each other. A research table is its own kind
+ * (`table`): it never stands in for a paper or a file. Only `targets` decides
+ * where an action appears; `category` sets its icon. At invocation a single *resolved* target
+ * type is chosen by the entry point (actions tray, slash-menu group, context
+ * menu) and carried on the pill / wire — the list exists only at the
+ * declaration layer.
  *
  * Stored data may still use the legacy single `targetType` field; readers
  * normalize via `normalizeStoredAction` / `normalizeStoredOverride` and
@@ -23,7 +26,14 @@ import type { BeaverClientType } from "../protocol/agentProtocol";
 // Core types
 // ---------------------------------------------------------------------------
 
-export type ActionTargetType = "items" | "attachment" | "note" | "collection" | "global";
+export type ActionTargetType = "items" | "attachment" | "note" | "table" | "collection" | "global";
+
+/** Target types an item satisfies, in the order a selection of several kinds
+ *  resolves the one target type sent with an action. */
+export const ITEM_TARGET_TYPES = ["items", "attachment", "note", "table"] as const satisfies readonly ActionTargetType[];
+
+/** A target type an item satisfies. */
+export type ItemTargetType = (typeof ITEM_TARGET_TYPES)[number];
 
 /**
  * Clients an action can run in. An action is only usable in a client listed
@@ -72,8 +82,8 @@ export const KNOWN_ACTION_CATEGORIES = ["research", "write", "organize", "annota
 export type KnownActionCategory = (typeof KNOWN_ACTION_CATEGORIES)[number];
 
 /**
- * Skill category for the homepage launcher. Orthogonal to `targets`:
- * `targets` is what an action binds to; `category` is what kind of work it is.
+ * What kind of work an action is. Sets its icon everywhere. Never affects
+ * where an action appears: that is `targets` alone.
  *
  * Open vocabulary: any non-empty string is legal. Unknown values are stored
  * and rendered with a generic label/icon — rejecting them would drop the
@@ -106,9 +116,13 @@ export interface Action {
      *  kinds means the action binds to a matching selection when there is one
      *  and otherwise runs with no context. */
     targets: ActionTargetType[];
+    /** Item selections offer this action only when it would act on two or more
+     *  items (a paper and its own file count once). Menus and the selection
+     *  bar follow it; a typed /command still runs on what is attached. */
+    multipleItems?: boolean;
     /** Clients this action supports. Absent → runs in any client. */
     client?: ActionClient[];
-    category?: ActionCategory;     // Skill grouping for the homepage launcher (independent of targets)
+    category?: ActionCategory;     // Icon; never affects where the action appears
     argumentHint?: string;         // Hint shown during autocomplete to indicate expected arguments
     sortOrder?: number;            // Lower = higher in list
     deprecated?: boolean;          // For phasing out built-ins
@@ -119,20 +133,20 @@ export interface Action {
      *  stripped from custom actions on save. Duplicating a locked action yields
      *  an unlocked, editable copy. Defaults to unlocked when absent. */
     locked?: boolean;
-    /** Built-in-only, code-defined: the action needs the user to say what they
-     *  want after its /command, so Send stays disabled while the message holds
-     *  no text besides the command pills. Not part of the override model or the
-     *  share schema, and stripped from custom actions like `locked`. */
-    argumentRequired?: boolean;
-    /** Built-in-only lead-in for the hint shown while a required argument is
-     *  missing, completed with " after /<command>" (e.g. "Describe what to
-     *  highlight"). Absent → a generic lead-in. */
-    argumentRequiredHint?: string;
+    /** Built-in-only: a shorter title for compact surfaces such as the
+     *  homepage buttons. Dropped when the user retitles the action. */
+    shortTitle?: string;
+    /** Built-in-only: the action is built on Plus Tools (external search,
+     *  research tables), so surfaces that launch it in one click offer it only
+     *  while the next message gets them. */
+    requiresPlusTools?: boolean;
 }
 
-/** Fields only the code-defined built-ins may carry (see `locked`,
- *  `argumentRequired`). */
-export type BuiltinOnlyActionField = "locked" | "argumentRequired" | "argumentRequiredHint";
+/** Fields only the code-defined built-ins may carry (see `locked`). */
+export type BuiltinOnlyActionField =
+    | "locked"
+    | "shortTitle"
+    | "requiresPlusTools";
 
 /**
  * Drop the built-in-only fields from an action. Custom, duplicated and
@@ -140,8 +154,12 @@ export type BuiltinOnlyActionField = "locked" | "argumentRequired" | "argumentRe
  * a user-owned action must not carry behavior its editor cannot show or change.
  */
 export function stripBuiltinOnlyFields<T extends object>(action: T): Omit<T, BuiltinOnlyActionField> {
-    const { locked: _locked, argumentRequired: _required, argumentRequiredHint: _hint, ...rest } =
-        action as T & Partial<Record<BuiltinOnlyActionField, unknown>>;
+    const {
+        locked: _locked,
+        shortTitle: _shortTitle,
+        requiresPlusTools: _requiresPlusTools,
+        ...rest
+    } = action as T & Partial<Record<BuiltinOnlyActionField, unknown>>;
     return rest as Omit<T, BuiltinOnlyActionField>;
 }
 
@@ -161,6 +179,7 @@ export interface ActionOverride {
     name?: string;
     id_model?: string;
     targets?: ActionTargetType[];
+    multipleItems?: boolean;
     category?: ActionCategory | null;
     argumentHint?: string;
     sortOrder?: number;
@@ -177,26 +196,6 @@ export interface ActionCustomizations {
 
 /** Map of action id → ISO timestamp, stored in `beaver.actionsLastUsed`. */
 export type ActionLastUsedMap = Record<string, string>;
-
-// ---------------------------------------------------------------------------
-// Labels & descriptions for target types
-// ---------------------------------------------------------------------------
-
-export const TARGET_TYPE_LABELS: Record<ActionTargetType, string> = {
-    items: "Items",
-    attachment: "Attachment",
-    note: "Note",
-    collection: "Collection",
-    global: "Anywhere",
-};
-
-export const TARGET_TYPE_DESCRIPTIONS: Record<ActionTargetType, string> = {
-    global: "Works anywhere, no context needed",
-    items: "Works with library items",
-    attachment: "Works with PDF, EPUB, and snapshot attachments",
-    note: "Works with Zotero notes",
-    collection: "Works with collections",
-};
 
 /** Labels for known categories. Not exhaustive — use {@link categoryLabel}. */
 export const CATEGORY_LABELS: Record<string, string | undefined> = {
@@ -231,44 +230,100 @@ export const categoryLabel = (category: ActionCategory | undefined): string => {
     return CATEGORY_LABEL_LOOKUP.get(category) ?? titleCaseCategory(category);
 };
 
-// ---------------------------------------------------------------------------
-// Target presets — the curated target sets offered in the preferences UI.
-// The data model supports arbitrary sets; the picker only offers these.
-// ---------------------------------------------------------------------------
-
-export interface TargetPreset {
-    id: string;
-    label: string;
-    description: string;
-    targets: ActionTargetType[];
-}
-
-export const TARGET_PRESETS: TargetPreset[] = [
-    { id: "global", label: "Anywhere", description: "Works anywhere, no context needed", targets: ["global"] },
-    { id: "items", label: "Item", description: "Works with library items", targets: ["items"] },
-    { id: "attachment", label: "Attachment", description: "Works with PDF, EPUB, and snapshot attachments", targets: ["attachment"] },
-    { id: "items-attachment", label: "Item or attachment", description: "Works with library items and file attachments", targets: ["items", "attachment"] },
-    { id: "note", label: "Note", description: "Works with Zotero notes", targets: ["note"] },
-    { id: "collection", label: "Collection", description: "Works with collections", targets: ["collection"] },
-];
-
 /** Order-insensitive equality of two target sets. */
 export const sameTargets = (a: ActionTargetType[], b: ActionTargetType[]): boolean =>
     a.length === b.length && a.every(t => b.includes(t));
 
-/** The preset matching a target set (order-insensitive), if any. */
-export const findTargetPreset = (targets: ActionTargetType[]): TargetPreset | undefined =>
-    TARGET_PRESETS.find(p => sameTargets(p.targets, targets));
+// ---------------------------------------------------------------------------
+// "Applies to" — how the Actions preferences present an action's targets.
+//
+// When an action runs, a paper and its file stand in for each other, so the
+// editor offers one "Items" choice for `items` and `attachment`, with a "needs
+// the file" switch for actions that accept only attachments. Stored targets
+// keep their exact shape until the user changes the choice.
+// ---------------------------------------------------------------------------
 
-/** Display label for a target set: the preset label, or the joined kind labels
- *  for a custom (hand-edited) set. */
-export const targetsLabel = (targets: ActionTargetType[]): string =>
-    findTargetPreset(targets)?.label ?? targets.map(t => TARGET_TYPE_LABELS[t]).join(" or ");
+export interface AppliesTo {
+    items: boolean;
+    /** Items only through a file (`attachment` without `items`). */
+    needsFile: boolean;
+    notes: boolean;
+    /** Research tables (`table`). */
+    tables: boolean;
+    collections: boolean;
+    /** General: needs no selection (`global`). */
+    general: boolean;
+}
 
-/** Description for a target set: the preset description, or the primary
- *  kind's description for a custom set. */
-export const targetsDescription = (targets: ActionTargetType[]): string =>
-    findTargetPreset(targets)?.description ?? TARGET_TYPE_DESCRIPTIONS[targets[0]];
+export function appliesToFromTargets(targets: readonly ActionTargetType[]): AppliesTo {
+    const acceptsItems = targets.includes('items');
+    const acceptsFiles = targets.includes('attachment');
+    return {
+        items: acceptsItems || acceptsFiles,
+        needsFile: acceptsFiles && !acceptsItems,
+        notes: targets.includes('note'),
+        tables: targets.includes('table'),
+        collections: targets.includes('collection'),
+        general: targets.includes('global'),
+    };
+}
+
+/**
+ * Stored targets for an "Applies to" choice. An items choice keeps the item
+ * shape of `previous` (`['items']` stays item-level); new ones accept both the
+ * paper and its file. A choice with nothing checked is general.
+ */
+export function targetsFromAppliesTo(choice: AppliesTo, previous: readonly ActionTargetType[] = []): ActionTargetType[] {
+    const targets: ActionTargetType[] = [];
+    if (choice.items) {
+        if (choice.needsFile) targets.push('attachment');
+        else if (previous.includes('items') && !previous.includes('attachment')) targets.push('items');
+        else targets.push('items', 'attachment');
+    }
+    if (choice.notes) targets.push('note');
+    if (choice.tables) targets.push('table');
+    if (choice.collections) targets.push('collection');
+    if (choice.general || targets.length === 0) targets.push('global');
+    return targets;
+}
+
+/** Short label for an action's targets, e.g. "Items · Collections". */
+export function appliesToLabel(targets: readonly ActionTargetType[], multipleItems = false): string {
+    const choice = appliesToFromTargets(targets);
+    const parts: string[] = [];
+    if (choice.items) parts.push(`${choice.needsFile ? 'Item files' : 'Items'}${multipleItems ? ' (2+)' : ''}`);
+    if (choice.notes) parts.push('Notes');
+    if (choice.tables) parts.push('Tables');
+    if (choice.collections) parts.push('Collections');
+    if (choice.general || parts.length === 0) parts.push('General');
+    return parts.join(' · ');
+}
+
+/** "Applies to" values the Actions preferences list can filter by. */
+export type AppliesToFilter = 'items' | 'note' | 'table' | 'collection' | 'global';
+
+export const APPLIES_TO_FILTER_LABELS: Record<AppliesToFilter, string> = {
+    items: 'Items',
+    note: 'Notes',
+    table: 'Tables',
+    collection: 'Collections',
+    global: 'General',
+};
+
+/** Whether an action shows under an "Applies to" filter. Items covers files. */
+export const matchesAppliesToFilter = (targets: readonly ActionTargetType[], filter: AppliesToFilter): boolean =>
+    filter === 'items' ? appliesToFromTargets(targets).items : targets.includes(filter);
+
+/** Targets for a new action created under an "Applies to" filter. */
+export const targetsForAppliesToFilter = (filter: AppliesToFilter): ActionTargetType[] =>
+    filter === 'items' ? ['items', 'attachment'] : [filter];
+
+/** A request to pre-filter the Actions preferences list (and so the defaults
+ *  of an action added there). */
+export interface ActionsListFilter {
+    category?: ActionCategoryFilter;
+    appliesTo?: AppliesToFilter;
+}
 
 // ---------------------------------------------------------------------------
 // Validators & normalization
@@ -279,7 +334,7 @@ export const targetsDescription = (targets: ActionTargetType[]): string =>
 // writers always persist `targets`.
 // ---------------------------------------------------------------------------
 
-const VALID_TARGET_TYPES: Set<string> = new Set(["items", "attachment", "note", "collection", "global"]);
+const VALID_TARGET_TYPES: Set<string> = new Set(["items", "attachment", "note", "table", "collection", "global"]);
 
 /** Shape only. Rejecting an unknown value would drop the action on save. */
 const isValidCategory = (value: unknown): boolean =>
@@ -302,6 +357,7 @@ export const isStoredAction = (obj: unknown): boolean => {
         typeof o.text === 'string' &&
         (o.description === undefined || typeof o.description === 'string') &&
         hasValidTargets &&
+        (o.multipleItems === undefined || typeof o.multipleItems === 'boolean') &&
         (o.category === undefined || isValidCategory(o.category)) &&
         (o.name === undefined || (typeof o.name === 'string' && !/\s/.test(o.name))) &&
         (o.argumentHint === undefined || typeof o.argumentHint === 'string') &&
@@ -350,8 +406,51 @@ export const normalizeStoredOverride = (raw: ActionOverride & { targetType?: str
     } else if (typeof targetType === 'string' && VALID_TARGET_TYPES.has(targetType)) {
         normalized.targets = [targetType as ActionTargetType];
     }
+    if (normalized.multipleItems !== undefined && typeof normalized.multipleItems !== 'boolean') {
+        delete normalized.multipleItems;
+    }
     return normalized;
 };
+
+/**
+ * Drops the stored overrides of locked built-ins, which are fully code-managed,
+ * and keeps a prompt the user wrote for one as their own action, so locking
+ * never erases it. The copy's id is fixed, so reading the same override again
+ * yields the same action until the next save stores it. Mutates `c`.
+ */
+export function settleLockedOverrides(c: ActionCustomizations, builtins: readonly Action[]): void {
+    for (const builtin of builtins) {
+        if (!builtin.locked || !(builtin.id in c.overrides)) continue;
+        const kept = customActionFromLockedOverride(builtin, c.overrides[builtin.id]);
+        delete c.overrides[builtin.id];
+        if (kept && !c.custom.some(a => a.id === kept.id)) c.custom.push(kept);
+    }
+}
+
+/** The user's own copy of a locked built-in's edited prompt; null when the
+ *  override changed no prompt, hid the action, or is malformed. */
+function customActionFromLockedOverride(builtin: Action, raw: unknown): Action | null {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const o = normalizeStoredOverride(raw as ActionOverride);
+    if (o.hidden || typeof o.text !== 'string' || !o.text.trim() || o.text === builtin.text) return null;
+    const category = o.category === undefined ? builtin.category : o.category ?? undefined;
+    const argumentHint = o.argumentHint ?? builtin.argumentHint;
+    const multipleItems = o.multipleItems ?? builtin.multipleItems;
+    return {
+        id: `custom-${builtin.id}`,
+        // The built-in keeps its command, so the copy needs its own.
+        ...(builtin.name ? { name: `${builtin.name}-custom` } : {}),
+        title: o.title ?? `${builtin.title} (your version)`,
+        description: o.description ?? builtin.description,
+        text: o.text,
+        targets: o.targets ?? builtin.targets,
+        ...(multipleItems ? { multipleItems } : {}),
+        ...(category ? { category } : {}),
+        ...(argumentHint ? { argumentHint } : {}),
+        ...(o.id_model ? { id_model: o.id_model } : {}),
+        sortOrder: 999,
+    };
+}
 
 export const isActionCustomizations = (obj: unknown): obj is ActionCustomizations => {
     if (typeof obj !== 'object' || obj === null) return false;

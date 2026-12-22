@@ -1,9 +1,9 @@
 import React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai';
-import { stagedReaderActionContextAtom, currentReaderAttachmentAtom, effectiveReaderTextSelectionAtom, currentMessageFiltersAtom, removeItemFromMessageAtom, currentMessageItemsAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, removeExternalFileFromMessageAtom, clearMessageContextAtom, messageItemDataRevisionAtom } from '../../atoms/messageComposition';
+import { stagedReaderActionContextAtom, currentReaderAttachmentAtom, currentMessageQuotesAtom, attachQuoteAtom, removeQuoteAtom, liveQuoteAtom, dismissLiveQuoteAtom, currentMessageFiltersAtom, removeItemFromMessageAtom, currentMessageItemsAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, removeExternalFileFromMessageAtom, clearMessageContextAtom, messageItemDataRevisionAtom } from '../../atoms/messageComposition';
 import { currentNoteItemAtom } from '../../atoms/zoteroContext';
 import { removePopupMessagesByTypeAtom } from '../../atoms/ui';
-import { TextSelectionButton } from '../input/TextSelectionButton';
+import { QuoteChip } from '../agentRuns/requestChips/RequestChipPrimitives';
 // import { ZoteroIcon, ZOTERO_ICONS } from './icons/ZoteroIcon';
 import { LibraryButton } from '../library/LibraryButton';
 import { CollectionButton } from '../library/CollectionButton';
@@ -28,13 +28,20 @@ const MAX_ATTACHMENTS = 4;
  * anchor this row moved into the composer's control row, so an empty row has
  * no reason to occupy a line.
  */
-const MessageAttachmentDisplay = () => {
+const MessageAttachmentDisplay = ({ sending }: { sending: boolean }) => {
     const staged = useAtomValue(stagedReaderActionContextAtom);
     const readerAttachment = useAtomValue(currentReaderAttachmentAtom);
     const noteItem = useAtomValue(currentNoteItemAtom);
     const currentReaderAttachment = staged ? null : readerAttachment;
     const currentNoteItem = staged ? null : noteItem;
-    const readerTextSelection = useAtomValue(effectiveReaderTextSelectionAtom);
+    const quotes = useAtomValue(currentMessageQuotesAtom);
+    // While the box is clearing, the submitted quote is not in history yet.
+    const selection = useAtomValue(liveQuoteAtom);
+    const live = sending ? null : selection;
+    const attachQuote = useSetAtom(attachQuoteAtom);
+    const removeQuote = useSetAtom(removeQuoteAtom);
+    const dismissLive = useSetAtom(dismissLiveQuoteAtom);
+    const [showAllQuotes, setShowAllQuotes] = React.useState(false);
     const currentMessageFilters = useAtomValue(currentMessageFiltersAtom);
     const { libraryIds: currentLibraryIds, collectionIds: currentCollectionIds, tagSelections: currentTagSelections } = currentMessageFilters;
     const currentMessageItems = useAtomValue(currentMessageItemsAtom);
@@ -95,7 +102,7 @@ const MessageAttachmentDisplay = () => {
         currentMessageCollections.length +
         currentMessageViews.length +
         currentMessageExternalFiles.length +
-        (readerTextSelection ? 1 : 0);
+        quotes.length + (live ? 1 : 0);
 
     // The removable count plus the two chips that cannot be removed, so a new
     // attachment kind only has to be added to the count above.
@@ -192,11 +199,20 @@ const MessageAttachmentDisplay = () => {
                 />
             ))}
 
-            {/* Current text selection */}
-            {readerTextSelection && (
-                <TextSelectionButton selection={readerTextSelection} onRemoveAll={handleRemoveAll} />
+            {(showAllQuotes ? quotes : quotes.slice(0, MAX_ATTACHMENTS)).map(quote => (
+                <QuoteChip key={quote.quote_id} quote={quote}
+                    remove={{ onRemove: () => removeQuote(quote), onRemoveAll: handleRemoveAll }} />
+            ))}
+            {quotes.length > MAX_ATTACHMENTS && (
+                <button type="button" className="variant-outline source-button" aria-expanded={showAllQuotes}
+                    onClick={() => setShowAllQuotes(!showAllQuotes)}>
+                    {showAllQuotes ? 'Show fewer quotes' : `+${quotes.length - MAX_ATTACHMENTS} more quotes`}
+                </button>
             )}
-            
+            {live && (
+                <QuoteChip quote={live} onAttach={() => attachQuote(live)}
+                    remove={{ onRemove: dismissLive, onRemoveAll: handleRemoveAll }} />
+            )}
         </div>
     )
 }

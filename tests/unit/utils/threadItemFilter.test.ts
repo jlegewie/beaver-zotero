@@ -25,9 +25,10 @@ import { loadFullItemData } from '../../../src/utils/zoteroUtils';
 import { libraryRefForLibraryID } from '../../../src/utils/libraryIdentity';
 import { getDisplayNameFromItem } from '../../../react/utils/sourceUtils';
 
-/** Attach a getItemTypeIconName stub — the shared factories don't include it. */
+/** Attach the getItemTypeIconName and isFileAttachment stubs the shared factories lack. */
 function withItemTypeIcon(item: any, itemType = 'journalArticle') {
     item.getItemTypeIconName = vi.fn(() => itemType);
+    item.isFileAttachment = vi.fn(() => item.isAttachment());
     return item;
 }
 
@@ -126,6 +127,27 @@ describe('buildThreadItemFilter', () => {
         const result = await buildThreadItemFilter(item, [1]);
 
         expect(result).toBeNull();
+    });
+
+    it('labels a file with its paper\'s name and keeps the file\'s icon', async () => {
+        const paper: any = createMockItem({ id: 30, key: 'PAPER030', libraryID: 1 });
+        const pdf: any = withItemTypeIcon(createMockAttachment({ id: 31, key: 'ATTCH031', libraryID: 1 }), 'attachmentPDF');
+        pdf.parentKey = 'PAPER030';
+        pdf.parentItem = paper;
+        (getDisplayNameFromItem as any).mockImplementation((item: any) => (item === paper ? 'Smith 2020' : 'Full Text'));
+
+        const result = await buildThreadItemFilter(pdf, [1]);
+
+        expect(result).toMatchObject({ itemKey: 'ATTCH031', itemType: 'attachmentPDF', label: 'Smith 2020' });
+    });
+
+    it('labels a standalone file with its own title', async () => {
+        const file: any = withItemTypeIcon(createMockAttachment({ id: 32, key: 'ATTCH032', libraryID: 1 }), 'attachmentSnapshot');
+        (getDisplayNameFromItem as any).mockImplementation((item: any) => (item === file ? 'Research Overview' : 'other'));
+
+        const result = await buildThreadItemFilter(file, [1]);
+
+        expect(result?.label).toBe('Research Overview');
     });
 
     it('populates libraryRef, itemType, and label on the built filter', async () => {

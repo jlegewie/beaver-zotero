@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import SessionRestorePage from '../../../../react/components/pages/SessionRestorePage';
 import { sessionRestoreAtom } from '../../../../react/atoms/auth';
+import { CONNECTION_TROUBLESHOOTING_URL } from '@beaver/agent-core/transport/connectionFailure';
+import { setHost } from '@beaver/agent-ui/host';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,6 +20,7 @@ describe('SessionRestorePage', () => {
     let root: Root;
     let account: { retrySessionRestore: ReturnType<typeof vi.fn>; abandonSessionRestore: ReturnType<typeof vi.fn> };
     let previousBeaver: unknown;
+    let openExternalUrl: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
         container = document.createElement('div');
@@ -29,12 +32,15 @@ describe('SessionRestorePage', () => {
         };
         previousBeaver = (Zotero as any).Beaver;
         (Zotero as any).Beaver = { account };
+        openExternalUrl = vi.fn();
+        setHost({ navigation: { openExternalUrl } as any });
     });
 
     afterEach(() => {
         act(() => root.unmount());
         container.remove();
         (Zotero as any).Beaver = previousBeaver;
+        setHost({});
     });
 
     const render = (restore: { attempt: number; offline: boolean; message: string } | null) => {
@@ -70,6 +76,37 @@ describe('SessionRestorePage', () => {
         expect(text()).toContain('attempt 3');
         await act(async () => button('Try again')!.click());
         expect(account.retrySessionRestore).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the spinner page through the first failed attempts', () => {
+        render({ attempt: 3, offline: false, message: 'AuthRetryableFetchError: NetworkError' });
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(text()).toContain('Reconnecting…');
+    });
+
+    it('replaces the spinner with a connection notice once retries keep failing online', async () => {
+        render({ attempt: 4, offline: false, message: 'AuthRetryableFetchError: NetworkError' });
+        expect(container.querySelector('[role="alert"]')).not.toBeNull();
+        expect(text()).toContain("Beaver can't reach its server.");
+        expect(text()).toContain("You're still signed in.");
+        expect(text()).not.toContain('AuthRetryableFetchError');
+
+        act(() => button('Details')!.click());
+        expect(text()).toContain('AuthRetryableFetchError: NetworkError');
+
+        act(() => button('Help')!.click());
+        expect(openExternalUrl).toHaveBeenCalledWith(CONNECTION_TROUBLESHOOTING_URL);
+
+        await act(async () => button('Try again')!.click());
+        expect(account.retrySessionRestore).toHaveBeenCalledOnce();
+        act(() => button('Sign in again')!.click());
+        expect(account.abandonSessionRestore).toHaveBeenCalledOnce();
+    });
+
+    it('keeps waiting quietly while offline, however many attempts failed', () => {
+        render({ attempt: 6, offline: true, message: 'AuthRetryableFetchError' });
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(text()).toContain("You're offline");
     });
 
     it('waits for the connection while offline', () => {

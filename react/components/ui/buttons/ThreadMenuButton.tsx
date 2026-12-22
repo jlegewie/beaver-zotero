@@ -1,6 +1,3 @@
-import { canOpenFinishedChatAtom, refreshFinishedChatAvailabilityAtom } from '../../../runtime/windowCommands';
-import { RESPONSE_FINISH_MESSAGE } from '../../../../src/services/threads/finishedChat';
-import { BeaverUIFactory } from "../../../../src/ui/ui";
 import { citationMapAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { allRunsAtom, runsCountAtom, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
@@ -43,17 +40,18 @@ import { resolveToolCallLabelEnrichMap } from '../../../utils/toolCallLabelEnric
 import { getLibraryViewCollection, getZoteroTargetContextSync, isLibraryTabSelected } from '../../../utils/zoteroTargetContext';
 import {
     CopyIcon,
-    DeleteIcon,
-    EditIcon,
-    Icon,
-    LinkIcon,
     MoreHorizontalIcon,
-    PictureInPictureIcon,
-    PinIcon,
-    PinOffIcon,
     SearchIcon,
     ToolsIcon,
 } from '../../icons/icons';
+import {
+    copyChatLinkMenuItem,
+    deleteChatMenuItem,
+    openChatInBeaverWindow,
+    openChatInWindowMenuItem,
+    pinChatMenuItem,
+    renameChatMenuItem,
+} from '../../history/historyMenuItems';
 
 interface ThreadMenuButtonProps {
     className?: string;
@@ -70,7 +68,6 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     const surfaceWindow = useSurfaceWindow();
     const [, forceUpdate] = useState({});
     const threadId = useAtomValue(currentThreadIdAtom);
-    const canOpenFinishedChat = useAtomValue(canOpenFinishedChatAtom);
     // Derived from the thread store, so this entry cannot disagree with the
     // chat lists. `null` means the open chat is not in the store yet — a
     // zotero://beaver deep link, or a chat created in this session — which is
@@ -98,17 +95,10 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         }
     }, []);
 
-    // Whether the finished-chat check started on open is still in flight.
-    // `canOpenFinishedChat` reads as unavailable until it lands, and the
-    // explanation for an unavailable entry must not flash in the meantime.
-    const [availabilityPending, setAvailabilityPending] = useState(false);
-
     const handleMenuToggle = useCallback((isOpen: boolean) => {
         if (!isOpen) return;
         forceUpdate({});
         void resolvePinnedState();
-        setAvailabilityPending(true);
-        void store.set(refreshFinishedChatAvailabilityAtom).finally(() => setAvailabilityPending(false));
     }, [resolvePinnedState]);
 
     // The menu's content is built when it is opened, so the runs and their tool
@@ -266,12 +256,6 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         );
     };
 
-    const handleCopyThreadUrl = async () => {
-        const threadId = store.get(currentThreadIdAtom);
-        if (!threadId) return;
-        await copyToClipboard(`zotero://beaver/thread/${threadId}`);
-    };
-
     const handleRenameChat = async () => {
         const { threadId, threadName } = getThreadMeta();
         if (!threadId) return;
@@ -338,17 +322,9 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         // The chat's own housekeeping, ways to look at it, the clipboard, notes
         // and files made from it, and last, apart, deleting it.
         const items: MenuItem[] = [
+            renameChatMenuItem(handleRenameChat, !threadId),
             {
-                label: 'Rename chat…',
-                icon: EditIcon,
-                onClick: handleRenameChat,
-                disabled: !threadId,
-            },
-            {
-                label: isPinned ? 'Unpin chat' : 'Pin chat',
-                icon: isPinned ? PinOffIcon : PinIcon,
-                onClick: handleTogglePin,
-                disabled: !threadId || isPinned === null || pinPending,
+                ...pinChatMenuItem(!!isPinned, handleTogglePin, !threadId || isPinned === null || pinPending),
                 customContent: pinPending ? (
                     <span className="display-flex items-center gap-2">
                         <Spinner size={14} />
@@ -368,26 +344,9 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 onClick: findControls.open,
                 disabled: !hasRuns || !findControls.isAvailable,
             },
-            ...(!inWindow ? [{
-                label: "Open in Beaver window",
-                icon: PictureInPictureIcon,
-                disabled: !canOpenFinishedChat,
-                customContent: !canOpenFinishedChat && !availabilityPending ? (
-                    <span className="display-flex items-start gap-2">
-                        <Icon icon={PictureInPictureIcon} size={14} className="mt-010" />
-                        <span>
-                            <div>Open in Beaver window</div>
-                            <div className="text-xs">{RESPONSE_FINISH_MESSAGE}</div>
-                        </span>
-                    </span>
-                ) : undefined,
-                onClick: () => {
-                    if (threadId)
-                        void BeaverUIFactory.commandBeaverWindow("open-chat", {
-                            threadId,
-                        }).then(result => { if (result?.message) surfaceWindow.alert(result.message); }).catch(Zotero.logError);
-                },
-            }] : []),
+            ...(!inWindow ? [openChatInWindowMenuItem(() => {
+                if (threadId) openChatInBeaverWindow(threadId, surfaceWindow);
+            }, { disabled: !threadId })] : []),
             menuDivider('clipboard-divider'),
             {
                 label: 'Copy chat',
@@ -395,12 +354,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 onClick: handleCopyThread,
                 disabled: !hasRuns || linkingSources,
             },
-            {
-                label: 'Copy link to chat',
-                icon: LinkIcon,
-                onClick: handleCopyThreadUrl,
-                disabled: !threadId,
-            },
+            copyChatLinkMenuItem(threadId),
             menuDivider('output-divider'),
             saveAsNoteMenuItem({
                 onSaveStandalone: handleSaveAsNote,
@@ -422,12 +376,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 },
             ] : []),
             menuDivider('delete-divider'),
-            {
-                label: 'Delete chat…',
-                icon: DeleteIcon,
-                onClick: handleDeleteChat,
-                disabled: !threadId,
-            },
+            deleteChatMenuItem(handleDeleteChat, !threadId),
         ];
         return items;
     };

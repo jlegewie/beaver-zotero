@@ -15,6 +15,7 @@ import { normalizeAnnotationTags, textAnnotationStyle } from '@beaver/agent-core
 import { hasLibraryIdentity, resolveLibraryRef } from '../../../utils/libraryIdentity';
 import { shortItemTitle } from '../../../utils/zoteroUtils';
 import { getParentItemAsync } from '../../../utils/zoteroDataLoading';
+import { withNotifierBatch } from '../../../utils/zoteroNotifier';
 import {
     createEpubHighlightAnnotation,
     createPdfHighlightForItem,
@@ -295,63 +296,51 @@ export async function applyCreateHighlightAnnotations(
     const created: CreatedAnnotationResult[] = [];
     const failed: FailedAnnotationResult[] = [];
 
-    for (const [position, item] of items.entries()) {
-        if (stopForDeadline(ctx, `create_highlight_annotations:item_${item.index}`, items, position, created, failed)) break;
+    // Observers run once for the batch, when it settles.
+    await withNotifierBatch(async (notifications) => {
+        for (const [position, item] of items.entries()) {
+            if (stopForDeadline(ctx, `create_highlight_annotations:item_${item.index}`, items, position, created, failed)) break;
 
-        if (contentKind === 'epub') {
             try {
-                const ref = await createEpubHighlightAnnotation(attachment, {
-                    sectionHref: item.section_href ?? undefined,
-                    sectionOrdinal: item.section_ordinal ?? epubSectionOrdinal(item.page_label),
-                    anchorId: item.anchor_id ?? undefined,
-                    text: item.text ?? '',
-                    color: item.color,
-                    comment: item.comment ?? '',
-                    pageLabel: item.page_label ?? null,
-                    tags,
-                    style,
-                });
-                created.push(createdRow(item, ref));
+                if (contentKind === 'epub') {
+                    created.push(createdRow(item, await createEpubHighlightAnnotation(attachment, {
+                        sectionHref: item.section_href ?? undefined,
+                        sectionOrdinal: item.section_ordinal ?? epubSectionOrdinal(item.page_label),
+                        anchorId: item.anchor_id ?? undefined,
+                        text: item.text ?? '',
+                        color: item.color,
+                        comment: item.comment ?? '',
+                        pageLabel: item.page_label ?? null,
+                        tags,
+                        style,
+                        notifications,
+                    })));
+                } else if (contentKind === 'snapshot') {
+                    created.push(createdRow(item, await createSnapshotHighlightAnnotation(attachment, {
+                        anchorId: item.anchor_id ?? undefined,
+                        text: item.text ?? '',
+                        color: item.color,
+                        comment: item.comment ?? '',
+                        tags,
+                        style,
+                        notifications,
+                    }, snapshotDoc)));
+                } else if (!item.page_locations?.length) {
+                    failed.push({
+                        client_item_id: item.client_item_id,
+                        index: item.index,
+                        loc_raw: item.loc_raw,
+                        error: 'No page locations provided',
+                        error_code: 'page_geometry_unavailable',
+                    });
+                } else {
+                    created.push(await createPdfHighlightForItem(attachment, item, { tags, style, notifications }));
+                }
             } catch (error) {
                 failed.push(failedRow(item, error));
             }
-            continue;
         }
-
-        if (contentKind === 'snapshot') {
-            try {
-                const ref = await createSnapshotHighlightAnnotation(attachment, {
-                    anchorId: item.anchor_id ?? undefined,
-                    text: item.text ?? '',
-                    color: item.color,
-                    comment: item.comment ?? '',
-                    tags,
-                    style,
-                }, snapshotDoc);
-                created.push(createdRow(item, ref));
-            } catch (error) {
-                failed.push(failedRow(item, error));
-            }
-            continue;
-        }
-
-        if (!item.page_locations?.length) {
-            failed.push({
-                client_item_id: item.client_item_id,
-                index: item.index,
-                loc_raw: item.loc_raw,
-                error: 'No page locations provided',
-                error_code: 'page_geometry_unavailable',
-            });
-            continue;
-        }
-
-        try {
-            created.push(await createPdfHighlightForItem(attachment, item, tags, style));
-        } catch (error) {
-            failed.push(failedRow(item, error));
-        }
-    }
+    });
 
     return {
         requested_ref,

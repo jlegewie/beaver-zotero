@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, ReactNode } from 'react';
+import { isImeKeyEvent } from './ime';
 import { getWindowFromElement } from '../utils/windowContext';
 
 /**
@@ -43,6 +44,9 @@ export interface TooltipProps {
     horizontalAlign?: 'center' | 'start' | 'end';
     /** CSS display value for the anchor wrapper */
     anchorDisplay?: React.CSSProperties['display'];
+    /** Also open while keyboard focus is on the anchor (`:focus-visible`), so
+     *  a keyboard user sees what a pointer user sees on hover. */
+    openOnFocus?: boolean;
 }
 
 /**
@@ -65,6 +69,7 @@ const Tooltip: React.FC<TooltipProps> = ({
     placement: preferredPlacement,
     horizontalAlign = 'center',
     anchorDisplay = 'inline-block',
+    openOnFocus = false,
 }) => {
     const [isOpen, setIsOpen] = useState<boolean>(false);
     const [position, setPosition] = useState<{ x: number; y: number; placement: 'top' | 'bottom' }>({ 
@@ -208,6 +213,19 @@ const Tooltip: React.FC<TooltipProps> = ({
         setIsOpen(false);
     };
     
+    // Keyboard focus only: a click also focuses the anchor, and the tooltip
+    // must not then stay open after the pointer leaves.
+    const handleFocus = (event: React.FocusEvent) => {
+        const target = event.target as Element;
+        let keyboard = false;
+        try {
+            keyboard = target.matches(':focus-visible');
+        } catch {
+            // No :focus-visible support: hover only.
+        }
+        if (keyboard) handleMouseEnter();
+    };
+
     // Add a click handler to mark when anchor is clicked
     const handleAnchorClick = () => {
         anchorClicked.current = true;
@@ -219,6 +237,12 @@ const Tooltip: React.FC<TooltipProps> = ({
             ref={anchorRef}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
+            onFocus={openOnFocus ? handleFocus : undefined}
+            onBlur={openOnFocus ? handleMouseLeave : undefined}
+            onKeyDown={openOnFocus && isOpen ? event => {
+                if (!isImeKeyEvent(event.nativeEvent) && event.key === 'Escape') setIsOpen(false);
+            } : undefined}
+            onClickCapture={openOnFocus && !stayOpenOnAnchorClick ? handleMouseLeave : undefined}
             onClick={handleAnchorClick}
             style={{ display: anchorDisplay }}
         >

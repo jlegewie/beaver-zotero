@@ -1,7 +1,9 @@
 import { handleDuplicatesRequest } from './duplicates/discovery';
+import { handlePrepareCitationRequest, citationFailure } from './agentDataProvider/handlePrepareCitationRequest';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
+import { handleOcrWaitRequest, ocrWaitResponse } from './agentDataProvider/handleOcrWaitRequest';
 /**
  * Zotero implementation of the agent data-provider map.
  *
@@ -12,7 +14,7 @@ import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
  * actually imported (see `registerZoteroDataProvider` below).
  */
 
-import { AgentDataProviderMap, setDefaultAgentDataProvider } from '@beaver/agent-core/transport/agentDataDispatch';
+import { AgentDataProviderMap, setDefaultAgentDataProvider, type AgentDataRequestContext } from '@beaver/agent-core/transport/agentDataDispatch';
 import {
     handleAgentActionExecuteRequest,
     handleAgentActionValidateRequest,
@@ -42,10 +44,39 @@ import {
 import {
     pauseSyncForMutatingRun
 } from './syncPause';
+import type { AgentReadOptions } from './documentExtraction/fileDownload';
+import type { ScanReadWithoutOcr } from './agentRuns/runActivity';
+import type { WSZoteroDocumentRequest } from '@beaver/agent-core/protocol/agentProtocol';
+import { isPreparedJsonMessage } from '@beaver/agent-core/transport/preparedJsonMessage';
+import { resolveObjectId, UNRESOLVED_LIBRARY_ID } from '../utils/libraryIdentity';
 
 export interface ZoteroDataProviderOptions {
     source?: "local" | "provider";
     operationContext?: () => OperationContext;
+    /** A document read found a scan OCR didn't read, for a reason the user can change. */
+    onScanReadWithoutOcr?: (scan: ScanReadWithoutOcr) => void;
+}
+
+/** The scan a document response reports OCR didn't read, when the user can change why. */
+function scanReadWithoutOcr(
+    request: WSZoteroDocumentRequest,
+    response: Awaited<ReturnType<typeof handleZoteroDocumentRequest>>,
+    runId: string | null,
+): ScanReadWithoutOcr | null {
+    if (isPreparedJsonMessage(response) || !request.attachment) return null;
+    const reason = response.ocr_reason;
+    if (reason !== 'off' && reason !== 'not_available') return null;
+    // The PDF itself, not the paper a read may name, so it matches the
+    // composer's attached file.
+    const served = response.served_attachment ? resolveObjectId(response.served_attachment.attachment_id) : null;
+    const file = served && served.library_id !== UNRESOLVED_LIBRARY_ID ? served : request.attachment;
+    return {
+        runId,
+        libraryId: file.library_id,
+        zoteroKey: file.zotero_key,
+        reason,
+        pageCount: response.total_pages ?? null,
+    };
 }
 
 /**
@@ -54,24 +85,36 @@ export interface ZoteroDataProviderOptions {
  * per-request error fallbacks the plugin has always sent.
  */
 export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}): AgentDataProviderMap {
+    // Reads may download a missing file into Zotero's storage, counted against
+    // the run that asked for it. A read without a run (the provider socket)
+    // counts against a ten-minute window instead, so the cap never sticks.
+    const runIdOf = (context?: AgentDataRequestContext): string | null =>
+        context?.run?.runId ?? options.operationContext?.()?.runId ?? null;
+    const readOptions = (context?: AgentDataRequestContext, runId = runIdOf(context)): AgentReadOptions => ({
+        fileDownloadRunId: runId ?? `no-run-${Math.floor(Date.now() / 600_000)}`,
+        runStopped: context?.runStopped,
+    });
 
-    return {
-        artifact_request: {
-            handle: (event, context) => {
-                const operation = options.operationContext?.();
-                return handleArtifactRequest(event, {
-                    ...context,
-                    owner: operation?.owner ?? context?.owner,
-                });
-            },
-            errorResponse: (event) => artifactFailure(event),
-        },
-        job_wait_request: {
-            handle: (event, context) => handleJobWaitRequest(event, context),
-            errorResponse: (event) => jobWaitFailure(event),
+    // The connected-app opt-in covers library reads. Pick the handlers once
+    // from the socket's origin, never from a client-supplied feature or run ID.
+    const connected = options.source === 'provider';
+    const reads: AgentDataProviderMap = {
+        ocr_wait_request: {
+            handle: (event, context) => handleOcrWaitRequest(event, context),
+            errorResponse: (event) => ocrWaitResponse(event, 'running'),
         },
         zotero_document_request: {
-            handle: (event) => handleZoteroDocumentRequest(event, { responseMode: 'websocket' }),
+            handle: async (event, context) => {
+                const runId = runIdOf(context);
+                const response = await handleZoteroDocumentRequest(event, {
+                    ...readOptions(context, runId),
+                    responseMode: 'websocket',
+                    waitSignals: [context?.signal, context?.runStopped],
+                });
+                const scan = options.onScanReadWithoutOcr ? scanReadWithoutOcr(event, response, runId) : null;
+                if (scan) options.onScanReadWithoutOcr?.(scan);
+                return response;
+            },
             errorResponse: (event, err) => ({
                 type: 'zotero_document',
                 request_id: event.request_id,
@@ -83,7 +126,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_page_images_request: {
-            handle: handleZoteroAttachmentPageImagesRequest,
+            handle: (event, context) => handleZoteroAttachmentPageImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_page_images',
                 request_id: event.request_id,
@@ -95,7 +138,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_image_request: {
-            handle: handleZoteroAttachmentImageRequest,
+            handle: (event, context) => handleZoteroAttachmentImageRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_image',
                 request_id: event.request_id,
@@ -107,7 +150,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_view_images_request: {
-            handle: handleZoteroViewImagesRequest,
+            handle: (event, context) => handleZoteroViewImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_view_images',
                 request_id: event.request_id,
@@ -324,6 +367,24 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
                 error: String(err),
             }),
         },
+    };
+
+    const localOnly: AgentDataProviderMap = {
+        // Opening a table can repair its history and save tags on the item.
+        artifact_request: {
+            handle: (event, context) => {
+                const operation = options.operationContext?.();
+                return handleArtifactRequest(event, {
+                    ...context,
+                    owner: operation?.owner ?? context?.owner,
+                });
+            },
+            errorResponse: (event) => artifactFailure(event, connected ? 'unsupported_op' : undefined),
+        },
+        job_wait_request: {
+            handle: (event, context) => handleJobWaitRequest(event, context),
+            errorResponse: (event) => jobWaitFailure(event),
+        },
         agent_action_validate: {
             handle: event => handleAgentActionValidateRequest({ ...event, operation: options.operationContext?.() }),
             errorResponse: (event, err) => ({
@@ -343,9 +404,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
                 if (operation?.runId && event.run_id && operation.runId !== event.run_id) {
                     throw Object.assign(new Error('Request belongs to another run'), { code: 'operation_cancelled' });
                 }
-                // Only local chats hold sync across requests. Originless writes
-                // use the plugin-owned queue token, whose release survives closing
-                // the renderer that currently hosts this transport.
+                // Only local chats hold sync across requests.
                 if (operation?.owner && operation.runId) {
                     pauseSyncForMutatingRun(`chat:${operation.owner}:${operation.runId}`);
                 }
@@ -367,6 +426,35 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
     };
+    if (!connected) return { ...reads, ...localOnly };
+
+    // These two reads also accept files attached to a local chat outside Zotero.
+    for (const name of ['zotero_document_request', 'zotero_view_images_request']) {
+        const entry = reads[name];
+        const read = entry.handle;
+        entry.handle = async (event, context) => event.external_file_key != null
+            ? {
+                ...entry.errorResponse(event, 'Connected apps can only read library attachments.'),
+                error_code: 'not_found',
+            }
+            : read(event, context);
+    }
+    // Return the expected terminal frame even to an older relay. Omitting the
+    // handlers would leave pending requests waiting for a timeout.
+    const provider: AgentDataProviderMap = Object.assign(Object.create(null), reads);
+    if (process.env.NODE_ENV === 'development' && (!process.env.BUILD_ENV || process.env.BUILD_ENV === 'development')) {
+        provider.prepare_citation_request = {
+            handle: handlePrepareCitationRequest,
+            errorResponse: event => citationFailure(event),
+        };
+    }
+    for (const [name, { errorResponse }] of Object.entries(localOnly)) {
+        provider[name] = {
+            handle: async event => errorResponse(event, 'Connected apps have read-only library access.'),
+            errorResponse,
+        };
+    }
+    return provider;
 }
 
 /**

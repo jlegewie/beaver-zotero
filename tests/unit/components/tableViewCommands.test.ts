@@ -63,8 +63,8 @@ beforeEach(() => {
         undo: vi.fn(),
         canAddColumn: true,
         addColumn: vi.fn(),
-        newItems: 3,
-        addNewItems: vi.fn(),
+        hasUpdates: true,
+        applyUpdates: vi.fn(),
         removeRows: vi.fn(),
         fillRunning: false,
         openFillPlan: vi.fn(),
@@ -87,7 +87,7 @@ describe('the menu state', () => {
             undo: true,
             'add-items': true,
             'add-column': true,
-            'add-new-items': true,
+            'apply-updates': true,
             'fill-pending': true,
             'fill-selected': true,
             'fill-stop': false,
@@ -169,12 +169,12 @@ describe('running a command', () => {
         expect(click).toHaveBeenCalledOnce();
     });
 
-    it('adds a column and the new items from the sources', () => {
+    it("adds a column and takes the table's updates in", () => {
         expect(runTableViewCommand('add-column', context)).toBe(true);
         expect(context.addColumn).toHaveBeenCalledOnce();
-        expect(runTableViewCommand('add-new-items', context)).toBe(true);
-        expect(context.addNewItems).toHaveBeenCalledOnce();
-        expect(runTableViewCommand('add-new-items', { ...context, newItems: 0 })).toBe(false);
+        expect(runTableViewCommand('apply-updates', context)).toBe(true);
+        expect(context.applyUpdates).toHaveBeenCalledOnce();
+        expect(runTableViewCommand('apply-updates', { ...context, hasUpdates: false })).toBe(false);
         expect(runTableViewCommand('add-column', { ...context, canAddColumn: false })).toBe(false);
     });
 
@@ -210,7 +210,7 @@ describe('running a command', () => {
 
     it('runs no edit or fill while edits are refused, and still exports', () => {
         const refused = { ...context, editDisabled: true };
-        for (const command of ['add-items', 'add-column', 'add-new-items', 'fill-pending', 'remove-selected'] as const) {
+        for (const command of ['add-items', 'add-column', 'apply-updates', 'fill-pending', 'remove-selected'] as const) {
             expect(runTableViewCommand(command, refused)).toBe(false);
         }
         expect(context.addColumn).not.toHaveBeenCalled();

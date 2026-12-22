@@ -29,7 +29,6 @@ declare namespace _ZoteroTypes {
       "debugImeTrace": boolean;
       "accessRemoteFiles": boolean;
       "dataProviderEnabled": boolean;
-      "autoApplyAnnotations": boolean;
       "autoImportItems": boolean;
       "confirmExtractionCosts": boolean;
       "confirmExternalSearchCosts": boolean;
@@ -41,12 +40,16 @@ declare namespace _ZoteroTypes {
       "enableResponseCompleteNotifications": boolean;
       "enableRunStatusPopup": boolean;
       "windowSidebarCollapsed": boolean;
+      "historyKind": string;
+      "historyKindWindow": string;
+      "showActionsTray": boolean;
+      "homeActions": string;
       "featureCreditsCardDismissed": boolean;
-      "featureCreditsTeaserDone": boolean;
       "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;
       "customInstructions": string;
+      "preferredLanguage": string;
       "googleGenerativeAiApiKey": string;
       "openAiApiKey": string;
       "anthropicApiKey": string;
@@ -73,9 +76,12 @@ declare namespace _ZoteroTypes {
       "onboardingCitationTipShown": boolean;
       "onboardingWelcomeShownAt": string;
       "versionUpdatePopupShownAt": string;
+      "scanOcrNoticeShownAt": string;
       "onboardingSignInTextShown": boolean;
       "tableNoCreditsNoticeDismissed": boolean;
       "interruptedThread": string;
+      "unseenChats": string;
+      "unrecordedResults": string;
       "beaverTabsToRestore": string;
       "tableWindowsToRestore": string;
       "threadsClaimKey": string;

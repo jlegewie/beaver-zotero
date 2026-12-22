@@ -18,12 +18,12 @@
  */
 
 import { getApiBaseUrl } from './config';
+import { PREPARE_CITATION_FEATURE } from '../protocol/prepareCitation';
 import { logger } from '../platform/logger';
-import { resolveClientIdentity } from './clientIdentity';
+import { resolveClientIdentity, watchInstanceIdentity } from './clientIdentity';
 import {
     AgentDataProviderMap,
     resolveDefaultAgentDataProvider,
-    notifySyncPauseOwnerSettled,
     unknownDataRequestErrorResponse,
     NOOP_KEEPALIVE,
     REQUEST_KEEPALIVE_INTERVAL_MS,
@@ -33,7 +33,8 @@ import {
     type RequestKeepalive,
 } from './agentDataDispatch';
 import { getWSAuthToken } from './agentService';
-import { WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { isNotWordFeature, WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
+import { WORD_REQUEST_EVENT, WORD_RESPONSE_TYPE, wordError } from '../protocol/wordProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
     isPreparedJsonMessage,
@@ -42,6 +43,8 @@ import {
     withPreparedJsonEnvelope,
     type PreparedJsonMessage,
 } from './preparedJsonMessage';
+
+const GUARDED_LIBRARY_READS_FEATURE = 'guarded_library_reads_v1';
 
 /** Options for opening a provider connection. */
 export interface ProviderConnectOptions {
@@ -67,6 +70,7 @@ export class ProviderConnection {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private ws: WebSocket | null = null;
+    private stopWatchingIdentity?: () => void;
     private connecting: boolean = false;
     /** Monotonic counter incremented on close to invalidate stale queued messages */
     private connectionId: number = 0;
@@ -183,12 +187,17 @@ export class ProviderConnection {
             // Resolved fresh for this attempt (not cached) — the searchable
             // library set can change between reconnects.
             const identity = resolveClientIdentity();
+            // Only this socket's live guard can authorize the declaration.
+            const features = identity.clientFeatures.filter(feature =>
+                isNotWordFeature(feature) && feature !== GUARDED_LIBRARY_READS_FEATURE);
+            if (identity.isProviderCurrent) features.push(GUARDED_LIBRARY_READS_FEATURE);
+            if (this.dataProvider?.prepare_citation_request) features.push(PREPARE_CITATION_FEATURE);
             const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
                 type: 'auth',
                 token,
                 frontend_version: identity.frontendVersion,
                 client_type: identity.clientType,
-                client_features: identity.clientFeatures,
+                client_features: features,
                 zotero_instance: identity.zoteroInstance,
                 ...(identity.extractSchemaVersions
                     ? { extract_schema_versions: identity.extractSchemaVersions }
@@ -219,13 +228,20 @@ export class ProviderConnection {
                 this.ws = new WebSocket(wsUrl);
                 const wsInstance = this.ws;
                 const connId = ++this.connectionId;
+                // Recheck at dispatch and completion even if a host notification is delayed.
+                const current = () => {
+                    if (this.connectionId !== connId || this.ws !== wsInstance) return false;
+                    if (!identity.isProviderCurrent || identity.isProviderCurrent()) return true;
+                    this.close(1000, 'Provider identity or scope changed');
+                    return false;
+                };
 
                 wsInstance.onopen = () => {
                     logger('ProviderConnection: Connection established, sending auth message', 1);
                     // Small delay so the server completes accept() before we send
                     // (same race guard as the chat connection).
                     setTimeout(() => {
-                        if (wsInstance.readyState === WebSocket.OPEN) {
+                        if (wsInstance.readyState === WebSocket.OPEN && current()) {
                             const authMessage: WSAuthMessage = {
                                 ...authMessageBase,
                                 connect_latency_ms: Math.max(0, Date.now() - connectStartedAtMs),
@@ -252,8 +268,8 @@ export class ProviderConnection {
                     const arrivals = this.queuedMessageArrivals;
                     arrivals.push(receivedAt);
                     this.messageQueue = this.messageQueue.then(() => {
-                        if (this.connectionId !== connId || this.ws !== wsInstance) return;
-                        return this.handleMessage(parsed, receivedAt, () => finish());
+                        if (!current()) return;
+                        return this.handleMessage(parsed, receivedAt, () => finish(), current);
                     }).catch(err => {
                         logger(`ProviderConnection: Unhandled error in message queue: ${err}`, 1);
                     }).finally(() => {
@@ -282,6 +298,11 @@ export class ProviderConnection {
                         this.scheduleReconnect();
                     }
                 };
+                this.stopWatchingIdentity = watchInstanceIdentity(identity.zoteroInstance, () => {
+                    if (this.ws !== wsInstance) return;
+                    this.close(1000, 'Zotero identity changed');
+                    this.scheduleReconnect();
+                });
             });
         } catch (error) {
             this.connecting = false;
@@ -316,6 +337,8 @@ export class ProviderConnection {
 
     private resetConnectionState(): void {
         this.ws = null;
+        this.stopWatchingIdentity?.();
+        this.stopWatchingIdentity = undefined;
         this.connectionId++;
         this.messageQueue = Promise.resolve();
         this.actionExecutionQueue = Promise.resolve();
@@ -388,7 +411,9 @@ export class ProviderConnection {
         if ('result' in sanitized && sanitized.type === 'zotero_document') {
             sanitized.result = '[stripped for log]';
         }
-        logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
+        if (sanitized.type !== 'prepare_citation' && sanitized.type !== WORD_RESPONSE_TYPE) {
+            logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
+        }
         this.ws.send(
             isPreparedJsonMessage(data)
                 ? materializePreparedJsonMessage(data)
@@ -485,8 +510,8 @@ export class ProviderConnection {
         if (typeof rawData !== 'string' || !rawData) return null;
         try {
             return JSON.parse(rawData);
-        } catch (error) {
-            logger(`ProviderConnection: Failed to parse message: ${error}`, 1);
+        } catch {
+            logger('ProviderConnection: Failed to parse message', 1);
             return null;
         }
     }
@@ -495,6 +520,7 @@ export class ProviderConnection {
         message: any,
         receivedAt: number,
         onReady: () => void,
+        isCurrent?: () => boolean,
     ): Promise<void> {
         // Normally called with the event `onmessage` already parsed (and
         // acked); a raw frame is still accepted for direct dispatch.
@@ -515,6 +541,14 @@ export class ProviderConnection {
                 break;
             }
 
+            case WORD_REQUEST_EVENT:
+                // A provider socket never owns the Word pane's document.
+                this.takeKeepalive(event.request_id).stop();
+                if (typeof event.request_id === 'string' && event.request_id && typeof event.op === 'string') {
+                    this.send(wordError(event, 'access_denied'));
+                }
+                break;
+
             default: {
                 const eventName = event.event;
                 const requestId = typeof event.request_id === 'string' ? event.request_id : null;
@@ -533,34 +567,35 @@ export class ProviderConnection {
                 this.requestsServed++;
                 this.lastRequestAt = Date.now();
                 const requestConnectionId = this.connectionId;
-                    const context: AgentDataRequestContext = {
-                        assertCurrent: () => {
-                            if (this.connectionId !== requestConnectionId) {
-                                throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
-                            }
-                        },
+                const current = isCurrent ?? (() => this.connectionId === requestConnectionId);
+                const context: AgentDataRequestContext = {
+                    assertCurrent: () => {
+                        if (!current()) {
+                            throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
+                        }
+                    },
                     receivedAt,
                     reportPhase: (phase) => keepalive.setPhase(phase),
                 };
                 const runRequest = () => {
                     keepalive.setPhase('running');
                     return entry.handle(event, context)
-                        .then(res => { keepalive.stop(); this.send(res); })
+                        .then(res => {
+                            keepalive.stop();
+                            if (current()) this.send(res);
+                        })
                         .catch(err => {
                             keepalive.stop();
-                            logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
-                            this.send(entry.errorResponse(event, err));
-                        })
-                        .finally(() => {
-                            if (entry.syncPauseOwner) {
-                                notifySyncPauseOwnerSettled(entry.syncPauseOwner);
+                            if (!current()) return;
+                            if (eventName !== 'prepare_citation_request') {
+                                logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
                             }
+                            this.send(entry.errorResponse(event, err));
                         });
                 };
                 if (entry.serialize) {
-                    const actionConnId = this.connectionId;
                     this.actionExecutionQueue = this.actionExecutionQueue.then(() => {
-                        if (this.connectionId !== actionConnId) {
+                        if (!current()) {
                             keepalive.stop();
                             return;
                         }

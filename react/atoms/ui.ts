@@ -4,7 +4,8 @@ import { PopupMessage, PopupMessageType } from '../types/popupMessage';
 import { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { getPref } from '../../src/utils/prefs';
 import { isUsingBeaverCreditsAtom } from './models';
-import type { ActionCategoryFilter } from '@beaver/agent-core/types/actions';
+import { floatingPopupMessagesAtom } from './floatingPopup';
+import type { ActionsListFilter } from '@beaver/agent-core/types/actions';
 
 const isSidebarVisibleBaseAtom = atom(false);
 
@@ -46,21 +47,17 @@ export const isBeaverUIVisibleAtom = atom(
 /**
  * The quick prompt: a composer in the corner of the main window while the
  * sidebar is closed (react/components/quickPrompt). `compose` shows the
- * composer on a fresh thread; the other modes show a notice instead. Fixed at
- * open time so a send from the composer does not flip it into the busy notice
- * before the popup closes.
+ * composer on a fresh thread; `blocked` shows a notice instead.
  *
  * Defined here, beside the other surface flags, because it is one of the
  * surfaces `isBeaverUIVisibleAtom` counts: reader tracking (the open file,
  * its text selection) runs for it the way it runs for the sidebar.
  */
-export type QuickPromptMode = 'compose' | 'busy' | 'blocked';
+export type QuickPromptMode = 'compose' | 'blocked';
 
 export type QuickPromptState =
     /** The composer, on a fresh thread. */
     | { mode: 'compose' }
-    /** A notice: the open thread's run is still live. */
-    | { mode: 'busy' }
     /** A notice: the account cannot start a chat until something is resolved in Beaver. */
     | { mode: 'blocked'; reason: ChatAccessGate };
 
@@ -76,16 +73,17 @@ export const activePreferencePageTabAtom = atom<PreferencePageTab>('general');
 export const isPreferencePageVisibleAtom = atom(false);
 
 /**
- * A one-shot request to set the Actions preferences category filter. A null
- * filter explicitly clears category filtering. `requestId` makes every request
- * distinct so re-requesting the same category still re-triggers the consumer's
- * effect. `ActionsPreferenceSection` applies it once, then resets this to null.
+ * A one-shot request to set the Actions preferences list filters. A null
+ * filter (or a missing dimension) explicitly clears that filtering. `requestId`
+ * makes every request distinct so re-requesting the same filter still
+ * re-triggers the consumer's effect. `ActionsPreferenceSection` applies it
+ * once, then resets this to null.
  */
-export interface ActionsCategoryFilterRequest {
-    filter: ActionCategoryFilter | null;
+export interface ActionsFilterRequest {
+    filter: ActionsListFilter | null;
     requestId: number;
 }
-export const pendingActionsCategoryFilterAtom = atom<ActionsCategoryFilterRequest | null>(null);
+export const pendingActionsFilterAtom = atom<ActionsFilterRequest | null>(null);
 
 /**
  * A one-shot request to reveal a specific action in the Actions preferences
@@ -126,6 +124,13 @@ export type { ThreadItemFilter } from '../../src/services/threads/types';
 export const threadListFilterAtom = atom<ThreadItemFilter | null>(null);
 
 /**
+ * The kind the thread list's first results are narrowed to when it opens, or
+ * null for both: the home footer's "View All" for a paper's tables opens on
+ * its tables. Cleared whenever the thread list view closes.
+ */
+export const threadListResultKindAtom = atom<'chats' | 'tables' | null>(null);
+
+/**
  * Whether the thread list shows chats from every Zotero account/profile
  * instead of only those created with the current one. Deliberately global and
  * not reset when the thread list view closes: a user who opted out of instance
@@ -144,15 +149,12 @@ export const isThreadListViewAtom = atom(
     (get) => get(isThreadListViewBaseAtom),
     (get, set, value: boolean) => {
         set(isThreadListViewBaseAtom, value);
-        if (!value) set(threadListFilterAtom, null);
+        if (!value) {
+            set(threadListFilterAtom, null);
+            set(threadListResultKindAtom, null);
+        }
     }
 );
-
-/**
- * HomeLauncher — selected category for the current UI session (`null` = collapsed)
- */
-export type HomeLauncherCategoryId = 'research' | 'write' | 'organize' | 'annotate';
-export const homeLauncherCategoryAtom = atom<HomeLauncherCategoryId | null>(null);
 
 // Error Report Dialog
 export const isErrorReportDialogVisibleAtom = atom(false);
@@ -197,7 +199,16 @@ export const isAtBottomAtom = atom(true);
 // Popup Messages
 export const popupMessagesAtom = atom<PopupMessage[]>([]);
 
-export const hasPopupMessagesAtom = atom(get => get(popupMessagesAtom).length > 0);
+const isAlert = (message: PopupMessage) => message.type === 'warning' || message.type === 'error';
+
+/** Keep the one-time draft hint queued while a warning or error needs attention. */
+export const panelPopupMessagesAtom = atom(get => {
+    const messages = get(popupMessagesAtom);
+    if (!messages.some(isAlert) && !get(floatingPopupMessagesAtom).some(isAlert)) return messages;
+    return messages.filter(message => message.tipId !== 'chat-drafts');
+});
+
+export const hasPopupMessagesAtom = atom(get => get(panelPopupMessagesAtom).length > 0);
 
 // Remove popup messages by type
 export const removePopupMessagesByTypeAtom = atom(

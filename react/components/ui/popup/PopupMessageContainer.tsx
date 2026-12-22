@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
-import { popupMessagesAtom } from '../../../atoms/ui';
+import { panelPopupMessagesAtom } from '../../../atoms/ui';
 import PopupMessageItem from './PopupMessageItem';
 
 interface PopupMessageContainerProps {
@@ -10,7 +10,7 @@ interface PopupMessageContainerProps {
 const MAX_MESSAGES = 3;
 
 const PopupMessageContainer: React.FC<PopupMessageContainerProps> = ({ className }) => {
-    const messages = useAtomValue(popupMessagesAtom);
+    const messages = useAtomValue(panelPopupMessagesAtom);
 
     if (!messages.length) {
         return null;

@@ -13,9 +13,8 @@ import {
 const STARTED_POPUP_ID = 'background-processing-started';
 
 /**
- * Cloud consent popup. One acceptance covers both cloud features (OCR uploads
- * and the full-text search index), so both are always advertised even when the
- * account currently has access to only one. The disclosure names what leaves
+ * Cloud consent popup for the full-text search index. OCR of scanned PDFs has
+ * its own consent (`OcrConsentContent`). The disclosure names what leaves
  * the computer before the user is asked to turn the features on. Accepting
  * replaces the card with a follow-up that explains the idle-time schedule.
  */

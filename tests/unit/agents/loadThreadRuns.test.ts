@@ -8,7 +8,10 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 }));
 
 import type { AgentRun, ModelMessage } from '@beaver/agent-core/agents/types';
+import { collectCitationKeys, getCitationMarkerBaseKeys } from '@beaver/agent-core/citations/atoms';
+import { promptForServer } from '@beaver/agent-core/protocol/promptContext';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
+import { getCitationKey, type Citation, type CitationOrigin } from '@beaver/agent-core/types/citations';
 
 function makeRun(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -65,6 +68,81 @@ describe('loadThreadRuns', () => {
 
         expect(getThreadRunsMock).toHaveBeenCalledWith('thread-1', true);
         expect(result.agentActions).toBe(actions);
+    });
+
+    it('retries a saved legacy prompt without losing the reader, filters, explicit images or quotes', async () => {
+        const reader_state = { library_id: 1, zotero_key: 'SOURCE12', current_page: 5 };
+        const source = { type: 'source', library_id: 1, zotero_key: 'SOURCE12' };
+        const quote = { type: 'quote', source: reader_state, text: 'A passage', quote_id: 'quote' };
+        const image = { type: 'annotation', annotation_type: 'image', image_base64: 'AQID' };
+        const filters = { libraries: null, collections: null, tags: [{ name: 'papers' }] };
+        const saved = {
+            content: 'Explain',
+            application_state: {
+                current_view: 'file_reader', reader_state,
+                libraries: [{ library_id: 1 }], indexing_status: { is_complete: true }, interface_language: 'de', time_zone: 'UTC',
+            },
+            filters,
+            attachments: [{ ...source, include: 'fulltext', chunk_ids: [], custom_content: null }, quote, image],
+        };
+        getThreadRunsMock.mockResolvedValue({ runs: [makeRun('run-1', { user_prompt: saved as any })] });
+        const { runs } = await loadThreadRuns('thread-1');
+        const retry = promptForServer(runs[0].user_prompt, true);
+        expect(retry).toEqual({
+            content: saved.content, filters, attachments: [source, quote, image],
+            application_state: { kind: 'zotero', current_view: 'file_reader', reader_state },
+            library_context: { libraries: [{ library_id: 1 }], indexing_status: { is_complete: true } },
+            client_context: { interface_language: 'de', time_zone: 'UTC' },
+        });
+        expect(promptForServer(runs[0].user_prompt).application_state).toEqual({ ...saved.application_state, kind: 'zotero' });
+        expect(saved.attachments[0]).toHaveProperty('include', 'fulltext');
+        expect(saved.application_state).not.toHaveProperty('kind');
+    });
+
+    it.each([true, false])('treats an empty legacy list as unknown on retry (split support %s)', supports => {
+        const indexing_status = { is_complete: true };
+        const application_state = { current_view: 'library', libraries: [], indexing_status };
+        const saved = { content: 'Question', application_state };
+        const retry = promptForServer(saved as any, supports);
+        expect(retry.library_context).toEqual({ indexing_status });
+        expect(retry.application_state).toEqual({
+            kind: 'zotero', current_view: 'library', ...(!supports && { indexing_status }),
+        });
+        expect(application_state.libraries).toEqual([]);
+        const explicit = { ...saved, library_context: { libraries: [], indexing_status } };
+        const known = promptForServer(explicit as any, supports);
+        expect(known.library_context).toEqual(explicit.library_context);
+        expect(known.application_state).toEqual({
+            kind: 'zotero', current_view: 'library', ...(!supports && explicit.library_context),
+        });
+    });
+
+    it('prefers split context to stale saved mirrors, even for an empty library list', () => {
+        const ui = { kind: 'zotero', current_view: 'library' } as const;
+        const saved = {
+            content: 'Question',
+            application_state: { ...ui, libraries: [{ library_id: 9 }], indexing_status: { is_complete: true }, time_zone: 'UTC' },
+            library_context: { libraries: [] },
+            client_context: { interface_language: 'de' },
+        };
+        expect(promptForServer(saved, true).application_state).toEqual(ui);
+        expect(promptForServer(saved).application_state).toEqual({ ...ui, libraries: [], interface_language: 'de' });
+
+        const incomplete = { ...saved, library_context: { libraries: null, indexing_status: null } };
+        const retry = promptForServer(incomplete as any);
+        expect(retry.library_context).toEqual({});
+        expect(retry.application_state).not.toHaveProperty('libraries');
+    });
+
+    it('does not invent context for resumes or an unreported library scope', () => {
+        const resume = { content: '', is_resume: true, resumes_run_id: 'run-1' };
+        expect(promptForServer(resume)).toEqual(resume);
+        for (const libraries of [null, []]) {
+            const unknown = { content: 'Question', application_state: { current_view: 'library', libraries } };
+            expect(promptForServer(unknown as any, true)).toEqual({
+                content: 'Question', application_state: { kind: 'zotero', current_view: 'library' },
+            });
+        }
     });
 
     it('normalizes missing admission metadata to an unknown state', async () => {
@@ -125,6 +203,69 @@ describe('loadThreadRuns', () => {
             { citation_id: 'c2', run_id: 'run-1' },
             { citation_id: 'c3', run_id: 'run-3' },
         ]);
+    });
+
+    it('keeps provenance scoped to each saved citation without changing lookup or marker keys', async () => {
+        const unbound: Citation = {
+            citation_id: 'c1',
+            resolved_ref: { kind: 'zotero', library_id: 1, library_ref: 'u', zotero_key: 'ITEM0001' },
+        };
+        const origin: CitationOrigin = { local_user_key: 'profile-a' };
+        const bound = { ...unbound, origin };
+        const passage = { ...bound, origin: { ...origin, zotero_user_id: '42', extract_schema_version: '4' } };
+        const otherInstall = { ...bound, origin: { local_user_key: 'profile-b', zotero_user_id: '42' } };
+        const { citations, runs } = await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', { metadata: { citations: [unbound] } }),
+                    makeRun('run-2', { metadata: { citations: [bound] } }),
+                    makeRun('run-3', { user_id: 'saved-owner', metadata: { citations: [passage] } }),
+                    makeRun('run-4', { metadata: { citations: [otherInstall] } }),
+                ],
+                agent_actions: null,
+            },
+        });
+
+        expect(runs.map(run => run.user_id)).toEqual(['user-1', 'user-1', 'saved-owner', 'user-1']);
+        expect(citations).toStrictEqual([
+            { ...unbound, run_id: 'run-1' },
+            { ...bound, run_id: 'run-2' },
+            { ...passage, run_id: 'run-3' },
+            { ...otherInstall, run_id: 'run-4' },
+        ]);
+        for (const citation of citations.slice(1)) {
+            expect(getCitationKey(citation)).toBe(getCitationKey(unbound));
+            expect(collectCitationKeys(citation)).toEqual(collectCitationKeys(unbound));
+            expect(getCitationMarkerBaseKeys(citation)).toEqual(getCitationMarkerBaseKeys(unbound));
+        }
+    });
+
+    it('does not infer provenance from legacy fields, raw tags or run metadata', async () => {
+        const legacy = {
+            citation_id: 'old',
+            resolved_ref: { kind: 'zotero', library_id: 1, zotero_key: 'ITEM0001' },
+            word_origin: { account_id: 'user-1', local_user_key: 'profile-a' },
+            raw_tag: '<citation id="1-ITEM0001" local_user_key="profile-b"/>',
+        } as const;
+        const metadata = {
+            origin: legacy.word_origin,
+            citations: [
+                legacy,
+                { citation_id: 'invalid', invalid: true },
+                { citation_id: 'external', resolved_ref: { kind: 'external' as const, external_id: 'W1' } },
+            ],
+        };
+        // An older response missing the run owner must remain unbound even if
+        // an account ID is present on a legacy citation.
+        const saved = makeRun('run-1', { metadata });
+        Reflect.deleteProperty(saved, 'user_id');
+        const { citations, runs } = await loadThreadRuns('thread-1', {
+            history: { runs: [saved], agent_actions: null },
+        });
+
+        expect(runs[0]).not.toHaveProperty('user_id');
+        expect(citations.map(citation => citation.citation_id)).toEqual(['old', 'invalid', 'external']);
+        for (const citation of citations) expect(citation).not.toHaveProperty('origin');
     });
 
     it('invokes the handler once per tool-return part, in run and message order', async () => {

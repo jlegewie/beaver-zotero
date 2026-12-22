@@ -9,6 +9,7 @@ import { resolveClientIdentity } from '@beaver/agent-core/transport/clientIdenti
 
 vi.mock('../../../src/services/zoteroInstanceWire', () => ({
     buildZoteroInstanceWire: () => ({ local_user_key: 'test', index_scope_refs: [] }),
+    watchZoteroInstance: () => vi.fn(),
 }));
 
 // Guards the client-feature handshake (Lane C).
@@ -60,11 +61,11 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // drops the unknown event silently, so the backend refuses the op up front
 // rather than letting the caller wait out the request timeout.
 // list_items_nested_children, list_items_special_collections,
-// list_collections_recursive, list_tags_name_query and list_tags_types are
-// declaration-only for the same reason as list_items_include_children: they
-// gate request fields a client only honors if its handler implements them, and
-// a build that predates them drops the field and answers a narrower question
-// without saying so.
+// list_items_standalone_attachments, list_items_tables, list_collections_recursive,
+// list_tags_name_query and list_tags_types are declaration-only for the same
+// reason as list_items_include_children: they gate request fields a client
+// only honors if its handler implements them, and a build that predates them
+// drops the field and answers a narrower question without saying so.
 // credit_confirmation is declaration-only because it gates an inbound event a
 // client only answers if it has the handler: a build that predates it drops the
 // event and stalls the run for the whole confirmation timeout, so the backend
@@ -134,7 +135,12 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // parked cards of a resume stopped before it ran, and would answer a closed run.
 // pdf_recovery is declaration-only because only a client that renders the
 // recovery card can be named in the create_items result.
+// item_change_maps is declaration-only because only a client that validates,
+// executes, renders and undoes edit_item_tags / edit_item_collections may be
+// offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
+    'word_context_v2',
+    'word_citation_catalogue_v1',
     'external_files',
     'pdf_candidates',
     'ask_user_question',
@@ -143,6 +149,8 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_include_children',
     'list_items_nested_children',
     'list_items_special_collections',
+    'list_items_standalone_attachments',
+    'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',
     'edit_annotations',
@@ -156,6 +164,7 @@ const DECLARATION_ONLY_FEATURES = [
     'batch_jobs',
     'citation_graph',
     'population_any_conditions',
+    'population_newest',
     'batch_item_display',
     'item_links',
     'continuation_new_run',
@@ -174,6 +183,9 @@ const DECLARATION_ONLY_FEATURES = [
     'table_fill_trial',
     'stop_closes_parked_run',
     'pdf_recovery',
+    'item_change_maps',
+    'streaming_deltas',
+    'import_standalone_attachments',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every
@@ -234,7 +246,7 @@ function featuresFromVersion(version: string): string[] {
 // gates and declaration-only features mirrored in this file.
 const EXPECTED_DECLARED_FEATURES = [
     ...featuresFromVersion(CURRENT_VERSION),
-    ...DECLARATION_ONLY_FEATURES,
+    ...DECLARATION_ONLY_FEATURES.filter(feature => !feature.startsWith('word_')),
 ].sort();
 
 describe('client feature declaration (Lane C)', () => {
@@ -248,6 +260,13 @@ describe('client feature declaration (Lane C)', () => {
 
     it('declares no duplicate features', () => {
         expect(new Set(ZOTERO_PLUGIN_FEATURES).size).toBe(ZOTERO_PLUGIN_FEATURES.length);
+    });
+
+    it('reserves document context for the Word chat connection', () => {
+        expect(CLIENT_FEATURES.WORD_CONTEXT_V2).toBe('word_context_v2');
+        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CONTEXT_V2);
+        expect(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1).toBe('word_citation_catalogue_v1');
+        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1);
     });
 
     it('advertises the full feature set in the production handshake', async ({ onTestFinished }) => {

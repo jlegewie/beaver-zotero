@@ -23,6 +23,7 @@
  *
  * Run with: `npm run test:live -- beaverWindowContext`
  */
+import { getExcludedLibraries } from '../helpers/cacheInspector';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
@@ -30,7 +31,6 @@ import { SMALL_PDF } from '../helpers/fixtures';
 import {
     applicationState,
     closeAllSurfaces,
-    getExclusionState,
     selectReaderTab,
     setBeaverSidebar,
     setBeaverWindow,
@@ -68,10 +68,11 @@ afterAll(async () => {
  * is no reader to track.
  */
 async function openReaderWithBeaverClosed(ctx: any): Promise<void> {
-    const { has_profile: hasProfile } = await getExclusionState();
+    const { has_profile: hasProfile, searchable_library_ids } = await getExcludedLibraries();
     if (!hasProfile) {
         ctx.skip('Beaver profile is not loaded; log in to run the reader-context tests');
     }
+    if (!searchable_library_ids.includes(SMALL_PDF.library_id)) ctx.skip('Reader fixture library is excluded');
     await closeAllSurfaces();
     const tab = await selectReaderTab(SMALL_PDF);
     if (!tab.ok) {

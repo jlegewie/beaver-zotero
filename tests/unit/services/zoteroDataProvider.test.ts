@@ -1,7 +1,7 @@
 /**
  * Completeness lock for the Zotero data-provider dispatch map.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/services/agentDataProvider', () => ({
@@ -37,7 +37,10 @@ vi.mock('../../../src/services/syncPause', () => ({
 }));
 
 import { createZoteroDataProvider } from '../../../src/services/zoteroDataProvider';
-import { handleAgentActionExecuteRequest } from '../../../src/services/agentDataProvider';
+import {
+    handleAgentActionExecuteRequest, handleAgentActionValidateRequest, handleItemQuickSearchRequest,
+    handleZoteroDocumentRequest, handleZoteroViewImagesRequest,
+} from '../../../src/services/agentDataProvider';
 import { pauseSyncForMutatingRun } from '../../../src/services/syncPause';
 
 // The full set of backend data-request events the Zotero plugin answers. If the
@@ -69,9 +72,104 @@ const EXPECTED_EVENTS = [
     'list_libraries_request',
     'read_note_request',
     'job_wait_request',
+    'ocr_wait_request',
     'agent_action_validate',
     'agent_action_execute',
 ];
+
+describe('connected-app library access', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('offers citation preparation only on the development provider socket', () => {
+        try {
+            vi.stubEnv('NODE_ENV', 'development');
+            vi.stubEnv('BUILD_ENV', '');
+            const connected = () => createZoteroDataProvider({ source: 'provider' }).prepare_citation_request;
+            expect(connected()).toBeDefined();
+            expect(createZoteroDataProvider().prepare_citation_request).toBeUndefined();
+            vi.stubEnv('BUILD_ENV', 'staging');
+            expect(connected()).toBeUndefined();
+            vi.stubEnv('NODE_ENV', 'production');
+            vi.stubEnv('BUILD_ENV', '');
+            expect(connected()).toBeUndefined();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('rejects action validation and execution before touching the local operation or sync queue', async () => {
+        const operationContext = vi.fn();
+        const provider = createZoteroDataProvider({ source: 'provider', operationContext });
+        const payload = { request_id: 'w', source: 'local', run_id: 'r', action_type: 'create_note', approved: true };
+        await expect(provider.agent_action_validate.handle(payload)).resolves.toMatchObject({
+            type: 'agent_action_validate_response', request_id: 'w', valid: false, error: expect.stringContaining('read-only'),
+        });
+        await expect(provider.agent_action_execute.handle(payload)).resolves.toMatchObject({
+            type: 'agent_action_execute_response', request_id: 'w', success: false, error: expect.stringContaining('read-only'),
+        });
+        expect(operationContext).not.toHaveBeenCalled();
+        expect(handleAgentActionValidateRequest).not.toHaveBeenCalled();
+        expect(handleAgentActionExecuteRequest).not.toHaveBeenCalled();
+        expect(pauseSyncForMutatingRun).not.toHaveBeenCalled();
+        expect(provider.future_write_request).toBeUndefined();
+        expect(provider['constructor']).toBeUndefined();
+    });
+
+    it('still dispatches ordinary Zotero validation, execution and sync pause with the same handlers', async () => {
+        const operation = { owner: 'window', runId: 'r' };
+        const local = createZoteroDataProvider({ source: 'local', operationContext: () => operation });
+        const request = { request_id: 'a', run_id: 'r', action_type: 'create_note' };
+        await local.agent_action_validate.handle(request);
+        await local.agent_action_execute.handle(request);
+        expect(handleAgentActionValidateRequest).toHaveBeenCalledWith({ ...request, operation });
+        expect(handleAgentActionExecuteRequest).toHaveBeenCalledWith({ ...request, operation }, expect.objectContaining({ owner: 'window' }));
+        expect(pauseSyncForMutatingRun).toHaveBeenCalledWith('chat:window:r');
+    });
+
+    it('keeps the library read handlers but never resolves a local chat file', async () => {
+        const provider = createZoteroDataProvider({ source: 'provider' });
+        const request = { request_id: 'd', attachment: { library_id: 1, zotero_key: 'ABC23456' } };
+        expect(provider.item_quick_search_request.handle).toBe(handleItemQuickSearchRequest);
+        for (const name of ['zotero_document_request', 'zotero_view_images_request']) {
+            const external = { ...request, external_file_key: 'local' };
+            await expect(provider[name].handle(external)).resolves.toMatchObject({
+                request_id: 'd', error_code: 'not_found', error: expect.stringContaining('library attachments'),
+            });
+        }
+        expect(handleZoteroDocumentRequest).not.toHaveBeenCalled();
+        expect(handleZoteroViewImagesRequest).not.toHaveBeenCalled();
+        await provider.zotero_document_request.handle(request);
+        expect(handleZoteroDocumentRequest).toHaveBeenCalledWith(request, expect.objectContaining({ responseMode: 'websocket' }));
+    });
+
+    it('keeps even table reads local because opening a table can write repairs', async () => {
+        const run = vi.fn().mockResolvedValue({ ok: true });
+        const waitJob = vi.fn();
+        vi.stubGlobal('Zotero', { Beaver: { libraryOperations: { run }, tableFills: { agent: { waitJob } } } });
+        const provider = createZoteroDataProvider({ source: 'provider' });
+        const request = { event: 'artifact_request', request_id: 't', key: 'u-ABC23456' };
+        const handle = provider.artifact_request.handle;
+        for (const op of ['list', 'read', 'versions', 'create', 'delete', 'trim', 'apply_edit', 'fill_plan', 'fill', 'future']) {
+            await expect(handle({ ...request, op })).resolves.toMatchObject({
+                type: 'artifact_response', request_id: 't', ok: false, error_code: 'unsupported_op',
+            });
+        }
+        await expect(handle({ ...request, op: 'read', operations: [{ op: 'add_rows' }] }))
+            .resolves.toMatchObject({ ok: false, error_code: 'unsupported_op' });
+        await expect(provider.job_wait_request.handle({ request_id: 'j', job_id: 'job', kind: 'table_fill' }))
+            .resolves.toMatchObject({ request_id: 'j', status: 'not_found' });
+        expect(waitJob).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+        const local = createZoteroDataProvider({ source: 'local' });
+        await expect(local.artifact_request.handle({ ...request, op: 'read' })).resolves.toMatchObject({ ok: true });
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+});
 
 describe('createZoteroDataProvider dispatch map', () => {
     it('covers exactly the expected backend data-request events', () => {
@@ -124,5 +222,43 @@ describe('createZoteroDataProvider dispatch map', () => {
         await map.agent_action_execute.handle({ request_id: 'req-1' });
 
         expect(pause).not.toHaveBeenCalled();
+    });
+
+    it('reports a scan read without OCR when the user can change why, with its run', async () => {
+        const read = vi.mocked(handleZoteroDocumentRequest);
+        const onScanReadWithoutOcr = vi.fn();
+        const map = createZoteroDataProvider({
+            operationContext: () => ({ owner: 'window-A', runId: 'run-A' }),
+            onScanReadWithoutOcr,
+        });
+        const request = { request_id: 'r', attachment: { library_id: 1, zotero_key: 'SCAN' } } as any;
+        const scan = { type: 'zotero_document', request_id: 'r', error: 'scan', error_code: 'no_text_layer', total_pages: 12 };
+
+        for (const ocr_reason of ['off', 'not_available'] as const) {
+            read.mockResolvedValueOnce({ ...scan, ocr_reason } as any);
+            await map.zotero_document_request.handle(request);
+        }
+        // Reasons the user can't change, and readable documents, are not reported.
+        for (const ocr_reason of ['too_many_pages', 'failed', undefined]) {
+            read.mockResolvedValueOnce({ ...scan, ocr_reason } as any);
+            await map.zotero_document_request.handle(request);
+        }
+
+        expect(onScanReadWithoutOcr.mock.calls).toEqual([
+            [{ runId: 'run-A', libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 12 }],
+            [{ runId: 'run-A', libraryId: 1, zoteroKey: 'SCAN', reason: 'not_available', pageCount: 12 }],
+        ]);
+    });
+
+    it('records the PDF a read of a paper served, so it matches the attached file', async () => {
+        const read = vi.mocked(handleZoteroDocumentRequest);
+        const onScanReadWithoutOcr = vi.fn();
+        const map = createZoteroDataProvider({ operationContext: () => ({ owner: 'w', runId: 'run-A' }), onScanReadWithoutOcr });
+        read.mockResolvedValueOnce({
+            type: 'zotero_document', request_id: 'r', error: 'scan', error_code: 'no_text_layer', total_pages: 3,
+            ocr_reason: 'off', served_attachment: { attachment_id: '1-PDF', content_kind: 'pdf' },
+        } as any);
+        await map.zotero_document_request.handle({ request_id: 'r', attachment: { library_id: 1, zotero_key: 'PAPER' } } as any);
+        expect(onScanReadWithoutOcr).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 1, zoteroKey: 'PDF' }));
     });
 });

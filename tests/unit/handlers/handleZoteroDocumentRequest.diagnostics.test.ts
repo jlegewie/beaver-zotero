@@ -287,6 +287,13 @@ describe('handleZoteroDocumentRequest attachment diagnostics', () => {
         expect(response).not.toHaveProperty('attachment_diagnostics');
     });
 
+    it('refuses a trashed work before opening any child file', async () => {
+        Zotero.Items.getByLibraryAndKeyAsync = vi.fn().mockResolvedValue({ deleted: true });
+        const response = await handleZoteroDocumentRequest(TEXT_REQUEST);
+        expect(response.error_code).toBe('not_found');
+        expect(resolveToReadableAttachment).not.toHaveBeenCalled();
+    });
+
     it('never attaches diagnostics to error responses', async () => {
         (globalThis as any).Zotero.Items.getByLibraryAndKeyAsync = vi.fn().mockResolvedValue(null);
 

@@ -4,7 +4,8 @@ import { resolveObjectIdReference } from '../../identity/libraryRef';
  * Mirrors the pydantic models SourceAttachment, AnnotationAttachment, NoteAttachment
  */
 
-import type { AttachmentStub, ItemStub } from "../zotero";
+import type { AttachmentStub, ItemStub, ZoteroItemReference } from "../zotero";
+import type { WordSelectionAttachment } from "../../protocol/wordProtocol";
 import type { TableReference } from "../../protocol/artifactProtocol";
 
 // Valid annotation types
@@ -21,6 +22,8 @@ export function isValidAnnotationType(type: string): type is ValidAnnotationType
 export type MessageAttachment =
     | SourceAttachment
     | ItemMetadataAttachment
+    | WordSelectionAttachment
+    | QuoteAttachment
     | AnnotationAttachment
     | NoteAttachment
     | CollectionAttachment
@@ -28,6 +31,31 @@ export type MessageAttachment =
     | SpecialCollectionAttachment
     | TableAttachment
     | ExternalFileAttachment;
+
+/** Combined UTF-8 text limit for all quotes in one chat request. */
+export const MAX_QUOTE_TEXT_BYTES = 64_000;
+
+/** A reader passage is independent of both its source file and any saved annotation. */
+export interface QuoteAttachment extends TextSelection {
+    type: 'quote';
+    quote_id: string;
+    source: ZoteroItemReference & { library_ref: string };
+    content_kind: 'pdf' | 'epub' | 'snapshot';
+    origin: 'manual' | 'automatic';
+    page_label?: string;
+    position?: QuotePosition;
+    attachment?: AttachmentStub;
+    parent_item?: ItemStub;
+}
+
+/** Native Zotero locations. PDF rectangles are already in PDF user space. */
+export type QuotePosition =
+    | { pageIndex: number; rects: number[][]; nextPageRects?: number[][] }
+    | { type: 'FragmentSelector'; conformsTo: string; value: string }
+    | { type: 'CssSelector'; value: string; refinedBy?: TextPosition }
+    | TextPosition;
+
+interface TextPosition { type: 'TextPositionSelector'; start: number; end: number }
 
 export interface TableAttachment {
     type: "table";
@@ -46,16 +74,11 @@ export interface ItemMetadataAttachment extends BaseMessageAttachment {
     item?: ItemStub;
 }
 
-// "source" type attachment (Zotero attachment item)
-export type SourceAttachmentInclude = "none"| "metadata" | "fulltext" | "chunks" | "custom";
+/** A Zotero attachment reference and display metadata. Tools read the file on demand. */
 export interface SourceAttachment extends BaseMessageAttachment {
     type: "source";
     attachment?: AttachmentStub;
     parent_item?: ItemStub;
-    include: SourceAttachmentInclude;
-
-    chunk_ids?: string[]; // UUIDs as strings
-    custom_content?: string;
 }
 
 // "annotation" type attachment (Zotero annotation item)
@@ -297,6 +320,13 @@ export function zoteroReferenceLookupKeys(ref: {
  * reading identity fields off the union directly — external files have none.
  */
 export function messageAttachmentKey(attachment: MessageAttachment): string {
+    if (attachment.type === 'word_selection') {
+        // Quotes have no native handle. Keep their text out of element keys and diagnostics.
+        let hash = 0;
+        for (let i = 0; i < attachment.text.length; i++) hash = Math.imul(hash ^ attachment.text.charCodeAt(i), 16777619);
+        return `word-selection-${hash >>> 0}`;
+    }
+    if (attachment.type === 'quote') return `quote-${attachment.quote_id}`;
     if (attachment.type === 'table') return attachment.reference.key;
     if (isExternalFileAttachment(attachment)) {
         return `ext-${attachment.ext_key}`;
@@ -310,7 +340,7 @@ export function messageAttachmentKey(attachment: MessageAttachment): string {
 
 /** Portable and legacy aliases used to look up an existing attachment. */
 export function messageAttachmentLookupKeys(attachment: MessageAttachment): string[] {
-    if (attachment.type === 'table') return [attachment.reference.key];
+    if (attachment.type === 'table' || attachment.type === 'quote' || attachment.type === 'word_selection') return [messageAttachmentKey(attachment)];
     if (isExternalFileAttachment(attachment)) {
         return [`ext-${attachment.ext_key}`];
     }
@@ -331,6 +361,8 @@ export function messageAttachmentLookupKeys(attachment: MessageAttachment): stri
  */
 function attachmentNamespace(attachment: MessageAttachment): string {
     switch (attachment.type) {
+        case 'word_selection': return 'word_selection';
+        case 'quote': return 'quote';
         case 'collection': return 'collection';
         case 'saved_search': return 'search';
         case 'special_collection': return 'view';
@@ -394,6 +426,12 @@ export function messageAttachmentsHaveSameIdentity(
     left: MessageAttachment,
     right: MessageAttachment,
 ): boolean {
+    if (left.type === 'word_selection' || right.type === 'word_selection') {
+        return left.type === 'word_selection' && right.type === 'word_selection' && left.text === right.text;
+    }
+    if (left.type === 'quote' || right.type === 'quote') {
+        return left.type === 'quote' && right.type === 'quote' && left.quote_id === right.quote_id;
+    }
     if (left.type === 'table' || right.type === 'table') {
         return attachmentNamespace(left) === attachmentNamespace(right)
             && messageAttachmentKey(left) === messageAttachmentKey(right);

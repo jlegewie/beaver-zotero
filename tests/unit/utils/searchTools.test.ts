@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { searchItemsByMetadata } from "../../../react/utils/searchTools";
+import {
+    searchItemIDsByMetadataInLibraries,
+    searchItemsByMetadata,
+} from "../../../react/utils/searchTools";
 
 type Condition = [condition: string, operator: string, value?: string];
 
@@ -152,5 +155,73 @@ describe("searchItemsByMetadata", () => {
             "is",
             expect.anything(),
         ]);
+    });
+});
+
+describe("searchItemIDsByMetadataInLibraries", () => {
+    const executedSearches: Array<{ conditions: Condition[] }> = [];
+
+    beforeEach(() => {
+        executedSearches.length = 0;
+
+        class MockSearch {
+            conditions: Condition[] = [];
+
+            addCondition(condition: string, operator: string, value?: string) {
+                this.conditions.push([condition, operator, value]);
+            }
+
+            clone(): MockSearch {
+                // Zotero's clone() throws for a search without a library.
+                throw new Error("libraryID not provided");
+            }
+
+            async search(): Promise<number[]> {
+                executedSearches.push(this);
+                const tag = this.conditions.find(([condition]) => condition === "tag")?.[2];
+                if (tag === "policing") return [10, 4];
+                if (tag === "education") return [7, 4, 1];
+                return [9, 404, 5, 3, 1, 4];
+            }
+        }
+
+        (globalThis as any).Zotero.Search = MockSearch;
+        (globalThis as any).Zotero.Items = {
+            // Item n lives in library n % 3; 404 is unknown to Zotero.
+            getLibraryAndKeyFromID: vi.fn((id: number) =>
+                id === 404 ? false : { libraryID: id % 3, key: `K${id}` }),
+        };
+    });
+
+    it("runs one search without a library condition and splits its matches by library", async () => {
+        const idsByLibrary = await searchItemIDsByMetadataInLibraries([1, 2], {
+            title_query: "schools",
+        });
+
+        expect(executedSearches).toHaveLength(1);
+        expect(executedSearches[0].conditions).toEqual([
+            ["title", "contains", "schools"],
+            ["itemType", "isNot", "attachment"],
+            ["itemType", "isNot", "note"],
+            ["itemType", "isNot", "annotation"],
+        ]);
+        // Ascending per library; library 0's item 9 and 3 and the unknown 404
+        // are not requested.
+        expect(idsByLibrary).toEqual(new Map([
+            [1, [1, 4]],
+            [2, [5]],
+        ]));
+    });
+
+    it("ORs tags with one search per tag across all libraries", async () => {
+        const idsByLibrary = await searchItemIDsByMetadataInLibraries([1], {
+            tags: ["policing", "education", "policing"],
+        });
+
+        expect(executedSearches.map((search) => search.conditions.at(-1))).toEqual([
+            ["tag", "is", "policing"],
+            ["tag", "is", "education"],
+        ]);
+        expect(idsByLibrary).toEqual(new Map([[1, [1, 4, 7, 10]]]));
     });
 });

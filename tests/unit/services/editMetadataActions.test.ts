@@ -23,6 +23,7 @@ vi.mock('../../../src/utils/libraryMessages', () => ({
 }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     resolveFieldForItemType,
+    getCreatorTypeInfo: () => ({ primary: 'author', valid: ['author'] }),
     canSetField: () => true,
     sanitizeCreators: (creators: unknown) => creators,
 }));
@@ -32,6 +33,7 @@ import {
     undoEditMetadataAction,
 } from '../../../src/services/manualActions/editMetadataActions';
 import {
+    validateCreators,
     executeEditMetadataAction as executeOverSocket,
     validateEditMetadataAction as validateOverSocket,
 } from '../../../src/services/agentDataProvider/actions/editMetadata';
@@ -89,6 +91,31 @@ describe('edit_metadata manual actions with wrong-type field labels', () => {
         expect(result.applied_edits).toEqual([
             { field: 'institution', applied_value: 'MIT', old_value: 'Old Press' },
         ]);
+    });
+
+    it('refuses Undo before looking up an excluded item, including a confirmed overwrite', async () => {
+        excluded.add(1);
+        try {
+            await expect(undoEditMetadataAction(makeAction(), true)).rejects.toMatchObject({ code: 'library_not_searchable' });
+            expect(resolveItemReference).not.toHaveBeenCalled();
+        } finally {
+            excluded.clear();
+        }
+    });
+
+    it('leaves the cached item untouched if access changes during lookup', async () => {
+        const item = makeDocumentItem({ publisher: 'MIT' });
+        resolveItemReference.mockImplementationOnce(async () => {
+            excluded.add(1);
+            return { status: 'found', item };
+        });
+        try {
+            await expect(undoEditMetadataAction(makeAction())).rejects.toMatchObject({ code: 'library_not_searchable' });
+            expect(item.setField).not.toHaveBeenCalled();
+            expect(item.saveTx).not.toHaveBeenCalled();
+        } finally {
+            excluded.clear();
+        }
     });
 
     it('reverts an edit stored under a wrong-type label', async () => {
@@ -233,15 +260,42 @@ describe('applying a stored edit_metadata proposal later', () => {
 
     it('restores the item in memory when the save fails, so a later save cannot persist the edit', async () => {
         const fields: Record<string, string> = { title: 'Original' };
-        const item = makeDocumentItem(fields);
+        const original = [{ creatorTypeID: 1, lastName: 'Original' }];
+        const creators = [{ creatorType: 'author', lastName: 'Proposed' }];
+        const item = Object.assign(makeDocumentItem(fields), {
+            getCreators: () => original,
+            setCreators: vi.fn(),
+        });
         item.saveTx.mockRejectedValueOnce(new Error('database is locked'));
         resolveItemReference.mockResolvedValue({ status: 'found', item });
 
         await expect(executeEditMetadataAction(proposal([
             { field: 'title', old_value: 'Original', new_value: 'Proposed' },
-        ]))).rejects.toMatchObject({ code: 'save_failed' });
+        ], { creators }))).rejects.toMatchObject({ code: 'save_failed' });
+        expect(item.setCreators.mock.calls).toEqual([[creators], [original]]);
         expect(fields.title).toBe('Original');
     });
+});
+
+it('rejects mixed personal and organization names and incompatible roles before applying creators', () => {
+    vi.stubGlobal('Zotero', {
+        CreatorTypes: { getID: () => 2, isValidForItemType: () => false },
+        ItemTypes: { getName: () => 'document' },
+    });
+    try {
+        expect(validateCreators({ itemTypeID: 7 } as Zotero.Item, [
+            { creatorType: 'author', name: 'Institute', lastName: 'Smith' },
+            { creatorType: 'director', lastName: 'Smith' },
+        ])).toMatchObject({
+            valid: false,
+            errors: [
+                { index: 0, error_code: 'invalid_structure' },
+                { index: 1, error_code: 'invalid_creator_type' },
+            ],
+        });
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });
 
 describe('an edit_metadata applied over the socket', () => {
@@ -279,6 +333,29 @@ describe('an edit_metadata applied over the socket', () => {
 
         expect(response).toMatchObject({ success: false, error_code: 'edit_failed' });
         expect(response.result_data).toBeUndefined();
+    });
+
+    it.each([
+        ['Error(s) encountered during statement execution: disk I/O error [QUERY: UPDATE itemDataValues] [PARAMS: Proposed]', 'zotero_database_error', 'disk I/O error'],
+        ['database is locked', 'save_failed', 'Failed to save item: Error: database is locked'],
+    ])('reports the save failure %s and restores the item', async (message, error_code, error) => {
+        const fields: Record<string, string> = { title: 'Original' };
+        const item = makeDocumentItem(fields);
+        item.saveTx.mockRejectedValueOnce(new Error(message));
+        resolveItemReference.mockResolvedValue({ status: 'found', item });
+
+        const response = await execute([{ field: 'title', new_value: 'Proposed' }]);
+
+        expect(response).toMatchObject({ success: false, error_code, error });
+        expect(item.setField).toHaveBeenLastCalledWith('title', 'Original');
+    });
+
+    it('reports a database failure while resolving the item', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('Error: database disk image is malformed [QUERY: SELECT itemID]'));
+
+        expect(await execute([{ field: 'title', new_value: 'Proposed' }])).toMatchObject({
+            success: false, error_code: 'zotero_database_error', error: 'database disk image is malformed',
+        });
     });
 });
 
@@ -332,5 +409,20 @@ describe('validating an edit_metadata over the socket', () => {
 
         expect(response.valid).toBe(true);
         expect(response.current_value).toEqual({ title: 'Full Text PDF' });
+    });
+
+    it('reports a database failure while resolving the item without SQL', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('disk I/O error [QUERY: SELECT itemID] [PARAMS: ATTA2345]'));
+
+        expect(await validate()).toEqual({
+            type: 'agent_action_validate_response', request_id: 'r1', valid: false,
+            error: 'disk I/O error', error_code: 'zotero_database_error', preference: 'always_ask',
+        });
+    });
+
+    it('leaves other lookup failures to the request handler', async () => {
+        resolveItemReference.mockRejectedValueOnce(new Error('database is locked'));
+
+        await expect(validate()).rejects.toThrow('database is locked');
     });
 });

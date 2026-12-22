@@ -22,10 +22,11 @@ import {
     isPinPending,
     EMPTY_THREAD_VIEW,
 } from '../atoms/threadList';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
+import { withActiveChats } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from './useChatAttention';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
 /** Stable identity for "no rows", so the memos below are not invalidated per render. */
@@ -42,6 +43,12 @@ export interface UseThreadHistoryOptions {
      * question, so it uses its own loader and partitions client-side.
      */
     filter?: ThreadItemFilter | null;
+    /**
+     * Whether to load chats from the server: always, or only for a search or
+     * an item filter (`'narrowed'`, while the surface browses its tables; a
+     * narrowed list shows both). The filter's library is checked either way.
+     */
+    enabled?: boolean | 'narrowed';
     /** Called when the filter's library is no longer searchable, so the caller can drop it. */
     onFilterUnavailable?: () => void;
 }
@@ -67,6 +74,8 @@ export interface ThreadHistory {
     rows: ThreadData[];
     /** The rows on screen: pinned group plus date groups. */
     visibleRows: ThreadData[];
+    /** Chats counted by the header, including those beyond the loaded pages. */
+    attentionIds: string[];
     /** Whether the Pinned group is shown. Off while searching or filtering by item. */
     showPinnedGroup: boolean;
     /** Pinned chats; empty when the group is not shown. */
@@ -91,38 +100,24 @@ export interface ThreadHistory {
  * Scoped to the current Zotero profile unless the user opted into showing all
  * instances (`showAllThreadInstancesAtom`).
  */
-export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThreadHistoryOptions = {}): ThreadHistory {
-    const surfaceWindow = useSurfaceWindow();
+export function useThreadHistory({ filter = null, onFilterUnavailable, enabled = true }: UseThreadHistoryOptions = {}): ThreadHistory {
     const user = useAtomValue(userAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const showAllInstances = useAtomValue(showAllThreadInstancesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const entities = useAtomValue(threadEntitiesAtom);
     const views = useAtomValue(threadViewsAtom);
-    const pinsPending = useAtomValue(pinsPendingAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadMoreThreads = useSetAtom(loadMoreThreadsAtom);
     const loadPinned = useSetAtom(loadPinnedThreadsAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
-    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
-    const loadThread = useSetAtom(loadThreadAtom);
+    const attention = useChatAttention();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Read live — the Zotero account id can appear or disappear when the user
-    // logs in or out without this hook's host remounting. Memoized on its
-    // values because the helper returns a fresh object each call.
-    const liveInstance = currentZoteroInstanceRef();
-    const instanceUserId = liveInstance?.zoteroUserId ?? null;
-    const instanceLocalId = liveInstance?.zoteroLocalId ?? null;
-    const instanceRef = useMemo<ThreadInstanceRef | null>(
-        () => (instanceUserId === null && instanceLocalId === null
-            ? null
-            : { zoteroUserId: instanceUserId, zoteroLocalId: instanceLocalId }),
-        [instanceUserId, instanceLocalId]
-    );
+    const instanceRef: ThreadInstanceRef | null = useZoteroInstanceRef();
     const scope = showAllInstances ? undefined : (instanceRef ?? undefined);
 
     // Which view this render is showing. Search, item filter and instance scope
@@ -134,8 +129,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
             : ''),
         [user, activeQuery, showAllInstances, instanceRef, filter]
     );
-    const view = views.get(viewKey) ?? EMPTY_THREAD_VIEW;
+    useEffect(() => {
+        if (viewKey) return Zotero.Beaver.threads.retainView(viewKey);
+    }, [viewKey]);
+    // The filter can outlive a scope change, including while a retry is in flight.
+    const filterAllowed = !filter || searchableLibraryIds.includes(filter.libraryId);
+    const view = (filterAllowed && views.get(viewKey)) || EMPTY_THREAD_VIEW;
     const isLoading = view.status === 'loading';
+    const loads = enabled === true || (enabled === 'narrowed' && (!!activeQuery || !!filter));
 
     // Load this view. Item-filtered mode uses its own loader; both merge into
     // the same entity store.
@@ -144,13 +145,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         if (filter) {
             // Exclusions can change (Beaver Preferences) while the view is open,
             // so re-check at load time instead of trusting a stale atom.
-            if (!searchableLibraryIds.includes(filter.libraryId)) {
+            if (!filterAllowed) {
                 onFilterUnavailable?.();
                 return;
             }
-            loadByItem({ key: viewKey, filter });
+            if (loads) loadByItem({ key: viewKey, filter });
             return;
         }
+        if (!loads) return;
         loadPage({
             key: viewKey,
             query: activeQuery,
@@ -158,7 +160,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
             // Only a scoped first page can report how many threads scoping hides.
             includeOtherCount: scope !== undefined,
         });
-    }, [user, viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
+    }, [user, loads, viewKey, filter, activeQuery, scope, filterAllowed, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
 
     // Pinned chats reach further back than the paginated window, so they are
     // a second discovery query into the same view. A search shows only its
@@ -166,9 +168,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     // the group.
     const showPinnedGroup = !activeQuery && !filter;
     useEffect(() => {
-        if (!user || !showPinnedGroup) return;
+        if (!user || enabled !== true || !showPinnedGroup) return;
         loadPinned({ key: viewKey, scope });
-    }, [user, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
+    }, [user, enabled, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
 
     // Debounced search
     useEffect(() => {
@@ -182,16 +184,16 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
 
     /** Reloads the current view from the server, ignoring its freshness. */
     const reload = useCallback(() => {
-        if (!user) return;
+        if (!user || !filterAllowed) return;
         if (filter) {
             loadByItem({ key: viewKey, filter, force: true });
             return;
         }
         loadPage({ key: viewKey, query: activeQuery, scope, includeOtherCount: scope !== undefined, force: true });
         if (showPinnedGroup) loadPinned({ key: viewKey, scope, force: true });
-    }, [user, filter, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
+    }, [user, filter, filterAllowed, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
 
-    useChatReconnect(reload, !!view.error);
+    useChatReconnect(reload, loads && !!view.error);
 
     const submitSearch = useCallback(() => {
         if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -204,8 +206,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     }, [searchQuery, activeQuery, reload]);
 
     const loadMore = useCallback(() => {
+        if (filter) return; // Item matches are unpaginated.
         loadMoreThreads({ key: viewKey, query: activeQuery, scope });
-    }, [loadMoreThreads, viewKey, activeQuery, scope]);
+    }, [loadMoreThreads, filter, viewKey, activeQuery, scope]);
 
     /** The view's rows, newest first, with dead ids dropped. */
     const rows = useMemo(() => resolveThreadView(view, entities), [view, entities]);
@@ -233,10 +236,66 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         () => (showPinnedGroup ? selectPinnedThreads(entities, scope) : EMPTY_THREADS),
         [showPinnedGroup, entities, scope]
     );
-    const groups = useMemo(
-        () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
-        [showPinnedGroup, visibleRows]
-    );
+    // The unfiltered list also takes the chats responding or waiting on the
+    // user that this view's pages have not returned (e.g. an older chat opened
+    // from a search), so every active chat has a row.
+    const groups = useMemo(() => {
+        if (!showPinnedGroup) return groupThreadsByDate(visibleRows);
+        const rows = withActiveChats(visibleRows, [...attention.needsInput, ...attention.responding]);
+        return groupThreadsByDate(rows.filter(t => !t.isPinned));
+    }, [showPinnedGroup, visibleRows, attention]);
+
+    const { selectThread, togglePin, deleteThread, isPinPending: isPinPendingFor } = useChatRowActions(viewKey);
+
+    return {
+        searchQuery,
+        setSearchQuery,
+        activeQuery,
+        submitSearch,
+        isLoading,
+        view,
+        viewKey,
+        loadMore,
+        reload,
+        instanceRef,
+        scope,
+        rows,
+        visibleRows,
+        attentionIds: attention.attentionIds,
+        showPinnedGroup,
+        pinnedThreads,
+        groups,
+        currentThreadId,
+        isPinPending: isPinPendingFor,
+        selectThread,
+        togglePin,
+        renameThread: renameThreadAction,
+        deleteThread,
+    };
+}
+
+/** What a chat row does: open, pin, rename and delete the chat. */
+export interface ChatRowActions {
+    /** Opens the chat. Resolves to whether it is now the open chat. */
+    selectThread: (thread: ThreadData) => Promise<boolean>;
+    togglePin: (thread: ThreadData) => void;
+    renameThread: (threadId: string, name: string) => Promise<void>;
+    /** Confirms with the user, then deletes. */
+    deleteThread: (threadId: string) => Promise<void>;
+    isPinPending: (threadId: string) => boolean;
+}
+
+/**
+ * The chat row actions of a history surface. `viewKey` is the view the rows
+ * come from, so an unpin keeps its row in that view.
+ */
+export function useChatRowActions(viewKey: string | undefined): ChatRowActions {
+    const surfaceWindow = useSurfaceWindow();
+    const user = useAtomValue(userAtom);
+    const currentThreadId = useAtomValue(currentThreadIdAtom);
+    const pinsPending = useAtomValue(pinsPendingAtom);
+    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
+    const loadThread = useSetAtom(loadThreadAtom);
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
@@ -273,28 +332,5 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         [pinsPending]
     );
 
-    return {
-        searchQuery,
-        setSearchQuery,
-        activeQuery,
-        submitSearch,
-        isLoading,
-        view,
-        viewKey,
-        loadMore,
-        reload,
-        instanceRef,
-        scope,
-        rows,
-        visibleRows,
-        showPinnedGroup,
-        pinnedThreads,
-        groups,
-        currentThreadId,
-        isPinPending: isPinPendingFor,
-        selectThread,
-        togglePin,
-        renameThread: renameThreadAction,
-        deleteThread,
-    };
+    return { selectThread, togglePin, renameThread: renameThreadAction, deleteThread, isPinPending: isPinPendingFor };
 }

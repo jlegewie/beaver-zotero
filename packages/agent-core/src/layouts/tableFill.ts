@@ -15,6 +15,7 @@ import {
     isFillableColumn,
     isExtractionColumn,
     isStale,
+    isTitleAbstractOnly,
     rowInScope,
     type Cell,
     type Column,
@@ -62,6 +63,10 @@ export const ROW_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
     is_linked_url: "The attachment is a link, not a file.",
     encrypted: "The PDF is password-protected.",
     no_text_layer: "The PDF has no text layer. It may be a scan.",
+    ocr_off:
+        "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files.",
+    ocr_unavailable: "This scanned PDF can't be read: OCR is not available for it.",
+    ocr_failed: "OCR could not read this scanned PDF. Try again later.",
     empty_document: NO_READABLE_TEXT,
     empty_text: NO_READABLE_TEXT,
     invalid_pdf: "The PDF is damaged and cannot be opened.",
@@ -400,6 +405,27 @@ export function rereadRows(
             );
         })
         .map((planned) => planned.row);
+}
+
+/**
+ * Whether an item row was filled without a document and a fill has a
+ * question of it to answer: it names none, a question is not the user's, and
+ * a question cell holds a filler answer read from its title and abstract (or
+ * the user's correction of one), or its last fill failed for having nothing
+ * to read. A readable document attached to its item since is what a fill
+ * would now read it from.
+ */
+export function filledWithoutDocument(
+    row: Row,
+    fillable: readonly Column[],
+): boolean {
+    if (row.ref?.kind !== "item" || row.documents?.length) return false;
+    if (!fillable.some((column) => !isUserCell(row.cells[column.id]))) return false;
+    if (row.failure?.code === NO_SOURCE) return true;
+    return fillable.some((column) => {
+        const cell = row.cells[column.id];
+        return isTitleAbstractOnly(cell) || isTitleAbstractOnly(cell?.replaced);
+    });
 }
 
 /**

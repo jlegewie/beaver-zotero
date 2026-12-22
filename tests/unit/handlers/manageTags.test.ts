@@ -102,6 +102,48 @@ beforeEach(() => {
 
 
 describe('validateManageTagsAction', () => {
+    const rename = (name: string, new_name: string) => validateManageTagsAction({
+        event: 'agent_action_validate', request_id: 'validate', action_type: 'manage_tags',
+        action_data: { action: 'rename', name, new_name },
+    });
+
+    function failLookup(lookup: string, failure: Error) {
+        okLibrary();
+        if (lookup === 'source') {
+            Zot.Tags.getID.mockReturnValue(false);
+            Zot.Tags.init.mockRejectedValueOnce(failure);
+        } else {
+            Zot.Tags.getID.mockReturnValue(7);
+            Zot.Tags.getTagItems.mockRejectedValueOnce(failure);
+        }
+    }
+
+    it.each(['source', 'target'])('reports a database failure during %s lookup without names or SQL', async lookup => {
+        const failure = new Error('Error(s) encountered during statement execution: disk I/O error [QUERY: SELECT 1] [PARAMS: 2] [ERROR: disk I/O error]');
+        failLookup(lookup, failure);
+        expect(await rename('old', 'new')).toEqual({
+            type: 'agent_action_validate_response', request_id: 'validate', valid: false,
+            error_code: 'zotero_database_error', error: 'disk I/O error', preference: 'always_ask',
+        });
+    });
+
+    it.each(['source', 'target'])('ignores SQLite wording in the %s name when lookup fails', async lookup => {
+        failLookup(lookup, new Error('database is locked'));
+        const name = 'disk I/O error';
+        const result = lookup === 'source' ? await rename(name, 'new') : await rename('old', name);
+        expect(result).toMatchObject({ valid: false, error_code: 'validation_failed' });
+        expect(result.error).toContain(`tag '${name}' in library 'My Library': Error: database is locked`);
+    });
+
+    it('keeps a missing preview count non-fatal', async () => {
+        okLibrary();
+        Zot.Tags.getID.mockReturnValueOnce(7).mockReturnValue(false);
+        Zot.Tags.getTagItems.mockRejectedValueOnce(new Error('disk I/O error'));
+        const result = await rename('old', 'new');
+        expect(result.valid).toBe(true);
+        expect(result.current_value).not.toHaveProperty('item_count');
+    });
+
     it('rejects empty tag name', async () => {
         const resp = await validateManageTagsAction({
             event: 'agent_action_validate',
@@ -231,6 +273,24 @@ describe('validateManageTagsAction', () => {
         } as any);
         expect(resp.valid).toBe(true);
         expect(resp.current_value?.item_count).toBe(0);
+    });
+
+    it.each(['delete', 'rename'])('refuses to %s the tag that marks Beaver tables', async (action) => {
+        okLibrary();
+        Zot.Tags.getID.mockReturnValue(42);
+        Zot.Tags.getTagItems.mockResolvedValue([100]);
+
+        const resp = await validateManageTagsAction({
+            event: 'agent_action_validate',
+            request_id: 'r-table',
+            action_type: 'manage_tags',
+            action_data: { action, name: 'beaver-table', ...(action === 'rename' ? { new_name: 'tables' } : {}) },
+        } as any);
+        expect(resp).toMatchObject({
+            valid: false,
+            error_code: 'protected_tag',
+            error: "'beaver-table' marks Beaver's research tables, so it cannot be renamed or deleted. Leave this tag as it is.",
+        });
     });
 
     it('rejects rename with empty new_name', async () => {
@@ -485,6 +545,28 @@ describe('validateManageTagsAction', () => {
 describe('executeManageTagsAction', () => {
     const ctx: any = { signal: { aborted: false }, timeoutSeconds: 25, startTime: Date.now() };
 
+    const rename = (name: string) => executeManageTagsAction({
+        event: 'agent_action_execute', request_id: 'execute', action_type: 'manage_tags',
+        action_data: { action: 'rename', name, new_name: 'new', library_id: 1 },
+    }, ctx);
+
+    it.each([
+        ['Error: database disk image is malformed [PARAMS: 7]', 'zotero_database_error', 'database disk image is malformed'],
+        ["Tag 'disk I/O error' not found", 'execution_failed', "Tag 'disk I/O error' not found"],
+        ['disk I/O error while reading a file', 'execution_failed', 'disk I/O error while reading a file'],
+    ])('reports the actual rename failure for %s', async (message, error_code, error) => {
+        Zot.Tags.getID.mockReturnValueOnce(7).mockReturnValue(false);
+        Zot.Tags.rename.mockRejectedValueOnce(new Error(message));
+        expect(await rename('disk I/O error')).toMatchObject({ success: false, error, error_code });
+        expect(Zot.Tags.rename).toHaveBeenCalledExactlyOnceWith(1, 'disk I/O error', 'new');
+    });
+
+    it('keeps a failed snapshot non-fatal when the rename succeeds', async () => {
+        Zot.Tags.getID.mockReturnValueOnce(7).mockReturnValue(false);
+        Zot.Tags.getTagItems.mockRejectedValueOnce(new Error('disk I/O error'));
+        expect(await rename('old')).toMatchObject({ success: true, result_data: { affected_item_ids: [] } });
+    });
+
     it('re-snapshots and returns affected_item_ids + old_color + is_merge in result_data (rename, no merge)', async () => {
         // tagID for source, no existing target → no merge
         Zot.Tags.getID.mockImplementation((n: string) => (n === 'old' ? 7 : false));
@@ -522,6 +604,21 @@ describe('executeManageTagsAction', () => {
         } as any, ctx);
         expect(resp.success).toBe(true);
         expect(resp.result_data?.is_merge).toBe(true);
+    });
+
+    it('refuses a saved proposal that deletes the tag marking Beaver tables', async () => {
+        Zot.Tags.getID.mockReturnValue(11);
+        Zot.Tags.getTagItems.mockResolvedValue([42]);
+
+        const resp = await executeManageTagsAction({
+            event: 'agent_action_execute',
+            request_id: 'e-table',
+            action_type: 'manage_tags',
+            action_data: { action: 'delete', name: 'beaver-table', library_id: 1 },
+        } as any, ctx);
+        expect(resp.success).toBe(false);
+        expect(resp.error_code).toBe('protected_tag');
+        expect(Zot.Tags.removeFromLibrary).not.toHaveBeenCalled();
     });
 
     it('calls Zotero.Tags.removeFromLibrary for delete and returns snapshot', async () => {

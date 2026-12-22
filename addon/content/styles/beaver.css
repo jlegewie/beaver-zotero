@@ -212,38 +212,167 @@
     pointer-events: auto;
 }
 
-/* Run status popup: the open thread's run, in the corner of the main window
- * while the sidebar is closed (react/components/runStatusPopup). Sits inside
- * #beaver-pane-floating-popup, under any message popups. */
+/* Run status popup: the shown chat's run and the other chats' cards, stacked
+ * in the corner of the main window while the sidebar is closed
+ * (react/components/runStatusPopup). Sits inside #beaver-pane-floating-popup,
+ * under any message popups. The quick prompt's composer, while open, is its
+ * front card. */
 .beaver-run-status-popup {
+    --beaver-stack-step: 8px;
     position: relative;
     align-self: flex-end;
     width: 324px;
     max-width: 100%;
     margin: 0 4px 12px 0;
-    /* Room above the card for the layers that stand for other threads. */
-    padding-top: calc(var(--beaver-run-status-stack, 0) * 6px);
+    /* Room above the front card for the edges of the cards behind it. */
+    padding-top: calc(var(--beaver-run-status-stack, 0) * var(--beaver-stack-step));
+    transition: padding-top 150ms ease;
 }
 
 .beaver-run-status-popup[data-stack-depth="1"] { --beaver-run-status-stack: 1; }
 .beaver-run-status-popup[data-stack-depth="2"] { --beaver-run-status-stack: 2; }
 
-/* One sliver per further thread, narrower and higher the further back it is. */
+/* The composer as the front card: the stack sets its width and margins. */
+.beaver-run-status-popup > .beaver-quick-prompt {
+    width: 100%;
+    margin: 0;
+    z-index: 1;
+}
+
+/* The edges: one button, under the front card. Doubled selector: the
+ * pane-wide button reset outranks a single class. */
+.beaver-run-status-popup .beaver-run-status-popup__stack-toggle {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(var(--beaver-run-status-stack, 0) * var(--beaver-stack-step) + 8px);
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    z-index: 0;
+    appearance: none;
+}
+
+.beaver-run-status-popup__stack-toggle:focus-visible {
+    outline: none;
+}
+
+.beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+    border-color: var(--accent-blue);
+}
+
+/* One edge per card behind, narrower and higher the further back it is. Each
+ * reaches down under the front card, so only its top shows. */
 .beaver-run-status-popup__layer {
     position: absolute;
-    top: calc((var(--beaver-run-status-stack, 0) - var(--beaver-stack-depth)) * 6px);
-    left: calc(var(--beaver-stack-depth) * 10px);
-    right: calc(var(--beaver-stack-depth) * 10px);
-    height: 16px;
+    top: calc((var(--beaver-run-status-stack, 0) - var(--beaver-stack-depth)) * var(--beaver-stack-step));
+    left: calc(var(--beaver-stack-depth) * 8px);
+    right: calc(var(--beaver-stack-depth) * 8px);
+    height: 24px;
+    box-sizing: border-box;
     border: 1px solid var(--beaver-border-strong);
-    border-bottom: 0;
-    border-radius: 12px 12px 0 0;
+    border-radius: 12px;
     background: var(--beaver-surface-overlay);
-    opacity: calc(1 - var(--beaver-stack-depth) * 0.3);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    transition: transform 150ms ease, border-color 120ms ease;
+}
+
+/* Pointing at the edges spreads them: they fan the stack out when clicked. */
+.beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer,
+.beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+    transform: translateY(calc(var(--beaver-stack-depth) * -3px));
+}
+
+.beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer {
+    border-color: var(--fill-tertiary);
+}
+
+/* A chat behind the front card waits on the user: a badge on the top edge. */
+.beaver-run-status-popup__layer .thread-attention-dot {
+    position: absolute;
+    top: -4px;
+    right: 16px;
+    box-shadow: 0 0 0 2px var(--beaver-surface-overlay);
+}
+
+/* The fanned-out stack: the other cards above the front card, and chips for
+ * the chats it does not draw. Scrolls only in a window too short for it. */
+.beaver-run-status-popup--expanded {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 2px 0 2px;
+    max-height: calc(80vh - 12px);
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+/* The column scrolls rather than squeezing its cards, which clip what overflows them. */
+.beaver-run-status-popup--expanded > * {
+    flex-shrink: 0;
+}
+
+.beaver-run-status-popup__stack-head,
+.beaver-run-status-popup__stack-chips {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.beaver-run-status-popup__stack-head > span,
+.beaver-run-status-popup .beaver-run-status-popup__stack-less,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border: 1px solid var(--beaver-border-strong);
+    border-radius: 999px;
+    background: var(--beaver-surface-overlay);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: var(--fill-secondary);
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip {
+    cursor: pointer;
+    appearance: none;
+    margin: 0;
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less:hover,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip:hover {
+    border-color: var(--fill-tertiary);
+    color: var(--fill-primary);
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less:focus-visible,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-run-status-popup,
+    .beaver-run-status-popup__layer {
+        transition: none;
+    }
+    .beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer,
+    .beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+        transform: none;
+    }
 }
 
 .beaver-run-status-popup__card {
     position: relative;
+    z-index: 1;
     box-sizing: border-box;
     overflow: hidden;
     border: 1px solid var(--beaver-border-strong);
@@ -341,6 +470,24 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* A detail in words (what the card waits on, how it ended) takes up to two
+ * lines, so the part naming the thing is not the part cut off. */
+.beaver-run-status-popup__detail-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+/* An error's message, under the header and in line with its text. */
+.beaver-run-status-popup__error-body {
+    padding-left: 30px;
+    font-size: 0.875rem;
+    line-height: 18px;
 }
 
 .beaver-run-status-popup__error-preview {
@@ -670,6 +817,72 @@
 .beaver-run-status-tip__preview-card {
     width: 324px;
     cursor: default;
+}
+
+.beaver-draft-tip__inline {
+    vertical-align: -0.05em;
+    width: 1em;
+    height: 1em;
+}
+
+.beaver-draft-tip {
+    padding: 4px;
+    background: var(--fill-senary);
+    border: 1px solid var(--beaver-border-subtle);
+    border-radius: 8px;
+}
+
+.beaver-draft-tip__row {
+    padding: 3px 8px;
+    font-size: 0.95rem;
+    line-height: 1.2;
+    border-radius: 5px;
+}
+
+.beaver-draft-tip__label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 0 auto;
+    max-width: 8rem;
+    color: var(--fill-primary);
+    color: color-mix(in srgb, var(--fill-primary) 58%, var(--accent-blue));
+}
+
+.beaver-draft-tip__label::before {
+    content: '';
+    flex: 1;
+    min-width: 12px;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .beaver-draft-tip__reply {
+        animation: beaver-draft-highlight 1.8s ease-in-out 350ms backwards;
+    }
+
+    .beaver-draft-tip .history-row-markers {
+        animation: beaver-draft-appear 550ms ease-out 750ms backwards;
+    }
+
+    .beaver-draft-tip__label {
+        animation: beaver-draft-label 350ms ease-out 1.1s backwards;
+    }
+}
+
+@keyframes beaver-draft-label {
+    from { opacity: 0; transform: translateX(-5px); }
+}
+
+@keyframes beaver-draft-highlight {
+    40% { background: var(--accent-blue10); color: var(--fill-primary); }
+}
+
+@keyframes beaver-draft-appear {
+    from { opacity: 0; transform: translateY(3px) scale(0.7); }
+    65% { opacity: 1; transform: translateY(0) scale(1.15); }
 }
 
 /* Release-note showcases (react/components/ui/popup/showcases): the corner
@@ -1477,71 +1690,6 @@
     padding-right: 0.2rem;
 }
 
-[id^="beaver-pane-"] .source-remove {
-    /* margin-left: 0.25rem; */
-    /* margin-right: 0.15rem; */
-    padding: 0;
-    background: none;
-    border: none;
-    color: var(--fill-tertiary);
-    cursor: pointer;
-    opacity: 0.6;
-    font-size: 1.1em;
-    display: inline-flex;
-    align-items: center;
-    transition: all 0.2s ease-in-out;
-}
-
-[id^="beaver-pane-"] .source-remove:hover {
-    opacity: 1;
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-    border-radius: 4px;
-}
-
-/* Fixed leading-icon slot for context chips — keeps chip height/width stable when
-   the hover remove "x" overlays the normal icon instead of replacing it. */
-[id^="beaver-pane-"] .chip-icon-slot {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    position: relative;
-}
-
-[id^="beaver-pane-"] .chip-icon-slot-normal,
-[id^="beaver-pane-"] .chip-icon-slot-remove {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: none;
-}
-
-[id^="beaver-pane-"] .chip-icon-slot-remove {
-    position: absolute;
-    inset: 0;
-    margin: 0;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-}
-
-/* CSS :hover on the chip — survives layout reflow under a stationary cursor
-   (React mouseenter/mouseleave does not re-fire when siblings are removed). */
-[id^="beaver-pane-"] .source-button:hover .chip-icon-slot-normal,
-[id^="beaver-pane-"] .chip-icon-slot-remove-open .chip-icon-slot-normal {
-    opacity: 0;
-    visibility: hidden;
-}
-
-[id^="beaver-pane-"] .source-button:hover .chip-icon-slot-remove,
-[id^="beaver-pane-"] .chip-icon-slot-remove-open .chip-icon-slot-remove {
-    opacity: 0.6;
-    visibility: visible;
-    pointer-events: auto;
-}
 
 /* Component: Beaver Chat */
 [id^="beaver-pane-"] .chat-container {
@@ -1611,18 +1759,25 @@
     background-color: var(--beaver-fill-bar);
 }
 
+/* The limit on chats responding at once holds Send. */
+[id^="beaver-pane-"] .capacity-bar {
+    background-color: var(--beaver-fill-bar);
+}
+
 /* High token usage warning. */
 [id^="beaver-pane-"] .high-token-usage-warning-bar {
     background-color: var(--tag-yellow-senary);
     border-bottom: 1px solid var(--fill-quinary);
 }
 
-/* A research table Beaver can only read (own API key, Plus Tools off). */
-[id^="beaver-pane-"] .table-plus-tools-notice.composer-docked-bar {
+/* A research table Beaver can only read (own API key, Plus Tools off), and a
+   scanned PDF OCR didn't read (OCR off, or not in the plan). */
+[id^="beaver-pane-"] .table-plus-tools-notice.composer-docked-bar,
+[id^="beaver-pane-"] .scan-ocr-notice.composer-docked-bar {
     background-color: var(--beaver-fill-bar);
     border-bottom: 1px solid var(--fill-quinary);
 }
-/* On home the notice is the tray under the input (`.feature-credits-home`). */
+/* On home the notice is a tray under the input (`.home-tray`). */
 .beaver-root .table-plus-tools-notice.is-tray {
     flex-direction: row;
     align-items: flex-start;
@@ -1630,7 +1785,8 @@
     padding-top: calc(8px + var(--beaver-radius-card));
     padding-bottom: 8px;
 }
-.beaver-root .table-plus-tools-notice-text {
+.beaver-root .table-plus-tools-notice-text,
+.beaver-root .scan-ocr-notice-text {
     min-width: 0;
     font-size: 0.875rem;
     line-height: 1.45;
@@ -1639,13 +1795,16 @@
 .beaver-root .table-plus-tools-notice.is-tray .table-plus-tools-notice-text {
     padding-top: 2px;
 }
-.beaver-root .table-plus-tools-notice-link {
+.beaver-root .table-plus-tools-notice-link,
+.beaver-root .scan-ocr-notice-link {
     color: var(--fill-secondary);
     text-decoration: underline;
     transition: color 0.2s ease-in-out;
 }
 .beaver-root .table-plus-tools-notice-link:hover,
-.beaver-root .table-plus-tools-notice-link:focus-visible {
+.beaver-root .table-plus-tools-notice-link:focus-visible,
+.beaver-root .scan-ocr-notice-link:hover,
+.beaver-root .scan-ocr-notice-link:focus-visible {
     color: var(--fill-primary);
 }
 
@@ -1877,6 +2036,464 @@
     color: var(--fill-secondary);
 }
 
+/* Item-edit cards (edit_item_tags, edit_item_collections): one card per job.
+   A list of rows divided by hairlines. A target row (a collection, the items
+   that failed) has a chevron, an icon, a name and signed counts, and opens to
+   its items, which sit under its name. A tag card lists its papers at the
+   card's edge, each with its tag changes as chips. Items are the standard
+   item row. Only the +/− signs and counts carry colour. */
+[id^="beaver-pane-"] .item-edits-card {
+    --item-edit-pad: 0.75rem;
+    --item-edit-chevron: 0.75rem;
+    --item-edit-chevron-gap: 0.375rem;
+    --item-edit-icon: 16px;
+    --item-edit-icon-gap: 0.625rem;
+    --item-edit-line: 1.25rem;
+    --item-edit-add: #117a49;
+    --item-edit-remove: #b82a29;
+    --item-edit-warn: #b25e00;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    [id^="beaver-pane-"] .item-edits-card {
+        --item-edit-add: #4cc38a;
+        --item-edit-remove: #f47c7c;
+        --item-edit-warn: #e8a13c;
+    }
+}
+
+[id^="beaver-pane-"] .item-edits-card--inactive {
+    opacity: 0.6;
+}
+
+[id^="beaver-pane-"] .item-edit-rows,
+[id^="beaver-pane-"] .item-edit-items {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+[id^="beaver-pane-"] .item-edit-rows > li + li,
+[id^="beaver-pane-"] .item-edit-rows--nested > li {
+    border-top: 1px solid var(--beaver-border-subtle);
+}
+
+/* Collections under a shared parent sit one step in. */
+[id^="beaver-pane-"] .item-edit-rows--nested {
+    --item-edit-indent: 1rem;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle,
+[id^="beaver-pane-"] .item-edit-target__reveal,
+[id^="beaver-pane-"] .item-edit-link,
+[id^="beaver-pane-"] .item-edit-fold {
+    appearance: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+/* Target rows. The toggle stretches over the whole header, so the row opens
+   from anywhere; the reveal button sits above it. */
+[id^="beaver-pane-"] .item-edit-target__header {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    min-width: 0;
+    padding: 0.375rem var(--item-edit-pad) 0.375rem calc(var(--item-edit-pad) + var(--item-edit-indent, 0px));
+}
+
+[id^="beaver-pane-"] .item-edit-target__header--interactive:hover,
+[id^="beaver-pane-"] .item-edit-fold:hover {
+    background-color: var(--beaver-fill-hover);
+}
+
+[id^="beaver-pane-"] .item-edit-target__chevron {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--item-edit-chevron);
+    height: var(--item-edit-line);
+    margin-right: var(--item-edit-chevron-gap);
+    font-size: 0.75rem;
+    color: var(--fill-secondary);
+    transition: transform 0.12s ease;
+}
+
+[id^="beaver-pane-"] .item-edit-target--open > .item-edit-target__header .item-edit-target__chevron {
+    transform: rotate(90deg);
+}
+
+[id^="beaver-pane-"] .item-edit-target__icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--item-edit-icon);
+    height: var(--item-edit-line);
+    margin-right: var(--item-edit-icon-gap);
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-target--warn .item-edit-target__icon {
+    font-size: 0.95rem;
+    color: var(--item-edit-warn);
+}
+
+[id^="beaver-pane-"] .item-edit-target__main {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-target__line {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    height: var(--item-edit-line);
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle,
+[id^="beaver-pane-"] .item-edit-target__label {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle:focus-visible,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible,
+[id^="beaver-pane-"] .item-edit-link:focus-visible,
+[id^="beaver-pane-"] .item-edit-fold:focus-visible {
+    outline: none;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle:focus-visible::after,
+[id^="beaver-pane-"] .item-edit-fold:focus-visible,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible,
+[id^="beaver-pane-"] .item-edit-link:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-target__name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.925rem;
+    line-height: var(--item-edit-line);
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-target__sub {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-counts {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: var(--item-edit-line);
+    padding-left: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+[id^="beaver-pane-"] .item-edit-add {
+    color: var(--item-edit-add);
+}
+
+[id^="beaver-pane-"] .item-edit-remove {
+    color: var(--item-edit-remove);
+}
+
+/* Reveal a collection: an arrow right after its name on hover or focus,
+   and a labelled link at the foot of the opened row. */
+[id^="beaver-pane-"] .item-edit-target__reveal {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.15rem;
+    height: 1.15rem;
+    border-radius: var(--beaver-radius-sm, 4px);
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
+    opacity: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-target__header:hover .item-edit-target__reveal,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible {
+    opacity: 1;
+}
+
+[id^="beaver-pane-"] .item-edit-target__reveal:hover {
+    color: var(--fill-primary);
+    background-color: var(--beaver-fill-hover);
+}
+
+@media (hover: none) {
+    [id^="beaver-pane-"] .item-edit-target__reveal {
+        opacity: 1;
+    }
+}
+
+[id^="beaver-pane-"] .item-edit-target__panel {
+    padding-bottom: 0.25rem;
+}
+
+/* "Adding" / "Removing", when an opened collection both gains and loses items. */
+[id^="beaver-pane-"] .item-edit-direction {
+    padding: 0.25rem var(--item-edit-pad) 0
+        calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) + var(--item-edit-icon) + var(--item-edit-icon-gap));
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-panel-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0.125rem var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.25rem;
+    border-radius: var(--beaver-radius-sm, 4px);
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-link:hover {
+    color: var(--fill-primary);
+}
+
+/* Item rows: the standard row, its padding set so the icon lands in the
+   right column. The row keeps a 0.125rem margin before its icon. */
+[id^="beaver-pane-"] .item-edit-item > div {
+    padding-left: calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) - 0.125rem);
+    padding-right: var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-item--nested > div {
+    padding-top: 0.3rem;
+    padding-bottom: 0.3rem;
+    padding-left: calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) + var(--item-edit-icon) + var(--item-edit-icon-gap) - 0.125rem);
+}
+
+[id^="beaver-pane-"] .item-edit-reason {
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+    overflow-wrap: anywhere;
+}
+
+/* A tag card's papers start at the card's edge: it has no chevron column. */
+[id^="beaver-pane-"] .item-edits-card--papers .item-edit-item:not(.item-edit-item--nested) > div {
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
+    padding-left: calc(var(--item-edit-pad) - 0.125rem);
+}
+
+/* A paper's tags as one line of text: after a tag icon, or "+ added − removed". */
+[id^="beaver-pane-"] .item-edit-change {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.6rem;
+    min-width: 0;
+    margin-top: 0.1rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-change__icon {
+    flex: none;
+    align-self: center;
+    margin-right: -0.25rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-change__part {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+[id^="beaver-pane-"] .item-edit-change__sign {
+    margin-right: 0.3rem;
+    font-weight: 700;
+}
+
+[id^="beaver-pane-"] .item-edit-change__removed {
+    color: var(--item-edit-remove);
+}
+
+/* A tag card's summary: labelled groups of tag chips ("New", "Existing", "Removed"). */
+[id^="beaver-pane-"] .item-edit-summary {
+    min-width: 0;
+    padding: 0.5rem var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-summary__grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.45rem 0.75rem;
+    margin: 0;
+    font-size: 0.875rem;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__label {
+    margin: 0;
+    line-height: 1.5rem;
+    color: var(--fill-secondary);
+    white-space: nowrap;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0 0.45rem;
+    border-radius: var(--beaver-radius-md, 6px);
+    line-height: 1.5rem;
+    white-space: nowrap;
+    color: var(--fill-primary);
+    background-color: var(--beaver-fill-chip);
+}
+
+[id^="beaver-pane-"] .item-edit-chip__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__tags--removed .item-edit-chip {
+    color: var(--item-edit-remove);
+}
+
+/* A new spelling of a tag the library already has. */
+[id^="beaver-pane-"] .item-edit-chip__warn {
+    flex: none;
+    font-size: 0.85rem;
+    color: var(--item-edit-warn);
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more {
+    appearance: none;
+    margin: 0;
+    border: 0;
+    font: inherit;
+    color: var(--fill-secondary);
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--beaver-border-default);
+    cursor: pointer;
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more:hover {
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--fill-secondary);
+}
+
+/* A shared parent collection, stated once above its children. */
+[id^="beaver-pane-"] .item-edit-parent {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding: 0.375rem var(--item-edit-pad);
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-parent__icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: var(--item-edit-line);
+    margin-right: 0.375rem;
+}
+
+[id^="beaver-pane-"] .item-edit-parent__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.925rem;
+}
+
+/* "Show 41 more items": its chevron in the chevron column. */
+[id^="beaver-pane-"] .item-edit-fold {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 0.3rem var(--item-edit-pad);
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-fold:hover {
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-fold--open .item-edit-target__chevron {
+    transform: rotate(-90deg);
+}
+
+[id^="beaver-pane-"] .item-edits-empty {
+    padding: 0.5rem var(--item-edit-pad);
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .item-edit-target__chevron {
+        transition: none;
+    }
+}
+
 /* The artifact is gone: the reason in grey, nothing to press. */
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-glyph,
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-headline {
@@ -1964,17 +2581,10 @@
 }
 
 /* Each line of a message takes the direction of its first letter, so a
-   Persian or Hebrew line reads right to left beside English ones. A pill is
-   isolated and reads left to right: it sits at the line's start without
-   deciding its direction. */
+   Persian or Hebrew line reads right to left beside English ones. */
 [id^="beaver-pane-"] .user-request-content {
     position: relative;
     unicode-bidi: plaintext;
-}
-
-[id^="beaver-pane-"] .user-request-content .beaver-slash-command {
-    unicode-bidi: isolate;
-    direction: ltr;
 }
 
 /* Content fade effect when text is truncated */
@@ -2055,137 +2665,9 @@
     min-height: 1.5rem;
 }
 
-/* -----------------------------------------------------------
- * Lexical-based rich input (replaces textarea in InputArea)
- * --------------------------------------------------------- */
-
-[id^="beaver-pane-"] .beaver-lexical-root {
-    position: relative;
-    width: 100%;
-}
-
-/* Scroll host around the contenteditable. Carries the height cap + scrolling. */
-[id^="beaver-pane-"] .beaver-lexical-scroll {
-    position: relative;
-    max-height: 12.5em;
-    overflow-y: auto;
-}
-
-/* The contenteditable also carries `.chat-input` (agent-ui-components.css) for
-   its typography, and replaces the height band that rule sets — it grows with
-   its content and lets `.beaver-lexical-scroll` above own the cap. This sheet
-   loads after the package sheets, so these declarations win the tie. */
-[id^="beaver-pane-"] .beaver-lexical-content {
-    min-height: calc(1.25em + 2px);
-    height: auto;
-    max-height: none;
-    white-space: pre-wrap;
-    word-break: break-word;
-    outline: none;
-    user-select: text;
-    -webkit-user-select: text;
-}
-
-/* Reset the Lexical paragraph's default browser margin (1em top/bottom).
-   Without this the first line is pushed ~13px below the editor's top edge,
-   so the absolutely-positioned placeholder (and the slash/source menus that
-   anchor to the editor's bounding rect) sit too high relative to the text. */
-[id^="beaver-pane-"] .beaver-lexical-content p {
-    margin: 0;
-}
-
-/* Placeholder overlay - absolutely positioned and click-through. It sits on
-   the left in every UI direction: the empty paragraph Lexical renders
-   (`dir="auto"`, no letters) starts its caret there. The hint reads in the
-   direction of its own text. */
-[id^="beaver-pane-"] .beaver-lexical-placeholder {
-    position: absolute;
-    top: 1px;
-    left: 0;
-    unicode-bidi: plaintext;
-    pointer-events: none;
+/* Match the native placeholder tone in Zotero. */
+.beaver-root .beaver-lexical-root .beaver-lexical-placeholder {
     color: var(--fill-tertiary);
-    font-size: 13px;
-    line-height: 1.25;
-    user-select: none;
-    -webkit-user-select: none;
-}
-
-[id^="beaver-pane-"] .beaver-lexical-placeholder::before {
-    content: attr(data-placeholder);
-}
-
-[id^="beaver-pane-"] .beaver-lexical-scroll:not([data-placeholder-visible="true"]) .beaver-lexical-placeholder {
-    display: none;
-}
-
-/* Argument-hint ghost text - rendered after a freshly inserted /command pill.
-   It is positioned out of flow so long hints do not resize the composer. */
-[id^="beaver-pane-"] .beaver-lexical-content p[data-argument-hint] {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .beaver-lexical-content p[data-argument-hint]::after {
-    content: attr(data-argument-hint);
-    position: absolute;
-    left: var(--beaver-argument-hint-left, 0);
-    right: 0;
-    top: var(--beaver-argument-hint-top, 0);
-    color: var(--fill-tertiary);
-    overflow: hidden;
-    pointer-events: none;
-    text-overflow: ellipsis;
-    user-select: none;
-    -webkit-user-select: none;
-    white-space: nowrap;
-}
-
-/* Mention pill - uses the same .source-button / .variant-outline styling
-   shared with MessageItemButton so pills feel native. */
-[id^="beaver-pane-"] .beaver-mention-pill {
-    display: inline-flex;
-    align-items: center;
-    vertical-align: middle;
-    margin: 0 1px;
-}
-
-/* Slash-command - editable colored text (behaves like normal text, so it must
-   stay `display: inline`; inline-block breaks caret placement between characters
-   in Gecko). Horizontal padding, background and radius still render inline. */
-[id^="beaver-pane-"] .beaver-slash-command {
-    display: inline;
-    padding: 2px 4px;
-    /* margin: 0 1px; */
-    border-radius: 6px;
-    background-color: var(--tag-blue-quarternary);
-    color: var(--tag-blue-primary);
-    line-height: 1.25;
-    transition: background-color 200ms ease-in-out;
-}
-
-/* In-input pill: clicking it opens the action in the preferences window. */
-[id^="beaver-pane-"] .beaver-slash-command-live {
-    cursor: pointer;
-}
-
-/* Chat-history pill: clicking it opens the action in the preferences window. */
-[id^="beaver-pane-"] .beaver-slash-command-clickable {
-    cursor: pointer;
-}
-
-/* Hover feedback for clickable pills (one step up the tag-blue scale). */
-[id^="beaver-pane-"] .beaver-slash-command-live:hover,
-[id^="beaver-pane-"] .beaver-slash-command-clickable:hover {
-    background-color: var(--tag-blue-tertiary);
-}
-
-/* Pill whose action no longer exists (deleted since the message was sent):
-   greyed out, no click affordance, no hover feedback. */
-[id^="beaver-pane-"] .beaver-slash-command-missing,
-[id^="beaver-pane-"] .beaver-slash-command-missing:hover {
-    background-color: var(--fill-quinary);
-    color: var(--fill-secondary);
-    cursor: default;
 }
 
 
@@ -2488,7 +2970,8 @@
  * turns every such tie in the utility layer's favour into a loss. The classes
  * below are the ones that would have changed, so they stay here where their
  * position relative to the component rules is preserved. Each is annotated with
- * what it ties against; move one only after that tie is gone.
+ * what it ties against. The shared button variants in agent-ui-controls.css
+ * still follow these utilities so their display and type size take precedence.
  * ------------------------------------------------------------------------- */
 
 /* The `display` family, kept whole.
@@ -3020,123 +3503,6 @@
     flex-shrink: 0;
 }
 
-/* Button: Solid variant */
-[id^="beaver-pane-"] .variant-solid {
-    cursor: pointer;
-    border: 1px solid var(--accent-blue);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--accent-blue);
-    color: var(--accent-white);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-solid:hover {
-    filter: brightness(1.15);
-}
-
-[id^="beaver-pane-"] .variant-solid:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-    filter: none;
-}
-
-[id^="beaver-pane-"] .variant-solid.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-solid .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-solid.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-solid.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-solid svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Solid Secondary variant (gray, for actions without keyboard shortcuts) */
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary {
-    border: 1px solid var(--fill-tertiary) !important;
-    background-color: var(--fill-secondary) !important;
-    color: var(--accent-white);
-}
-
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary:hover {
-    filter: brightness(1.15) !important;
-}
-
-[id^="beaver-pane-"] .variant-solid.button-solid-secondary:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-    filter: none;
-}
-
-/* Button: Surface variant - refined from existing CSS */
-[id^="beaver-pane-"] .variant-surface {
-    cursor: pointer;
-    border: 1px solid var(--fill-quarternary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-quarternary);
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-surface:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-surface:disabled {
-    cursor: not-allowed;
-    background-color: var(--fill-quinary);
-    color: var(--fill-tertiary);
-    border-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-surface.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-surface .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-surface.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-surface.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-surface svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
 /* Surface button with action-target-badge: use tag colors by data-type */
 [id^="beaver-pane-"] button.variant-surface.action-target-badge[data-type="items"] {
     background-color: var(--tag-blue-quinary);
@@ -3184,254 +3550,6 @@
     color: var(--tag-purple-primary);
 }
 
-
-/* Button: Error variant */
-[id^="beaver-pane-"] .variant-error {
-    cursor: pointer;
-    border: 1px solid var(--tag-red-tertiary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--tag-red);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-error:hover {
-    background-color: var(--tag-red-quarternary);
-}
-
-/* Button: Outline variant */
-[id^="beaver-pane-"] .variant-outline {
-    cursor: pointer;
-    border: 1px solid var(--fill-quarternary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-outline:hover {
-    /* color: var(--fill-primary); */
-    /* border-color: var(--fill-tertiary); */
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-outline:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-    border-color: var(--fill-quarternary);
-    background-color: transparent;
-}
-
-/* A source chip that cannot be used: trashed, excluded, unreadable. */
-[id^="beaver-pane-"] .variant-outline.border-red {
-    border-color: var(--tag-red-secondary);
-}
-
-[id^="beaver-pane-"] .variant-outline.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-outline .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-outline.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-outline.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-outline svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Subtle variant */
-[id^="beaver-pane-"] .variant-subtle {
-    cursor: pointer;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-senary);
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-subtle:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-subtle:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-subtle.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-subtle .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-subtle.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-subtle.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-subtle svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-/* Button: Ghost variant */
-[id^="beaver-pane-"] .variant-ghost {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 5px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 4px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost:hover {
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .variant-ghost:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-ghost:disabled:hover {
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-ghost.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-ghost .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-ghost.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-ghost.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-ghost svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-secondary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:hover {
-    color: var(--fill-primary);
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:disabled {
-    cursor: not-allowed;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary:disabled:hover {
-    background-color: transparent;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary.icon-only {
-    padding: 2px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-ghost-secondary svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
-[id^="beaver-pane-"] .variant-ghost-tertiary {
-    cursor: pointer;
-    border: 0px solid transparent;
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: transparent;
-    color: var(--fill-tertiary);
-    padding: 2px 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-ghost-tertiary:hover {
-    color: var(--fill-secondary);
-}
 
 /* Button: Thread menu */
 [id^="beaver-pane-"] .variant-thread-menu {
@@ -3489,12 +3607,6 @@
     background-color: transparent;
 }
 
-[id^="beaver-pane-"] .source-button {
-    padding-right: 0.5rem;
-    line-height: 1.2;
-    font-size: 0.85rem;
-}
-
 [id^="beaver-pane-"] .source-citation {
     font-size: 0.8em;
     margin-left: 0.15em;
@@ -3537,7 +3649,7 @@
 }
 
 /* Scroll down button */
-[id^="beaver-pane-"] .scroll-down-button {
+[id^="beaver-pane-"] button.scroll-down-button {
     transform: translateY(-29px);
     background: var(--beaver-surface-overlay);
     border: 1px solid var(--color-border50);
@@ -3620,56 +3732,6 @@
     }
 }
 
-/* Surface light variant */
-[id^="beaver-pane-"] .variant-surface-light {
-    cursor: pointer;
-    border: 1px solid var(--fill-quinary);
-    border-radius: 4px;
-    transition: all 0.2s ease-in-out;
-    font-size: 0.9rem;
-    background-color: var(--fill-quinary);
-    color: var(--fill-secondary);
-    padding: 5px 8px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-[id^="beaver-pane-"] .variant-surface-light:hover {
-    background-color: var(--fill-quarternary);
-}
-
-[id^="beaver-pane-"] .variant-surface-light:disabled {
-    cursor: not-allowed;
-    background-color: var(--fill-senary);
-    color: var(--fill-tertiary);
-    border-color: var(--fill-senary);
-}
-
-[id^="beaver-pane-"] .variant-surface-light.loading {
-    position: relative;
-}
-
-[id^="beaver-pane-"] .variant-surface-light .spinner {
-    color: currentColor;
-}
-
-[id^="beaver-pane-"] .variant-surface-light.has-loading-text .spinner {
-    margin-left: 0.5rem;
-}
-
-[id^="beaver-pane-"] .variant-surface-light.icon-only {
-    padding: 4px;
-    align-items: center;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .variant-surface-light svg {
-    width: 1em;
-    height: 1em;
-    flex-shrink: 0;
-}
-
 /* Suggestion buttons (follow-up suggestions from return_suggestions tool) */
 [id^="beaver-pane-"] .suggestion-button {
     cursor: pointer;
@@ -3712,70 +3774,140 @@
     background-color: var(--fill-quarternary);
 }
 
-/* ── Home launcher: category buttons ──
- * HomeLauncher sets `data-size` from the launcher's width in rem, so the same
- * rules serve the sidebar, the context pane and the separate window. Text and
- * icons keep the size of the composer's own controls at every width; only the
- * spacing and the layout grow, so the row never outweighs the composer. Spacing
- * is in rem like the thresholds, so each layout still fits where it starts.
- *   narrow   (< 25.5rem): 2×2 grid; a single row would wrap 3+1
- *   compact  (default):   one row, 24px tall; needs ~25rem
- *   wide     (≥ 30rem):   one row, a little more padding; needs ~27rem
- *   spacious (≥ 44rem):   four equal columns in a capped row */
-[id^="beaver-pane-"] .home-launcher .home-launcher-row {
+/* ── Home composer dock and trays ──
+ * At most one tray sits under the homepage input: the feature-credit card or
+ * line, the research-table notice, or the actions tray. A tray is inset from
+ * both sides and its top slides up behind the input's bottom edge, so only
+ * its sides and rounded bottom show. The inset is at least the input's corner
+ * radius, so the tray's top corners stay hidden behind the input's flat
+ * bottom. */
+.beaver-root .home-composer-dock {
+    --home-tray-inset: 10px;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 0.3rem;
+    flex-direction: column;
 }
 
-[id^="beaver-pane-"] .home-launcher .home-launcher-button {
-    gap: 0.45rem;
-    padding: 0.3rem 0.45rem;
-    border-radius: 6px;
+/* Above the tray, so the input's opaque surface covers the tucked-in top. */
+.beaver-root .home-composer-dock > :first-child {
+    position: relative;
+    z-index: 1;
 }
 
-[id^="beaver-pane-"] .home-launcher[data-size="wide"] .home-launcher-row {
-    gap: 0.45rem;
+.beaver-root .home-tray {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: calc(-1 * var(--beaver-radius-card)) var(--home-tray-inset) 0;
+    padding: calc(10px + var(--beaver-radius-card)) calc(var(--beaver-card-pad-x) - 4px) 10px var(--beaver-card-pad-x);
+    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
+    background-color: var(--beaver-fill-chip);
+    font-size: 0.95rem;
 }
 
-[id^="beaver-pane-"] .home-launcher[data-size="wide"] .home-launcher-button {
-    gap: 0.4rem;
-    padding: 0.35rem 0.65rem;
+/* A tray holding a single line. */
+.beaver-root .home-tray.is-line {
+    padding-top: calc(6px + var(--beaver-radius-card));
+    padding-bottom: 6px;
 }
 
-[id^="beaver-pane-"] .home-launcher:is([data-size="narrow"], [data-size="spacious"]) .home-launcher-row {
+/* ── Slide presence ──
+ * Content that slides out from behind what sits above it (`useSlidePresence`).
+ * The slot's one grid row grows from nothing to the content's height. The
+ * content keeps its full height and sits at the bottom of the clip, so it
+ * appears to slide out rather than unroll; the clip hides the part still above
+ * the slot's top edge. */
+.beaver-root .slide-presence {
     display: grid;
-    width: 100%;
-    margin: 0 auto;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.2s ease-out;
 }
 
-[id^="beaver-pane-"] .home-launcher[data-size="narrow"] .home-launcher-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-width: 20rem;
+.beaver-root .slide-presence[data-open="true"] {
+    grid-template-rows: 1fr;
 }
 
-[id^="beaver-pane-"] .home-launcher[data-size="spacious"] .home-launcher-row {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    max-width: 34rem;
-    gap: 0.5rem;
+.beaver-root .slide-presence-clip {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: 0;
+    overflow: hidden;
 }
 
-[id^="beaver-pane-"] .home-launcher[data-size="spacious"] .home-launcher-button {
-    gap: 0.4rem;
-    padding: 0.4rem 0.6rem;
+.beaver-root .slide-presence-clip > * {
+    flex-shrink: 0;
 }
 
-/* In a grid each tooltip anchor fills its cell, and its button fills the anchor. */
-[id^="beaver-pane-"] .home-launcher:is([data-size="narrow"], [data-size="spacious"]) .home-launcher-row > span {
-    display: block;
+/* Still ends with a transition, so the content unmounts once closed. */
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .slide-presence {
+        transition-duration: 1ms;
+    }
+}
+
+/* ── Home actions tray ──
+ * Right-aligned, so the start of the line stays free for other content, and
+ * capped so a long title doesn't run across a wide window. */
+.beaver-root .home-actions-tray {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+}
+
+/* The button's tooltip wraps it in its own element (the menu and tooltip
+ * render after it); both must be allowed to shrink for a long label to
+ * truncate. The wrapper's negative margin keeps the caret where it would sit
+ * without the button's hover padding. */
+.beaver-root .home-actions-tray > :first-child {
+    min-width: 0;
+    max-width: min(calc(100% + 6px), 18rem);
+    margin: -3px -6px -3px 0;
+}
+
+.beaver-root .home-actions-tray button.home-actions-tray-button {
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* A quiet line like the feature-credits line. */
+.beaver-root button.home-actions-tray-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    font-size: inherit;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .home-actions-tray-caret {
+    opacity: 0.6;
+}
+
+/* The menu's title: what the actions act on, with the object's own icon and
+ * full label (including "attached"), which the tray line leaves out. Ruled
+ * off from the actions like the menu's other divider. */
+.beaver-root .home-actions-menu-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 8px 8px;
+    border-bottom: 1px solid var(--fill-quinary);
     min-width: 0;
 }
 
-[id^="beaver-pane-"] .home-launcher:is([data-size="narrow"], [data-size="spacious"]) .home-launcher-button {
-    width: 100%;
-    justify-content: center;
+.beaver-root .home-actions-menu-header-lead {
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .home-actions-menu-header-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--fill-primary);
 }
 
 [id^="beaver-pane-"] .card {
@@ -4102,6 +4234,10 @@
 
 [id^="beaver-pane-"] .thread-group-header {
     padding: 8px 12px 4px;
+}
+
+[id^="beaver-pane-"] .thread-group-header,
+#beaver-pane-window .beaver-window-nav-group-label {
     font-size: 0.85rem;
     font-weight: 600;
     text-transform: uppercase;
@@ -4110,113 +4246,92 @@
     opacity: 0.8;
 }
 
-[id^="beaver-pane-"] .thread-list-item {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    padding: 6px 12px;
-    cursor: pointer;
-    border-radius: 6px;
-    margin: 0 4px;
+/* "No matching chats" under the chats heading, when tables were found. */
+[id^="beaver-pane-"] .thread-empty-beside-tables {
+    padding: 4px 16px 8px;
 }
 
-[id^="beaver-pane-"] .thread-list-item-hovered {
-    background: var(--fill-senary);
-}
 
-/* The title, and the waiting-chat dot right after it. */
-[id^="beaver-pane-"] .thread-list-item-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .thread-list-item-title .thread-list-item-name {
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .thread-list-item-name {
-    font-size: 0.95rem;
-    color: var(--fill-secondary);
-    line-height: 1.3;
-}
 
-/* Flex so the trailing badge sits on the same baseline row as the timestamp
-   and can shrink instead of widening the item past the sidebar. */
-[id^="beaver-pane-"] .thread-list-item-time {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-size: 0.9rem;
-    color: var(--fill-tertiary);
-    margin-top: 1px;
-}
 
-/* Marks a chat created in a different Zotero profile. Only visible while the
-   list is showing all instances. */
-[id^="beaver-pane-"] .thread-list-item-badge {
-    flex-shrink: 1;
-    min-width: 0;
-    padding: 0 4px;
-    border: 1px solid var(--fill-quarternary);
+
+
+
+
+
+
+/* Toggle active state for chat history icon. The `button` qualifier outranks
+   `.variant-ghost`, which agent-ui-controls.css loads after this sheet. */
+[id^="beaver-pane-"] button.thread-list-toggle-active {
+    background: var(--fill-quinary);
     border-radius: 4px;
-    font-size: 0.8rem;
-    line-height: 1.5;
-    color: var(--fill-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
-[id^="beaver-pane-"] .thread-list-item-actions {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    margin-left: 4px;
-    opacity: 0;
+/* ───── Other chats' state on the chat-history button ─────
+   (`ChatActivityButton`: the sidebar's history button, the separate window's
+   sidebar toggle while the sidebar is hidden.) Quiet on purpose: noticed when
+   looked for, not while reading. Nothing here changes the button's size. */
+[id^="beaver-pane-"] .chat-activity-button {
+    position: relative;
+}
+
+/* Another chat waits for the user or has a new response: the lists'
+   attention dot, in the glyph's free top-right corner. */
+[id^="beaver-pane-"] .chat-activity-attention::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 1.5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent-blue);
     pointer-events: none;
 }
 
-[id^="beaver-pane-"] .thread-list-item-hovered .thread-list-item-actions,
-[id^="beaver-pane-"] .thread-list-item-editing .thread-list-item-actions,
-[id^="beaver-pane-"] .thread-list-item:focus-within .thread-list-item-actions {
-    opacity: 1;
-    pointer-events: auto;
+/* Keep the dot until the chat is dealt with. Only the glyph quiets on checking history. */
+[id^="beaver-pane-"] .chat-activity-fresh svg {
+    color: var(--accent-blue);
 }
 
-[id^="beaver-pane-"] .thread-list-item:focus-visible,
-[id^="beaver-pane-"] .recent-chats-item:focus-visible {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: -2px;
+/* Another chat is responding: the two bubbles of the history glyph take
+   turns fading, like a conversation going on. Stops at once with the class. */
+[id^="beaver-pane-"] .chat-activity-working svg path {
+    animation: chat-activity-turns 2.4s ease-in-out infinite;
+}
+[id^="beaver-pane-"] .chat-activity-working svg path:nth-child(2) {
+    animation-delay: -1.2s;
 }
 
-[id^="beaver-pane-"] .thread-rename-input {
-    display: block;
-    width: 100%;
-    height: 1.17rem;
-    min-height: 0;
-    padding: 0;
-    margin: 0;
-    background: transparent;
-    border: 0;
-    border-width: 0;
-    color: var(--fill-secondary);
-    font-size: 0.95rem;
-    line-height: 1.3;
-    outline: none;
-    font-family: inherit;
-    box-sizing: border-box;
-    -moz-appearance: none;
-    appearance: none;
+/* The sidebar toggle's glyph keeps its frame still; its panel (the divider
+   and the two lines) fades instead. */
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(1) {
+    animation: none;
+}
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(2) {
+    animation-delay: 0s;
 }
 
-/* Toggle active state for chat history icon */
-[id^="beaver-pane-"] .thread-list-toggle-active {
-    background: var(--fill-quinary);
-    border-radius: 4px;
+@keyframes chat-activity-turns {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+/* Reduced motion: no animation, but a still mark that tells working from
+   idle: the smaller bubble filled, or the panel's lines drawn heavier. */
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .chat-activity-working svg path {
+        animation: none !important;
+    }
+    [id^="beaver-pane-"] .chat-activity-working:not(.chat-activity-panel) svg path:last-child {
+        fill: currentColor;
+        fill-opacity: 0.6;
+    }
+    [id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:last-child {
+        stroke-width: 2.5;
+    }
 }
 
 /* ───── Recent Chats (Home View) ───── */
@@ -4237,59 +4352,108 @@
     color: var(--fill-secondary);
 }
 
-[id^="beaver-pane-"] .recent-chats-item {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    padding: 5px 8px;
-    cursor: pointer;
-    border-radius: 6px;
+
+
+
+
+
+[id^="beaver-pane-"] .thread-draft-icon {
+    color: var(--fill-secondary);
+    transform: translateY(-0.5px);
 }
 
-[id^="beaver-pane-"] .recent-chats-item:hover {
-    background: var(--fill-senary);
-}
-
-/* The title, and the waiting-chat dot right after it. */
-[id^="beaver-pane-"] .recent-chats-item-title {
+[id^="beaver-pane-"] .draft-deleted {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .recent-chats-item-name {
+    gap: 8px;
+    padding: 4px 8px;
+    color: var(--fill-secondary);
     font-size: 0.9rem;
-    color: var(--fill-secondary);
-    min-width: 0;
 }
 
-[id^="beaver-pane-"] .recent-chats-item-time {
-    font-size: 0.85rem;
-    color: var(--fill-secondary);
-    flex-shrink: 0;
-    margin-left: 8px;
+[id^="beaver-pane-"] .draft-deleted button,
+[id^="beaver-pane-"] .draft-clear-all,
+[id^="beaver-pane-"] .draft-toggle {
+    appearance: none;
+    margin: 0;
+    padding: 2px;
+    border: none;
+    background: transparent;
+    color: var(--accent-blue);
+    font: inherit;
+    cursor: pointer;
 }
 
-/* A chat whose parked run waits on the user's answers, marked after its
-   title. The wrapper widens the hover target of the dot for its tooltip. */
-[id^="beaver-pane-"] .thread-awaiting-input {
+[id^="beaver-pane-"] .draft-clear-all {
+    margin-inline-start: auto;
+    text-transform: none;
+    letter-spacing: normal;
+    white-space: nowrap;
+    font-weight: 400;
+    color: var(--fill-secondary);
+    opacity: 0;
+    pointer-events: none;
+}
+
+[id^="beaver-pane-"] .new-chat-drafts:is(:hover, :focus-within) .draft-clear-all {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+[id^="beaver-pane-"] .draft-toggle {
+    padding: 4px 12px;
+    font-size: 0.9rem;
+}
+
+[id^="beaver-pane-"] :is(.draft-clear-all, .draft-toggle):hover {
+    text-decoration: underline;
+}
+
+[id^="beaver-pane-"] :is(.draft-deleted button, .draft-clear-all, .draft-toggle):focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+    border-radius: 3px;
+}
+
+/* A thread row's one mark after its title (`ThreadRowMark`): every kind
+   takes the same box, so the title never moves when the mark changes. */
+[id^="beaver-pane-"] .thread-row-mark {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 10px;
+    width: 12px;
     height: 12px;
     flex-shrink: 0;
 }
 
-[id^="beaver-pane-"] .thread-awaiting-input-dot {
+/* The chat needs the user: it waits for them, or a response ended while no
+   window showed it (until it is opened). */
+[id^="beaver-pane-"] .thread-attention-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent-blue);
 }
+
+/* A chat with the dot also takes the primary colour for its title, over the
+   grey of the other rows. */
+[id^="beaver-pane-"] .thread-name-attention .history-row-name {
+    color: var(--fill-primary);
+}
+
+/* Centred on Recent's line box, the dot sits above its titles' middle. */
+[id^="beaver-pane-"] .recent-chats .thread-attention-dot {
+    transform: translateY(1px);
+}
+
+/* In place of the dot, when a response no window showed failed or was
+   stopped before it finished: a small alert in the grey of the secondary
+   icons. */
+[id^="beaver-pane-"] .thread-unseen-mark {
+    font-size: 11px;
+    color: var(--fill-secondary);
+}
+
 
 [id^="beaver-pane-"] .recent-chats {
     transition: opacity 0.2s ease;
@@ -4297,6 +4461,227 @@
 
 [id^="beaver-pane-"] .recent-chats-faded {
     opacity: 0.5;
+}
+
+/* Placeholder rows while the footer's list loads (RecentRowsPlaceholder). */
+[id^="beaver-pane-"] .history-row-placeholder,
+[id^="beaver-pane-"] .history-row-placeholder:hover {
+    background: transparent;
+}
+
+[id^="beaver-pane-"] .history-row-placeholder .history-row-main {
+    cursor: default;
+}
+
+[id^="beaver-pane-"] .history-row-placeholder .history-row-name {
+    flex: 1;
+}
+
+/* The meta stays: nothing replaces it on a placeholder. */
+[id^="beaver-pane-"] .history-row-placeholder:hover .history-row-meta {
+    display: inline;
+}
+
+[id^="beaver-pane-"] .history-row-placeholder-bar {
+    display: inline-block;
+    height: 0.75em;
+    border-radius: 3px;
+    vertical-align: middle;
+    background: var(--fill-quinary);
+    animation: recent-chats-placeholder-pulse 1.4s ease-in-out infinite;
+}
+
+/* Empty rows that give the shorter footer view the height of the longer. */
+[id^="beaver-pane-"] .recent-rows-spacer {
+    visibility: hidden;
+}
+
+@keyframes recent-chats-placeholder-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .history-row-placeholder-bar {
+        animation: none;
+    }
+}
+
+/* A table row's "(12 items)" after the title (home footer), kept whole while
+   the title truncates, and the spinner while the table fills. */
+[id^="beaver-pane-"] .table-history-row-count {
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .table-history-row-status {
+    display: inline-flex;
+    align-items: center;
+}
+
+/* ───── History kind toggle (Chats · Tables) ─────
+   Two ghost-style options in place of a list's title: the home footer, the
+   chat list and the separate window's sidebar. Both keep the title's color;
+   the active one has the ghost button's gray background. The negative margin
+   lines the first option's text up with the rows below. */
+
+[id^="beaver-pane-"] .history-kind-toggle {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    margin-left: -6px;
+}
+
+[id^="beaver-pane-"] .history-kind-option {
+    appearance: none;
+    -moz-appearance: none;
+    background-color: transparent;
+    border: 0;
+    border-radius: 5px;
+    padding: 2px 6px;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s ease-in-out;
+}
+
+[id^="beaver-pane-"] .history-kind-option:hover,
+[id^="beaver-pane-"] .history-kind-option-active {
+    background-color: var(--fill-quinary);
+}
+
+[id^="beaver-pane-"] .history-kind-option-active {
+    cursor: default;
+}
+
+/* In the home footer, the first tab's icon lines up with the rows below. */
+[id^="beaver-pane-"] .recent-chats-header .history-kind-toggle {
+    margin-left: -8px;
+}
+
+/* The home footer's note on what its rows are ("For this file", "Recent"),
+   after the tabs. It gives way first: it truncates, and a footer too narrow
+   for it drops it, so the tabs and "View All" always keep their place. */
+[id^="beaver-pane-"] .recent-chats-header {
+    container-type: inline-size;
+}
+
+[id^="beaver-pane-"] .recent-chats-context {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    margin: 0 8px 0 6px;
+    font-size: 0.9rem;
+    color: var(--fill-tertiary);
+}
+
+@container (max-width: 290px) {
+    [id^="beaver-pane-"] .recent-chats-context-label {
+        display: none;
+    }
+}
+
+/* Icons before the labels. */
+[id^="beaver-pane-"] .history-kind-option svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
+[id^="beaver-pane-"] .history-kind-option-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+}
+
+/* The filter icon beside the tabs: the tab icons' size, and gray like a
+   selected tab while a filter is on. */
+[id^="beaver-pane-"] .variant-ghost.thread-filter-icon-button svg {
+    width: 13px;
+    height: 13px;
+}
+
+[id^="beaver-pane-"] .variant-ghost.thread-filter-icon-button-active {
+    background-color: var(--fill-quinary);
+}
+
+[id^="beaver-pane-"] .history-kind-option:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: -2px;
+}
+
+
+
+
+
+
+
+
+
+
+
+/* The chat list's tabs row: room below the search field, the tabs as
+   separate pills at the left, the filter at the right. */
+[id^="beaver-pane-"] .thread-kind-row {
+    padding-top: 2px;
+    padding-bottom: 10px;
+}
+
+[id^="beaver-pane-"] .thread-kind-row .history-kind-toggle,
+#beaver-pane-window .beaver-window-nav-kind .history-kind-toggle {
+    margin-left: 0;
+    gap: 4px;
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--fill-secondary);
+}
+
+/* The heading of one kind's results in a list showing both: its tab's icon
+   and name. */
+[id^="beaver-pane-"] .history-kind-heading {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+[id^="beaver-pane-"] .history-kind-heading svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+}
+
+/* The separate window's sidebar: the toggle under its search, and table
+   rows matching its chat rows. */
+#beaver-pane-window .beaver-window-nav-kind {
+    flex: none;
+    display: flex;
+    align-items: center;
+    margin: 10px 10px 6px;
+}
+
+#beaver-pane-window .beaver-window-nav-kind-end {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+#beaver-pane-window .beaver-window-nav-filter {
+    flex: none;
+    display: flex;
+    min-width: 0;
+    margin: 0 10px 6px;
+}
+
+/* "No matching chats" under the Chats heading, when tables were found. */
+#beaver-pane-window .beaver-window-nav-empty.beaver-window-nav-empty-quiet {
+    justify-content: flex-start;
+    text-align: start;
+    padding: 4px 12px 8px;
 }
 
 /* File status bar (homepage footer indicator) */
@@ -4601,128 +4986,6 @@
 
 #beaver-pane-window .beaver-window-nav-group-label {
     padding: 0 8px 4px;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--fill-tertiary);
-}
-
-#beaver-pane-window .beaver-window-nav-row {
-    position: relative;
-    display: flex;
-    align-items: center;
-    border-radius: 8px;
-    transition: background-color 0.12s ease;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover,
-#beaver-pane-window .beaver-window-nav-row-menu-open,
-#beaver-pane-window .beaver-window-nav-row:focus-within {
-    background-color: var(--fill-quinary);
-}
-
-#beaver-pane-window .beaver-window-nav-row-current,
-#beaver-pane-window .beaver-window-nav-row-current:hover {
-    background-color: var(--fill-quarternary);
-}
-
-#beaver-pane-window .beaver-window-nav-row-button {
-    flex: 1;
-    width: auto;
-    padding: 6px 8px;
-}
-
-#beaver-pane-window .beaver-window-nav-row-name {
-    display: block;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* A truncated name scrolls to its end while hovered (the distance and pace
- * are set inline by the row), after a short pause so a passing pointer does
- * not set every row in motion. */
-#beaver-pane-window .beaver-window-nav-row-name-scrolling {
-    text-overflow: clip;
-}
-
-/* Inline until it moves: an inline-block child is clipped rather than
- * ellipsized, and only a block can be transformed. */
-#beaver-pane-window .beaver-window-nav-row-name-scrolling .beaver-window-nav-row-name-text {
-    display: inline-block;
-    transform: translateX(calc(-1 * var(--beaver-nav-name-overflow, 0px)));
-    transition: transform var(--beaver-nav-name-scroll-duration, 2s) linear 0.6s;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    #beaver-pane-window .beaver-window-nav-row-name-scrolling .beaver-window-nav-row-name-text {
-        transition: none;
-    }
-}
-
-/* The row's actions appear on hover, fading the name out under them rather
- * than pushing it. */
-#beaver-pane-window .beaver-window-nav-row:hover .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row-menu-open .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row:focus-within .beaver-window-nav-row-name {
-    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent calc(100% - 14px));
-}
-
-#beaver-pane-window .beaver-window-nav-row-actions {
-    position: absolute;
-    top: 0;
-    right: 4px;
-    bottom: 0;
-    display: flex;
-    align-items: center;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s ease;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover .beaver-window-nav-row-actions,
-#beaver-pane-window .beaver-window-nav-row-menu-open .beaver-window-nav-row-actions,
-#beaver-pane-window .beaver-window-nav-row:focus-within .beaver-window-nav-row-actions {
-    opacity: 1;
-    pointer-events: auto;
-}
-
-/* The waiting-chat dot ends the row, and moves aside for the actions. */
-#beaver-pane-window .beaver-window-nav-row .thread-awaiting-input {
-    margin-right: 8px;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row-menu-open .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row:focus-within .thread-awaiting-input {
-    margin-right: 30px;
-}
-
-#beaver-pane-window .beaver-window-nav-row-menu {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-}
-
-#beaver-pane-window .beaver-window-nav-row-spinner {
-    display: flex;
-    align-items: center;
-    padding: 0 6px;
-    color: var(--fill-tertiary);
-}
-
-#beaver-pane-window .beaver-window-nav-rename {
-    width: 100%;
-    margin: 0;
-    padding: 6px 8px;
-    border: 1px solid var(--color-accent);
-    border-radius: 8px;
-    background-color: var(--material-background);
-    color: var(--fill-primary);
-    font: inherit;
-    font-size: 1rem;
-    line-height: 1.3;
-    outline: none;
-    box-sizing: border-box;
 }
 
 #beaver-pane-window .beaver-window-nav-empty {
@@ -6299,7 +6562,6 @@
 [id^="beaver-pane-"] .table-card-option-action {
     flex: none;
     opacity: 0;
-    transition: opacity 0.12s ease;
 }
 
 [id^="beaver-pane-"] .table-card-option-row:hover .table-card-option-action,
@@ -6926,8 +7188,9 @@
     background-color: var(--fill-quinary);
 }
 
-/* Feature credits: the home card ("Get more out of Beaver") and the
-   reward card shown under a run that earned a task. */
+/* Feature credits: a task's setup card under the home screen's chat input
+   and the reward card shown under a run that earned a task. The rewards on
+   the home screen's buttons are with the launcher's styles below. */
 .beaver-root .feature-credits-card {
     display: flex;
     flex-direction: column;
@@ -6938,29 +7201,7 @@
     background-color: var(--beaver-fill-subtle);
     font-size: 0.95rem;
 }
-/* On home the card is a tray tucked under the chat input its steps fill in.
-   The input keeps its own shape; the tray is inset from both sides and its
-   top slides up behind the input's bottom edge, so only its sides and
-   rounded bottom show. The inset is at least the input's corner radius, so
-   the tray's top corners stay hidden behind the input's flat bottom. */
-.beaver-root .feature-credits-dock {
-    --feature-credits-tray-inset: 10px;
-    display: flex;
-    flex-direction: column;
-}
-/* Above the tray, so the input's opaque surface covers the tucked-in top. */
-.beaver-root .feature-credits-dock > :first-child {
-    position: relative;
-    z-index: 1;
-}
-.beaver-root .feature-credits-home {
-    gap: 6px;
-    margin: calc(-1 * var(--beaver-radius-card)) var(--feature-credits-tray-inset) 0;
-    padding: calc(10px + var(--beaver-radius-card)) calc(var(--beaver-card-pad-x) - 4px) 10px var(--beaver-card-pad-x);
-    border: 0;
-    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
-    background-color: var(--beaver-fill-chip);
-}
+/* On home the card is a tray under the chat input (`.home-tray`). */
 .beaver-root .feature-credits-home .feature-credits-title {
     font-size: 1rem;
 }
@@ -6983,7 +7224,8 @@
     font-weight: 600;
     color: var(--fill-primary);
 }
-/* A setup card's header: one button that goes back to the task list. */
+/* A setup card's header: one button that goes back to the home screen's
+   action buttons. */
 .beaver-root .feature-credits-back-heading {
     display: flex;
     margin: 0;
@@ -7035,88 +7277,87 @@
     color: var(--fill-primary);
     line-height: 1.45;
 }
-.beaver-root .feature-credits-list {
-    list-style: none;
-    margin: 0 0 0 -6px;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-}
-.beaver-root .feature-credits-row {
-    display: flex;
-    flex-direction: row;
+/* The reward a feature-credit task earns ("+5"): on a home screen button,
+   after its label, and as the legend in the reward line. Small and tinted in
+   the credits' green, so it reads as a tag on the button, not part of its
+   label. */
+.beaver-root .feature-credits-badge {
+    flex: none;
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 5px 6px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    text-align: left;
-    font: inherit;
-    color: inherit;
-}
-.beaver-root .feature-credits-row-button {
-    cursor: pointer;
-}
-.beaver-root .feature-credits-row-button:hover:not(:disabled) {
-    background-color: var(--beaver-fill-hover);
-}
-.beaver-root .feature-credits-row-button:disabled {
-    cursor: default;
-    opacity: 0.6;
-}
-/* The one-line prompt for existing users: a quiet button, only as wide as
-   its text and arrow, lined up with the card's title. Hovering darkens the
-   text and arrow instead of filling the row. */
-.beaver-root .feature-credits-teaser {
-    padding-top: calc(6px + var(--beaver-radius-card));
-    padding-bottom: 6px;
-}
-.beaver-root .feature-credits-teaser .feature-credits-row {
-    flex: 0 1 auto;
-    width: auto;
-    min-width: 0;
-    gap: 4px;
-    margin: -5px auto -5px -6px;
-}
-.beaver-root .feature-credits-teaser .feature-credits-row-button:hover:not(:disabled) {
-    background-color: transparent;
-}
-.beaver-root .feature-credits-teaser-text,
-.beaver-root .feature-credits-teaser .feature-credits-row-arrow {
-    min-width: 0;
-    color: var(--fill-secondary);
-    transition: color 0.2s ease-in-out;
-}
-.beaver-root .feature-credits-teaser .feature-credits-row:hover .feature-credits-teaser-text,
-.beaver-root .feature-credits-teaser .feature-credits-row:hover .feature-credits-row-arrow {
-    color: var(--fill-primary);
-}
-.beaver-root .feature-credits-row-mark {
-    flex: none;
-    margin-top: 2px;
-    color: var(--fill-secondary);
-}
-.beaver-root .feature-credits-row-arrow {
-    flex: none;
-    margin-top: 2px;
-}
-.beaver-root .feature-credits-row-credits {
-    flex: none;
-    color: var(--fill-secondary);
+    padding: 0 5px;
+    border-radius: 999px;
+    background-color: var(--tag-green-quarternary);
+    color: var(--accent-green);
+    /* Darkened toward the text color (lightened in dark mode) so the small
+       number stays legible on the tint. */
+    color: color-mix(in srgb, var(--accent-green) 62%, var(--fill-primary));
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.45;
     font-variant-numeric: tabular-nums;
 }
-.beaver-root .feature-credits-row-text {
-    flex: 1;
-    min-width: 0;
+/* A task that waits for a bigger library: an outline in the secondary text
+   color, since its button runs the action without the reward. */
+.beaver-root .feature-credits-badge.is-locked {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--fill-quarternary);
+    color: var(--fill-secondary);
+}
+/* On a launcher button: closer to the label than the icon is. */
+[id^="beaver-pane-"] .home-launcher .home-launcher-button .feature-credits-badge {
+    margin-left: -0.1rem;
+}
+/* The caption under the home screen's action buttons: a small, borderline-only
+   card holding a slogan and the badges' legend, centered, with a × in its
+   top-right corner. Side padding leaves room for the × on both sides so the
+   text stays centered. */
+[id^="beaver-pane-"] .home-launcher .feature-credits-caption {
+    position: relative;
     display: flex;
     flex-direction: column;
-    line-height: 1.3;
+    align-items: center;
+    gap: 1px;
+    box-sizing: border-box;
+    max-width: 100%;
+    margin-top: 0.6rem;
+    padding: 8px 30px 9px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 8px;
+    text-align: center;
 }
-.beaver-root .feature-credits-row-subtitle {
-    font-size: 0.95em;
+.beaver-root .feature-credits-caption p {
+    margin: 0;
+    line-height: 1.45;
+}
+.beaver-root .feature-credits-caption-title {
+    font-size: 0.95rem;
+    font-weight: 500;
+    color: var(--fill-primary);
+}
+.beaver-root .feature-credits-caption-text {
+    font-size: 0.875rem;
     color: var(--fill-secondary);
+}
+.beaver-root .feature-credits-caption-text .feature-credits-badge {
+    display: inline;
+    margin-right: 1px;
+}
+.beaver-root .feature-credits-caption-dismiss {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    transform: scale(0.8);
+}
+/* Send's reward under a setup card's steps, led by the same badge. */
+/* The badge is the number of the sentence after it: a word's space apart. */
+.beaver-root .feature-credits-reward .feature-credits-badge {
+    margin-right: 4px;
+}
+/* A launcher button's tooltip: the reward under the description. */
+.beaver-root .feature-credits-tooltip-reward {
+    color: var(--accent-green);
+    color: color-mix(in srgb, var(--accent-green) 62%, var(--fill-primary));
 }
 /* Setup card: numbered steps. A step's number turns into a check when it
    is done; the step to act on next has the accent. */

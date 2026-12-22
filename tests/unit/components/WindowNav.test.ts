@@ -14,13 +14,46 @@ const thread = { id: 'thread-1', name: 'Reading list', isPinned: false };
 
 const mocks = vi.hoisted(() => ({
     history: null as any,
+    store: null as any,
+    tables: null as any[] | null,
+    kind: 'chats' as string,
+    setKind: null as any,
 }));
 
-vi.mock('jotai', () => ({ useAtomValue: () => null, useSetAtom: () => vi.fn() }));
+vi.mock('jotai', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('jotai')>();
+    return {
+        ...actual,
+        // Real atoms read the test's store; the stand-ins of mocked modules read nothing.
+        useAtomValue: (atom: any) => (typeof atom?.read === 'function' ? mocks.store.get(atom) : null),
+        useSetAtom: () => vi.fn(),
+    };
+});
+vi.mock('../../../react/hooks/useTableList', async () => ({
+    // The real list mode, over the kind and tables mocked here.
+    useHistoryListMode: (await vi.importActual<typeof import('../../../react/hooks/useTableList')>('../../../react/hooks/useTableList')).useHistoryListMode,
+    useTablesForItem: () => null,
+    useHistoryKind: () => {
+        const hasTables = !!mocks.tables && mocks.tables.length > 0;
+        return { tables: mocks.tables, hasTables, kind: hasTables ? mocks.kind : 'chats', setKind: mocks.setKind };
+    },
+    filterTablesByTitle: (tables: any[], query: string) => tables.filter(t => t.title.toLowerCase().includes(query.trim().toLowerCase())),
+}));
+vi.mock('../../../react/components/history/TableHistoryRow', () => ({
+    default: ({ entry }: any) => React.createElement('div', { 'data-table-key': entry.key }, entry.title),
+}));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
-vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
+vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {}, searchableLibraryIdsAtom: {} }));
+vi.mock('../../../react/components/ui/menus/ThreadFilterMenu', () => ({
+    default: () => React.createElement('button', { 'data-filter-menu': true }, 'Filter'),
+}));
+vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, CSSItemTypeIcon: () => null }));
+vi.mock('../../../react/utils/threadItemFilter', () => ({ buildThreadItemFilter: vi.fn() }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ getHostWindow: () => window }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
+vi.mock('../../../src/ui/ui', () => ({ BeaverUIFactory: { commandBeaverWindow: vi.fn() } }));
+vi.mock('../../../react/utils/clipboard', () => ({ copyToClipboard: vi.fn() }));
 vi.mock('../../../react/hooks/useThreadHistory', () => ({ useThreadHistory: () => mocks.history }));
 vi.mock('../../../react/hooks/useThreadHistoryScroll', () => ({
     useThreadHistoryScroll: () => ({ scrollRef: { current: null }, sentinelRef: { current: null } }),
@@ -30,14 +63,26 @@ vi.mock('../../../react/components/preferences/BillingSection', () => ({ formatP
 vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
-        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
+    return { AlertIcon: NullIcon, Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
+        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon,
+        BubbleChatQuestionIcon: NullIcon, LibraryIcon: NullIcon, LinkIcon: NullIcon, PictureInPictureIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
 
+import { eventManager } from '../../../react/events/eventManager';
 import WindowNav from '../../../react/components/window/WindowNav';
+
+import { createStore } from 'jotai';
+import { runActivityAtom, unseenChatsAtom } from '../../../react/atoms/runActivity';
+import { storedChatDraftsAtom } from '../../../react/atoms/threadList';
+
+/** The chats with a response going. */
+const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, threadIds.map((threadId, i) => ({
+    threadId, sessionId: `s-${threadId}`, awaiting: null, startedAt: i, working: true,
+})));
+const setUnseen = (unseen: Record<string, string>) => mocks.store.set(unseenChatsAtom, unseen);
 
 const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     searchQuery: '',
@@ -45,7 +90,7 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     activeQuery: '',
     submitSearch: vi.fn(),
     isLoading: false,
-    view: { error: null, hasMore: false },
+    view: { error: null, hasMore: false, status: 'ready' },
     reload: vi.fn(),
     visibleRows: [thread],
     pinnedThreads: [],
@@ -67,8 +112,8 @@ const render = () => {
 };
 
 const row = () => container.querySelector<HTMLElement>('[data-thread-id="thread-1"]')!;
-const rowButton = () => row().querySelector<HTMLButtonElement>('.beaver-window-nav-row-button')!;
-const menuButton = () => row().querySelector<HTMLButtonElement>('.beaver-window-nav-row-menu')!;
+const rowButton = () => row().querySelector<HTMLButtonElement>('.history-row-main')!;
+const menuButton = () => row().querySelector<HTMLButtonElement>('.history-row-action[aria-haspopup="menu"]')!;
 const menu = () => container.querySelector<HTMLElement>('[role="menu"]');
 
 /** Sends a native right-click and reports whether the native menu was suppressed. */
@@ -85,8 +130,19 @@ const placeMenuButton = () => {
     });
 };
 
-beforeEach(() => { mocks.history = makeHistory(); });
+beforeEach(() => { mocks.store = createStore(); mocks.history = makeHistory(); mocks.tables = null; mocks.kind = 'chats'; mocks.setKind = vi.fn(); });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
+
+it('marks the new chat drafts heading once for multiple drafts', () => {
+    mocks.store.set(storedChatDraftsAtom, ['First', 'Second'].map(content => ({
+        id: content, threadId: null, preview: content,
+    })));
+    render();
+    const group = container.querySelector('section[aria-label="New chat drafts"]')!;
+    expect(group.querySelectorAll('.history-row-nav[data-draft-id] .history-row-action-danger')).toHaveLength(2);
+    expect(group.querySelectorAll('.thread-draft-icon')).toHaveLength(1);
+    expect(group.querySelector('.beaver-window-nav-group-label .thread-draft-icon')).not.toBeNull();
+});
 
 describe('thread row menu', () => {
     it('opens the row menu at the pointer on right-click, suppressing the native menu', () => {
@@ -101,8 +157,9 @@ describe('thread row menu', () => {
         expect(menu()!.style.left).toBe('120px');
         expect(menu()!.style.top).toBe('240px');
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
-        expect(labels).toEqual(['Rename chat', 'Pin chat', 'Delete chat…']);
-        expect(row().classList.contains('beaver-window-nav-row-menu-open')).toBe(true);
+        // In the separate window there is no "Open in Beaver window".
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(row().classList.contains('history-row-menu-open')).toBe(true);
     });
 
     it('hangs the menu under the trailing button when that button is clicked', () => {
@@ -166,5 +223,244 @@ describe('chat waiting on the user', () => {
 
         expect(row().querySelector('.thread-awaiting-input')).toBeNull();
         expect(rowButton().hasAttribute('aria-label')).toBe(false);
+    });
+});
+
+describe('history kind', () => {
+    const table = { libraryID: 1, key: 'TABLE1', itemID: 1, title: 'Knee OA trajectories', modified: Date.now(), fileModified: Date.now() };
+    const toggle = () => container.querySelector('[role="group"][aria-label="History"]');
+    const search = () => container.querySelector<HTMLInputElement>('.beaver-window-nav-search-input')!;
+
+    it('shows no toggle and the chats to a user without tables, whatever was chosen before', () => {
+        mocks.tables = [];
+        mocks.kind = 'tables';
+        render();
+        expect(toggle()).toBeNull();
+        expect(row()).not.toBeNull();
+        expect(search().placeholder).toBe('Search chats');
+    });
+
+    it('lists the tables in place of the chats when the user chose them', () => {
+        mocks.tables = [table];
+        mocks.kind = 'tables';
+        render();
+        expect(toggle()).not.toBeNull();
+        expect(container.querySelector('[data-thread-id="thread-1"]')).toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE1"]')?.textContent).toBe('Knee OA trajectories');
+        expect(search().placeholder).toBe('Search chats and tables');
+    });
+
+    it('clears the search when Show chats opens the sidebar', () => {
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee' });
+        render();
+        act(() => eventManager.dispatch('showAllChats', {}));
+        expect(mocks.history.setSearchQuery).toHaveBeenCalledWith('');
+    });
+
+    it('searches both: matching tables first, then the chats, with neither tab selected', () => {
+        mocks.tables = [table, { ...table, key: 'TABLE2', title: 'Biochar imaging' }];
+        mocks.kind = 'tables';
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee' });
+        render();
+        const pressed = Array.from(toggle()!.querySelectorAll('button')).map(b => b.getAttribute('aria-pressed'));
+        expect(pressed).toEqual(['false', 'false']);
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE2"]')).toBeNull();
+        expect(row()).not.toBeNull();
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Tables', 'Chats']);
+
+        // A tab narrows the results to its kind; clicking it again shows both.
+        const tablesTab = () => toggle()!.querySelectorAll('button')[1] as HTMLButtonElement;
+        act(() => tablesTab().click());
+        expect(row()).toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        act(() => tablesTab().click());
+        expect(row()).not.toBeNull();
+        // Narrowing one search is not a browsing choice.
+        expect(mocks.setKind).not.toHaveBeenCalled();
+    });
+
+    it('remembers a tab picked while browsing', () => {
+        mocks.tables = [table];
+        render();
+        act(() => (toggle()!.querySelectorAll('button')[1] as HTMLButtonElement).click());
+        expect(mocks.setKind).toHaveBeenCalledWith('tables');
+    });
+
+    it('says no chats matched, under their heading, when only tables did', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Tables', 'Chats']);
+        expect(container.querySelector('.beaver-window-nav-empty')?.textContent).toBe('No matching chats');
+    });
+
+    it('shows no empty state under pinned chats the paged view has not reached', () => {
+        mocks.history = makeHistory({ visibleRows: [], groups: [], pinnedThreads: [{ ...thread, isPinned: true }] });
+        render();
+        expect(row()).not.toBeNull();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('says nothing about chats until the typed search has settled', () => {
+        mocks.tables = [table];
+        // Typed, not yet searched: the tables match at once, the chats not yet.
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: '', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('says nothing about chats while the settled search has not loaded yet', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({
+            searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [],
+            view: { error: null, hasMore: false, status: 'idle' },
+        });
+        render();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('names the list "History" once it holds tables', () => {
+        mocks.tables = [];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('Chat history');
+        act(() => root.unmount());
+        container.remove();
+        mocks.tables = [table];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('History');
+    });
+
+    it('offers the item filter beside the tabs only to a user with tables', () => {
+        mocks.tables = [];
+        render();
+        expect(container.querySelector('[data-filter-menu]')).toBeNull();
+        act(() => root.unmount());
+        container.remove();
+        mocks.tables = [table];
+        render();
+        expect(container.querySelector('.beaver-window-nav-kind [data-filter-menu]')).not.toBeNull();
+    });
+
+    it('keeps the chats with the toggle on Chats', () => {
+        mocks.tables = [table];
+        render();
+        const pressed = Array.from(toggle()!.querySelectorAll('button')).map(b => [b.textContent, b.getAttribute('aria-pressed')]);
+        expect(pressed).toEqual([['Chats', 'true'], ['Tables', 'false']]);
+        expect(row()).not.toBeNull();
+    });
+});
+
+describe('chats that need the user, and chats responding', () => {
+    const pinned = { id: 'thread-2', name: 'Pinned chat', isPinned: true };
+    const responding = { id: 'thread-3', name: 'Old running chat', isPinned: false };
+    const waiting = { id: 'thread-4', name: 'Pick a colour', isPinned: false, awaitingInput: { ask_user_question: 1 } };
+    const rowOf = (id: string) => container.querySelector<HTMLElement>(`[data-thread-id="${id}"]`)!;
+
+    it('stay where their date puts them, marked by the row, with no group of their own', () => {
+        setRunning('thread-3');
+        mocks.history = makeHistory({
+            pinnedThreads: [pinned], groups: [{ label: 'Today', threads: [responding, thread] }, { label: 'Older', threads: [waiting] }],
+        });
+        render();
+
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Pinned', 'Today', 'Older']);
+        expect(rowOf('thread-3').querySelector('.thread-run-indicator')).not.toBeNull();
+        expect(rowOf('thread-4').querySelector('.thread-awaiting-input')).not.toBeNull();
+        expect(rowOf('thread-1').querySelector('.thread-run-indicator, .thread-awaiting-input')).toBeNull();
+    });
+
+    it('offers no Stop on a responding row: its menu is the usual one', () => {
+        setRunning('thread-1');
+        render();
+
+        expect(row().querySelectorAll('button')).toHaveLength(2);
+        rightClick(rowButton(), 120, 240);
+        const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+    });
+});
+
+describe('a chat whose response ended while no window showed it', () => {
+    it('carries the alert until opened when the response failed, and its label says how it ended', () => {
+        setUnseen({ 'thread-1': 'failed' });
+        render();
+
+        expect(row().querySelector('.thread-unseen-mark')).not.toBeNull();
+        expect(row().querySelector('.thread-new-response')).toBeNull();
+        expect(rowButton().getAttribute('aria-label')).toBe("Reading list, response failed");
+    });
+
+    it('carries the new-response dot when it finished', () => {
+        setUnseen({ 'thread-1': 'finished' });
+        render();
+
+        expect(row().querySelector('.thread-new-response')).not.toBeNull();
+        expect(row().querySelector('.thread-unseen-mark')).toBeNull();
+        expect(rowButton().getAttribute('aria-label')).toBe('Reading list, new response');
+    });
+
+    it('shows one mark only, the run\'s, while a response is going again', () => {
+        setUnseen({ 'thread-1': 'failed' });
+        setRunning('thread-1');
+        render();
+
+        expect(row().querySelector('.thread-run-indicator')).not.toBeNull();
+        expect(row().querySelector('.thread-unseen-mark, .thread-new-response')).toBeNull();
+    });
+});
+
+describe('renaming a chat', () => {
+    const renameInput = () => container.querySelector<HTMLInputElement>('.history-row-rename');
+    /** Types into the field as a user does, through React's change handling. */
+    const type = (input: HTMLInputElement, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        act(() => {
+            setter.call(input, value);
+            input.setSelectionRange(value.length, value.length);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    };
+    const rerender = () => act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+
+    it('keeps what was typed when the row moves to another group while it is renamed', async () => {
+        setRunning('thread-1');
+        mocks.history = makeHistory({ pinnedThreads: [], groups: [{ label: 'Yesterday', threads: [thread] }] });
+        render();
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        type(renameInput()!, 'Reading list, drafts');
+
+        // Its response ended, dating it today: the row moves to Today.
+        setRunning();
+        mocks.history = makeHistory({ pinnedThreads: [], groups: [{ label: 'Today', threads: [thread] }] });
+        rerender();
+        await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+        const input = renameInput()!;
+        expect(input.closest('.beaver-window-nav-group')!.querySelector('.beaver-window-nav-group-label')!.textContent).toBe('Today');
+        expect(input.value).toBe('Reading list, drafts');
+        expect(input.ownerDocument.activeElement).toBe(input);
+        expect(mocks.history.renameThread).not.toHaveBeenCalled();
+
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+        expect(mocks.history.renameThread).toHaveBeenCalledExactlyOnceWith('thread-1', 'Reading list, drafts');
+    });
+
+    it('leaves Enter and Escape to an input method composing text', () => {
+        render();
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        const input = renameInput()!;
+        type(input, '読書');
+
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })); });
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true })); });
+
+        expect(mocks.history.renameThread).not.toHaveBeenCalled();
+        expect(renameInput()).not.toBeNull();
     });
 });

@@ -135,6 +135,7 @@ describe('slashDescriptorsEqual', () => {
 
     it('compares by value in order', () => {
         expect(slashDescriptorsEqual([d('x')], [d('x')])).toBe(true);
+        expect(slashDescriptorsEqual([{ ...d('x'), offset: 0 }], [{ ...d('x'), offset: 3 }])).toBe(false);
         expect(slashDescriptorsEqual([d('x')], [d('y')])).toBe(false);
         expect(slashDescriptorsEqual([d('x')], [d('x', 'other')])).toBe(false);
         expect(slashDescriptorsEqual([d('x')], [])).toBe(false);

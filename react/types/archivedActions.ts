@@ -20,7 +20,8 @@ export const ARCHIVED_ACTIONS: Action[] = [
         deprecated: true,
     },
 
-    // Superseded by builtin-fit-research, which now accepts attachments too.
+    // Superseded by builtin-fit-research (itself archived later), which
+    // accepted attachments too.
     {
         id: 'builtin-attachment-fit-research',
         name: 'fit-into-library-pdf',
@@ -111,4 +112,136 @@ export const ARCHIVED_ACTIONS: Action[] = [
         deprecated: true,
     },
 
+    // ── Removed after v0.28.1 ───────────────────────────────────────────
+
+    // Folded into builtin-find-papers, which searches on a topic or for what
+    // an attached collection is missing.
+    {
+        id: 'builtin-whats-new',
+        name: 'discover',
+        title: 'Discover new research',
+        description: 'Find notable recent or influential papers in your area that are not yet in your library.',
+        text: 'Find notable research I should know about in my area of interest.\n\nStep 1. Determine the focus: if I named a topic or question, use that. Otherwise, infer what I am currently working on from my most recent \nadditions. If there are multiple plausible topics, proceed with the most likely one and note the alternatives in your response; only ask me to choose when you genuinely cannot tell which I mean.\n\nStep 2. Run 1-2 parallel topic searches in my own library to understand what I already have in my library.\n\nStep 3. Run 2-3 external topic searches to find notable work in this area outside of my library. If external search is not available, stop here and tell me plainly: this action needs it, and I can get it by switching to the Beaver model or enabling Plus Tools in settings. Do not work around it — never invent a DOI or a title in order to look it up. Prioritize a mix of recent papers (last 2-3 \nyears) and influential work I appear to be missing. Return up to 8 papers not yet in my library ranked by relevance. For each, provide the \nauthors, publiation year, title, journal name, citation count (if available), and one sentence on why it matters to me. Always cite the external \nreference using a citation tag so I can add the ones I want. Do not add anything to my library. Just present the list.\n\nFormat your final response like this:\n\n[Short, high-level overview of what you found]\n\n1. **Smith (2019)**. Title of reference. *Name of Journal* (citations: X)\n[1-2 sentence on why this reference is relevant ending with a citation to the item]\n\n2. ... (repeat for up to 8 references)\n\n**Recap**: [End with a short recap of what you found and how it fits into my current work]',
+        argumentHint: 'Name a topic or research question',
+        targets: ['global'],
+        locked: true,
+        sortOrder: 510,
+        deprecated: true,
+    },
+
+    {
+        id: 'builtin-collection-gaps',
+        name: 'find-gaps',
+        title: 'What am I missing in this collection?',
+        description: 'Analyze this collection and suggest papers that fill its most important gaps.',
+        text: 'Analyze this collection and tell me what is missing.\n\nSteps:\n1. Survey the collection: the topics, methods, populations or cases, time periods, and perspectives it represents.\n2. Identify 2-4 specific gaps — subtopics, methods, or viewpoints that the collection\'s own scope implies but does not cover. Anchor each gap in what the collection is evidently about; do not invent adjacent topics.\n3. For each gap, use external search to find strong papers that would fill it. Also check whether good candidates are already in my library but outside this collection. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then base your suggestions only on my library and on works actually cited in the collection\'s items. Never invent a DOI or a title in order to look it up — look up only references you have actually seen.\n\nFormat: organize by gap. For each, give 1-2 sentences on what is missing and why it matters, then the suggested papers (up to 8 total across all gaps), each with a one-sentence rationale, cited as external references. Mark any suggestion that is already elsewhere in my library.\n\nIf the collection is small (under about 5 items), say the analysis is provisional and interpret its scope generously.',
+        argumentHint: 'Optional: what kind of gaps to look for',
+        targets: ['collection'],
+        sortOrder: 400,
+        deprecated: true,
+    },
+
+    // Folded into builtin-color-code, which takes a focus or categories of
+    // its own. Highlighting a topic across many papers still works as a
+    // plain request.
+    {
+        id: 'builtin-annotate',
+        name: 'annotate',
+        // Not "Annotate": that is now the color-code button.
+        title: 'Annotate (older)',
+        description: 'Create targeted highlight annotations across a document or your whole library.',
+        text: 'Create highlight annotations based on my request.\n\nSteps:\n1. Determine the scope:\n   - If I have a document open or attached, work within that document.\n   - If I have a collection selected, or my request names one, the scope is the documents in that collection.\n   - If my request names a topic across my library (for example, "all definitions of social capital"), search my library to find the relevant documents first. When the target is clear — a document is open or attached, a collection is selected, or my request names specific passages or a specific topic — proceed. Ask me to confirm the scope first only when it is genuinely ambiguous, such as a library-wide request with no clear target.\n2. Locate the matching passages and create a highlight on the 1-3 sentences that actually match, each with a short comment explaining why it matters. Use in-attachment search or the extract tool (if available) rather than reading each document end to end. Be selective — a few precise highlights beat many loose ones. If my request names several themes or categories, a document gets a highlight for a theme only where it has a passage that genuinely fits; never stretch a weaker passage to fill one. If the scope is more than about 15 documents, run it as one batch job across them; a document with no matching passage is a normal outcome, not a failure.\n3. Write a summary of what you highlighted (see format below).\n\nFormat the summary as a clear, scannable overview, not a long write-up. Open with one sentence stating the scope and how many highlights you made across how many documents. The rest depends on whether you ran a batch job.\n\n**Without a batch job:**\n- Give one section per document, each with a bold heading (the document title). Under each heading, give 2-4 sentences in prose describing what you highlighted there and why it matters, citing the new annotations inline. Keep it tight; do not restate every highlight verbatim. Documents with no match get one line each, not a section.\n- If only one document is involved, skip the per-document headings and give a single short section.\n- Close with a **Recap** that ties the highlights together. When multiple documents are involved, this recap must compare across them: where they agree, differ, or complement each other, and what the overall picture is. When only one document is involved, use the recap to state the single most important takeaway.\n\n**With a batch job:** every document\'s highlights are already listed in the library changes below your answer, so do not go document by document and do not write a note. Instead:\n- Give a short cross-document synthesis in prose: where the documents agree, differ, or complement each other, and what the overall picture is. Ground it in a handful of representative highlights, cited inline.\n- Add one line on the documents that got no highlights and why (no matching passage, or could not be read).\n- End with one sentence pointing me to the library changes below this answer for each document\'s highlights.\n\nKeep the whole summary readable at a glance: bold headings, short prose, no walls of text.',
+        argumentHint: 'What to highlight',
+        targets: ['global'],
+        sortOrder: 515,
+        deprecated: true,
+    },
+
+    // Little used. Finding related work is builtin-find-similar; comparing a
+    // paper with the library still works as a plain request.
+    {
+        id: 'builtin-fit-research',
+        name: 'fit-into-library',
+        title: 'How does this fit into my library?',
+        description: 'Position this paper against the rest of your library. What it supports, challenges, and extends.',
+        text: 'Show me how this paper relates to the rest of my library.\n\nSteps:\n1. Identify the paper\'s core question, method, and main claims. The abstract is often enough; read the full text only for a short article. For a long document or book, use the extract tool if available (ask for the research question, methods, and main findings) instead of reading it end to end. Otherwise read the introduction and conclusion.\n2. Search my library from several angles — same topic, same method, same phenomenon. To compare against the most relevant matches, use the extract tool if available to pull each one\'s question, method, and findings; otherwise read their most relevant passages.\n3. Write the result as a Zotero note attached to the item.\n\nThe note should contain: a short paragraph positioning the paper within my library; what it builds on or supports, what it challenges or complicates, and what it extends; a comparison table (paper, relationship, key difference); and a closing sentence on what this paper adds that my library did not already have. Cite every library paper you mention.\n\nIf little in my library relates to it, say so directly instead of forcing weak connections, and note that this paper opens a new area for me. If multiple items are attached, handle each in turn.',
+        argumentHint: 'What to compare, e.g. methods',
+        targets: ['items', 'attachment'],
+        sortOrder: 110,
+        deprecated: true,
+    },
+
+    // Little used. Asking about a paper's key references still works as a
+    // plain request.
+    {
+        id: 'builtin-extract-references',
+        name: 'key-references',
+        title: 'Find key references from this paper',
+        description: 'Identify key references in this paper, and whether you already have them.',
+        text: 'Identify the references this paper most depends on, so I can decide what to read next.\n\nSteps:\n1. Pick the 3-5 cited works that are genuinely load-bearing: foundational to its argument, the source of its method or data, or the main position it argues against. Judge by the role each reference plays in the text, not by how often it is cited. Read a short article in full; for a long document, focus on the framing sections and the bibliography, and use the extract tool (if available) or in-attachment search to see how the key works are actually used.\n2. For each key reference, explain in 1-2 sentences what role it plays in this paper.\n3. Search my library to check whether I already have each one. For the ones I am missing, look them up with `lookup_work` — it resolves known references by title, DOI, or ISBN and does not need external search — and cite them as external references so I can add them.\n\nFormat: a numbered list with the reference, its role in the paper, and whether it is already in my library. If the bibliography is not readable (e.g. a scanned PDF), say so and work from the citations you can read in the text.\n\nExample output:\n 1. **Davis (ed.)**, *Policing the Black Man: Arrest, Prosecution, and Imprisonment* (2018) <citation id="1-XKL32LOP"/> — In your library.\n Supplies the paper\'s central framing of disparate policing outcomes; the argument builds directly on its account of how discretion compounds at each stage of the process.\n Key passages: <citation id="1-ABC123D4" loc="s86-88"/> <citation id="1-ABC123D4" loc="s176-177"/>\n 2. **Smith**, *A Theory of Discretionary Enforcement* (2023) <citation external_id="W2141613219"/> — Not in your library (added as an external reference so you can import it).\n The main position the paper argues against; its model of enforcement as neutral is the foil the authors spend the second half rebutting.\n Key passages: <citation id="1-ABC123D4" loc="s23-24"/> <citation id="1-ABC123D4" loc="s298"/>\n [additional references]\n [short recap]\n',
+        targets: ['attachment'],
+        sortOrder: 230,
+        deprecated: true,
+    },
+
+    // Little used. builtin-tidy-up covers filing, and filing a selection or
+    // a collection still works as a plain request.
+    {
+        id: 'builtin-sort-into-collections',
+        name: 'sort-into-collections',
+        title: 'Sort into collections',
+        description: 'File the selected items into the collections where they best belong.',
+        text: 'File the attached items into my existing collections.\n\nSteps:\n1. Review my collections (including sub-collections) to understand how my library is organized.\n2. Add each item to the collection or collections where it clearly belongs — the best one or two, not every plausible match. Never remove an item from a collection it is already in.\n3. If an item fits no existing collection, do not force it: list it separately and suggest a sensible new collection name for it.\n\nFor more than about 50 items, run this as one batch job over all of them; below that, file them directly.\n\nWhen done, show a table of items and where each was filed, with the no-fit items and suggested new collections at the end; for a large set, give the counts per destination and a representative sample instead of every item.',
+        targets: ['items', 'collection'],
+        sortOrder: 150,
+        deprecated: true,
+    },
+
+    {
+        id: 'builtin-collection-organize-sub-collections',
+        name: 'organize-sub-collections',
+        title: 'Organize into thematic sub-collections',
+        description: 'Propose and create thematic sub-collections for the items in this collection.',
+        text: 'Organize the items in this collection into thematic sub-collections.\n\nSteps:\n1. Review existing sub-collections and whether they contain any items. Reuse existing sub-collections whenever they fit.\n2. Design a scheme of roughly 3-7 sub-collections with clear, mutually distinct themes and reasonably balanced sizes. Prefer themes that reflect how the material would actually be used, not surface keywords. If my message specifies an organizing principle (by method, by period, by debate), use it.\n3. Lay out the proposed scheme in your message first — each sub-collection with an item count and 2-3 example items. State it as your recommendation and keep going; do not stop to ask me to confirm it, since I approve the changes themselves as you call the tools. Ask me a question only if the scheme turns on a choice you genuinely cannot make for me (e.g. which organizing principle to use), and then ask that one question with the concrete alternatives as options.\n4. Create the new sub-collections first, then add each item to the one where it belongs — for more than about 40 items directly in this collection, as one batch job over them (not those already in a sub-collection). Items that fit nowhere stay where they are — list them at the end rather than forcing them in.\n\nFinish with a summary of the final structure.',
+        argumentHint: 'By theme, method or period',
+        targets: ['collection'],
+        sortOrder: 430,
+        deprecated: true,
+    },
+
+    // Covered by builtin-collection-literature-review, which writes a cited
+    // note on a topic at the length asked for.
+    {
+        id: 'builtin-create-note',
+        name: 'create-note',
+        title: 'Create a Zotero note',
+        description: 'Write a Zotero note on a topic, synthesized and cited from your library.',
+        text: 'Write a Zotero note on the topic I describe, grounded in my library.\n\nSteps:\n1. If the topic is clear from my message, proceed. If it is unclear, restate your best interpretation in one line and continue unless it is genuinely ambiguous or missing — in which case ask one brief clarifying question first.\n2. Search my library from several angles. Use the extract tool (if available) to pull what each relevant paper says about the topic; otherwise read the most relevant passages. Do not write from titles and metadata alone.\n3. Write a clear, well-structured note that synthesizes what my library says about the topic: a short title, a brief opening that states the takeaway, then sections in prose. Cite specific papers and specific passages where possible for every substantive claim.\n4. Where my library\'s evidence is thin, conflicting, or missing, say so explicitly in the note instead of papering over it. Do not assert anything you cannot support from my library.\n5. Save the result as a new Zotero note.',
+        argumentHint: 'What the note is about',
+        targets: ['global'],
+        sortOrder: 520,
+        deprecated: true,
+    },
+
+    // Not a research task: a question typed without an action does the same.
+    {
+        id: 'builtin-quick',
+        name: 'quick',
+        title: 'Quick answer',
+        description: 'Answer a quick question directly, with no tools or library search.',
+        text: 'Answer my question directly from your own knowledge. Do not call any tools (no library search, no web search, no document reading, no metadata or file lookups). Keep the response concise and conversational rather than a full research answer.',
+        argumentHint: 'Your quick question',
+        targets: ['global'],
+        sortOrder: 560,
+        deprecated: true,
+    },
+
 ];
+
+/** Commands of archived actions that a built-in now covers, and the id of
+ *  that built-in: typing the old command in the slash menu finds it. */
+export const RETIRED_COMMANDS: Readonly<Record<string, string>> = {
+    discover: 'builtin-find-papers',
+    'find-gaps': 'builtin-find-papers',
+    'key-references': 'builtin-find-similar',
+};

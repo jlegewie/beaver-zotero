@@ -170,7 +170,7 @@ describe('externalFiles', () => {
         });
 
         it('rejects oversize files', async () => {
-            setupGlobals({ size: 101 * 1024 * 1024 });
+            setupGlobals({ size: 201 * 1024 * 1024 });
             const result = await attachExternalFile('/home/user/huge.pdf');
             expect(result).toMatchObject({ status: 'rejected', reason: 'file_too_large' });
         });

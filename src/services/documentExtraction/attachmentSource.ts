@@ -290,6 +290,33 @@ const REMOTE_CACHE_MAX = 10;
 // successive handlers in one agent turn do not each re-download it.
 const REMOTE_CACHE_MAX_TOTAL_BYTES = 1000 * 1024 * 1024;
 
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let cacheDisposed = false;
+
+/** Each bundle owns its downloads. An outstanding read may still return its
+ * bytes to the caller, but must not refill a retired cache. */
+export function disposeRemoteAttachmentCache(): void {
+    cacheDisposed = true;
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    remoteDataCache.clear();
+    remoteInflight.clear();
+}
+
+// Hits only extend deadlines. Keep one wakeup and check the actual timestamps
+// then, so even the last files read before a long idle period leave memory.
+function expireRemoteAttachments(): void {
+    expiryTimer = undefined;
+    const now = Date.now();
+    let next = Infinity;
+    for (const [key, entry] of remoteDataCache) {
+        const remaining = entry.ts + REMOTE_CACHE_TTL_MS - now;
+        if (remaining <= 0) remoteDataCache.delete(key);
+        else next = Math.min(next, remaining);
+    }
+    if (next !== Infinity) expiryTimer = setTimeout(expireRemoteAttachments, next);
+}
+
 const REMOTE_MISSING_TTL_MS = 5 * 60_000;
 const localRemoteMissingFiles = new Map<string, number>();
 
@@ -322,12 +349,13 @@ function admitToRemoteCache(cacheKey: string, data: Uint8Array): void {
     // `checkAttachmentDataSize` here, the `skipSizeCheck` ones by checking at
     // the call site — so retaining them only holds memory for a re-read that
     // will fail the same way.
+    if (cacheDisposed) return;
     if (data.length > effectiveMaxFileSizeMB() * 1024 * 1024) return;
     if (data.length > REMOTE_CACHE_MAX_TOTAL_BYTES) return;
 
     const now = Date.now();
     for (const [key, value] of remoteDataCache) {
-        if (now - value.ts > REMOTE_CACHE_TTL_MS) remoteDataCache.delete(key);
+        if (now - value.ts >= REMOTE_CACHE_TTL_MS) remoteDataCache.delete(key);
     }
 
     let residentBytes = data.length;
@@ -344,6 +372,7 @@ function admitToRemoteCache(cacheKey: string, data: Uint8Array): void {
     }
 
     remoteDataCache.set(cacheKey, { data, ts: now });
+    if (expiryTimer === undefined) expiryTimer = setTimeout(expireRemoteAttachments, REMOTE_CACHE_TTL_MS);
 }
 
 function rememberRemoteMissing(missingKey: string): void {
@@ -356,6 +385,21 @@ function rememberRemoteMissing(missingKey: string): void {
     // Re-insert so the entry moves to the end and the map stays in expiry order.
     missing.delete(missingKey);
     missing.set(missingKey, now);
+}
+
+function remoteMissingKey(item: Zotero.Item): string {
+    return `${item.libraryID}-${item.key}#v${item.version || 0}`;
+}
+
+/** True when remote storage answered that it has no copy of this file in the last few minutes. */
+export function wasRemoteFileRecentlyMissing(item: Zotero.Item): boolean {
+    const missingAt = remoteMissingFiles().get(remoteMissingKey(item));
+    return missingAt !== undefined && Date.now() - missingAt < REMOTE_MISSING_TTL_MS;
+}
+
+/** Remember that remote storage has no copy of this file. */
+export function markRemoteFileMissing(item: Zotero.Item): void {
+    rememberRemoteMissing(remoteMissingKey(item));
 }
 
 /** Forget a cached 404 for an attachment, so an explicit retry asks the server again. */
@@ -383,9 +427,8 @@ async function readRemoteAttachmentData(
         return cached.data;
     }
 
-    const missingKey = `${itemRef}#v${item.version || 0}`;
-    const missingAt = remoteMissingFiles().get(missingKey);
-    if (missingAt !== undefined && Date.now() - missingAt < REMOTE_MISSING_TTL_MS) {
+    const missingKey = remoteMissingKey(item);
+    if (wasRemoteFileRecentlyMissing(item)) {
         logger(`loadAttachmentData: remote file recently reported missing for ${itemRef}; not downloading`, 3);
         // Built in this realm so `isRemoteFileMissingError` recognizes it here.
         const error = new PermanentDownloadError('File not found on server (404): reported missing in the last few minutes');
@@ -402,14 +445,14 @@ async function readRemoteAttachmentData(
     logger(`loadAttachmentData: downloading remote attachment for ${itemRef}`, 3);
     const startedAt = Date.now();
     const downloadPromise = getAttachmentDataInMemory(item, AGENT_DOWNLOAD_OPTIONS);
-    remoteInflight.set(cacheKey, downloadPromise);
+    if (!cacheDisposed) remoteInflight.set(cacheKey, downloadPromise);
 
     let data: Uint8Array;
     try {
         data = await downloadPromise;
         logger(`loadAttachmentData: downloaded remote attachment for ${itemRef} (${(data.length / 1024 / 1024).toFixed(2)}MB in ${Date.now() - startedAt}ms)`, 3);
     } catch (error) {
-        if (isRemoteFileMissingError(error)) rememberRemoteMissing(missingKey);
+        if (!cacheDisposed && isRemoteFileMissingError(error)) rememberRemoteMissing(missingKey);
         onRemoteFailure?.(error);
         throw error;
     } finally {

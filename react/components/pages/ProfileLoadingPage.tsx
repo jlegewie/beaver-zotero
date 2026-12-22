@@ -4,6 +4,7 @@ import { profileSyncStatusAtom } from "../../atoms/profile";
 import { triggerProfileRefresh } from "../../hooks/useProfileSync";
 import { Spinner } from "../icons/icons";
 import Button from "@beaver/agent-ui/primitives/Button";
+import ConnectionFailureNotice, { CONNECTION_NOTICE_MIN_ATTEMPT } from "./ConnectionFailureNotice";
 
 /**
  * Rendered by Sidebar when the user is authenticated but the profile has not been
@@ -13,6 +14,7 @@ import Button from "@beaver/agent-ui/primitives/Button";
  * Three visual states derived from profileSyncStatusAtom:
  *  - ok with no profile yet: spinner + "Connecting…".
  *  - transient (with offline flag): "You're offline" or "Reconnecting…" + manual retry.
+ *    After repeated failures while online, ConnectionFailureNotice replaces it.
  *  - fatal: error message + manual retry, plus the status's own heading and
  *    documentation link when it identified the cause (see instanceAccount).
  */
@@ -22,6 +24,7 @@ const ProfileLoadingPage: React.FC = () => {
     const isFatal = status.kind === 'fatal';
     const isTransient = status.kind === 'transient';
     const isOffline = isTransient && status.offline;
+    const showConnectionNotice = isTransient && !isOffline && status.attempt >= CONNECTION_NOTICE_MIN_ATTEMPT;
 
     const heading = isFatal
         ? status.title ?? "Couldn't load your profile"
@@ -40,6 +43,21 @@ const ProfileLoadingPage: React.FC = () => {
                     ? `Trying again… (attempt ${status.attempt})`
                     : "Re-establishing connection to the Beaver service."
                 : "Loading your profile…";
+
+    if (showConnectionNotice) {
+        return (
+            <div id="profile-loading-page" className="display-flex flex-col flex-1 min-h-0 min-w-0">
+                <ConnectionFailureNotice
+                    message={status.message}
+                    actions={
+                        <Button variant="solid" onClick={() => triggerProfileRefresh()}>
+                            Try again
+                        </Button>
+                    }
+                />
+            </div>
+        );
+    }
 
     return (
         <div

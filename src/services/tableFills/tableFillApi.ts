@@ -29,8 +29,8 @@ import { gzipUtf8BytesChunked } from '../../utils/gzip';
  */
 const FILL_TIMEOUT_MS = 6 * 60_000;
 
-/** Bodies are deflated fast, in short slices, so the main thread stays free. */
-const FILL_GZIP_OPTIONS = { level: 1, yieldAfterChars: 256 * 1024 };
+/** Bodies are deflated at standard level 6 in short slices so the main thread stays free. */
+const FILL_GZIP_OPTIONS = { level: 6, yieldAfterChars: 256 * 1024 };
 
 /** A row's document as the shared helper serialized it. */
 export interface SerializedFillDocument {

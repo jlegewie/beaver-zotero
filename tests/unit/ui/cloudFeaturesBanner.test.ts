@@ -12,7 +12,6 @@ vi.mock('../../../react/atoms/profile', async () => {
     return {
         cloudConsentAtom: atom('pending'),
         accountGenerationAtom: atom(1),
-        hasOcrAccessAtom: atom(false),
         hasSearchIndexAccessAtom: atom(() => access.search),
         cloudProductNameAtom: atom('Beaver Pro'),
         cloudBetaAtom: atom(true),
@@ -48,7 +47,9 @@ it('offers both answers while consent is pending and records the choice', async 
     const store = createStore();
     await render(store, async container => {
         expect(container.textContent).toContain('Beaver Pro Beta');
-        expect(container.textContent).toContain('Full-text search and OCR');
+        expect(container.textContent).toContain('Full-text search');
+        // OCR of scans has its own consent and is not offered here.
+        expect(container.textContent).not.toContain('OCR');
         expect(buttons(container)).toEqual(['Not now', 'Accept and turn on']);
         const accept = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Accept and turn on')!;
         await act(async () => accept.click());

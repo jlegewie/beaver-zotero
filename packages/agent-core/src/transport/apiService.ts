@@ -46,6 +46,43 @@ export interface RequestOptions {
      * change while it waits on authentication.
      */
     assertDispatch?: () => void;
+    /**
+     * Enable conditional GET caching via `ETag` / `If-None-Match` scoped to the
+     * current credential generation. On HTTP 304, returns a fresh parse of the
+     * cached body without re-downloading it.
+     */
+    etagCache?: boolean;
+    /** Withhold even malformed response bodies from diagnostics. */
+    sensitiveResponse?: boolean;
+}
+
+export interface PostOptions extends RequestOptions {
+    /** Bind both the initial token and any refreshed token to the originating account. */
+    expectedAccountId?: string;
+}
+
+interface DispatchOptions extends PostOptions {
+    rawBody?: Uint8Array;
+    headers?: Record<string, string>;
+    acceptNotModified?: boolean;
+}
+
+function checkAccount(expected: string | undefined, actual: string | undefined): void {
+    if (expected !== undefined && actual !== expected) {
+        throw Object.assign(new Error('The account changed during this operation'), { code: 'ACCOUNT_CHANGED' });
+    }
+}
+
+export const MAX_ETAG_CACHE_ENTRIES = 64;
+/** Maximum UTF-16 byte budget held across all ETag entries per ApiService instance. */
+export const MAX_ETAG_CACHE_BYTES = 4 * 1024 * 1024;
+/** Maximum UTF-16 byte size of a single cached ETag response body. */
+export const MAX_ETAG_CACHE_ENTRY_BYTES = 1 * 1024 * 1024;
+
+interface EtagCacheEntry {
+    etag: string;
+    bodyText: string;
+    bytes: number;
 }
 
 /** An in-flight call's abort controller plus the deadline that armed it. */
@@ -112,6 +149,9 @@ export class ApiService {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private responseGenerations = new WeakMap<Response, number>();
+    private etagCache = new Map<string, EtagCacheEntry>();
+    private etagCacheBytes = 0;
+    private etagCacheGeneration: number | undefined;
 
     constructor(baseUrl?: string) {
         this.overrideBaseUrl = baseUrl;
@@ -193,7 +233,7 @@ export class ApiService {
         return this.createSessionRefreshError('Session refresh failed');
     }
 
-    private async refreshAccessToken(context: string): Promise<string> {
+    private async refreshAccessToken(context: string, expectedAccountId?: string): Promise<string> {
         try {
             const refreshResult = await credentials.refreshSession();
 
@@ -208,6 +248,7 @@ export class ApiService {
                 throw new SessionExpiredError('Session expired and refresh failed');
             }
 
+            checkAccount(expectedAccountId, refreshResult.data.session?.user?.id);
             return token;
         } catch (error) {
             if ((error as any)?.code === 'ACCOUNT_CHANGED') throw error;
@@ -225,7 +266,7 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: { rawBody?: Uint8Array; headers?: Record<string, string>; assertDispatch?: () => void },
+        options?: DispatchOptions,
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const configurationError = getTransportConfigurationError();
@@ -246,14 +287,12 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: { rawBody?: Uint8Array; headers?: Record<string, string>; assertDispatch?: () => void },
+        options?: DispatchOptions,
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const bodyText = body === undefined ? undefined : JSON.stringify(body);
         const requestBody = options?.rawBody ?? bodyText;
-        const logMessage = method === 'PATCH' && bodyText
-            ? `${method}: ${endpoint} ${bodyText}`
-            : `${method}: ${endpoint}`;
+        const logMessage = `${method}: ${endpoint}`;
 
         // Supabase auth calls do not accept our AbortSignal. Do not let one
         // that finishes after the caller's deadline dispatch a request late.
@@ -295,7 +334,7 @@ export class ApiService {
             }
         };
 
-        let headers = await this.getAuthHeaders();
+        let headers = await this.getAuthHeaders(options?.expectedAccountId);
         throwIfDeadlineExpired();
         logger(logMessage);
 
@@ -303,7 +342,7 @@ export class ApiService {
         throwIfDeadlineExpired();
         if (response.status === 401) {
             logger(`${method}: Received 401 for ${endpoint}. Refreshing session and retrying once.`, 2);
-            const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`);
+            const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`, options?.expectedAccountId);
             throwIfDeadlineExpired();
             headers = this.buildAuthHeaders(refreshedToken);
             response = await makeRequest(headers);
@@ -316,8 +355,8 @@ export class ApiService {
         }
 
         throwIfDeadlineExpired();
-        if (!response.ok) {
-            await this.handleApiError(response, generation);
+        if (!response.ok && !(options?.acceptNotModified && response.status === 304)) {
+            await this.handleApiError(response, generation, options?.sensitiveResponse);
         }
 
         // Every successful REST call proves Beaver's regular HTTPS API was
@@ -330,13 +369,14 @@ export class ApiService {
         return response;
     }
 
-    private async parseJsonResponse<T>(response: Response, method: HttpMethod): Promise<T> {
+    private async parseJsonResponse<T>(response: Response, method: HttpMethod, sensitive = false): Promise<T> {
         const responseText = await response.text();
         const generation = this.responseGenerations.get(response);
         if (generation !== undefined) assertCredentialGeneration(generation);
         try {
             return JSON.parse(responseText) as T;
         } catch (parseError) {
+            if (sensitive) throw new Error('Invalid JSON response.');
             logger(`${method}: JSON parse error. Response text: ${responseText}`);
             throw parseError;
         }
@@ -347,7 +387,7 @@ export class ApiService {
     * This method leverages credentials.getSession() to ensure a valid
     * access token is available, automatically handling token refreshes.
     */
-    async getAuthHeaders(): Promise<Record<string, string>> {
+    async getAuthHeaders(expectedAccountId?: string): Promise<Record<string, string>> {
         const { data, error } = await credentials.getSession();
 
         if (error) {
@@ -359,11 +399,12 @@ export class ApiService {
             throw new SessionExpiredError('User not authenticated');
         }
 
+        checkAccount(expectedAccountId, data.session.user?.id);
         // Defense-in-depth: refresh if the token expires within 30s
         const expiresAt = data.session.expires_at;
         if (expiresAt && expiresAt - Math.floor(Date.now() / 1000) < 30) {
             logger('Access token expired or near-expiry, refreshing session');
-            const refreshedToken = await this.refreshAccessToken('getAuthHeaders');
+            const refreshedToken = await this.refreshAccessToken('getAuthHeaders', expectedAccountId);
             return this.buildAuthHeaders(refreshedToken);
         }
         
@@ -393,12 +434,12 @@ export class ApiService {
     /**
     * Handles API response errors and throws appropriate custom errors
     */
-    private async handleApiError(response: Response, generation: number): Promise<never> {
+    private async handleApiError(response: Response, generation: number, sensitive = false): Promise<never> {
         let errorBody = '';
         try {
             errorBody = await response.text();
             assertCredentialGeneration(generation);
-            logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
+            if (!sensitive) logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
             const errorJson = JSON.parse(errorBody);
             const detail = errorJson.detail;
             if (response.status === 403 && typeof detail === 'string' && CREDENTIALS_BLOCKED_DETAILS.has(detail)) {
@@ -421,7 +462,7 @@ export class ApiService {
         } catch (e) {
             assertCredentialGeneration(generation);
             if (isApiError(e)) throw e;
-            logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
+            if (!sensitive) logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
             if (response.status >= 500) {
                 throw new ServerError(`Server error: ${response.status} - ${response.statusText}`);
             }
@@ -429,25 +470,95 @@ export class ApiService {
         }
     }
     
+    private etagCacheFor(generation: number): Map<string, EtagCacheEntry> {
+        if (this.etagCacheGeneration !== generation) {
+            this.etagCache.clear();
+            this.etagCacheBytes = 0;
+            this.etagCacheGeneration = generation;
+        }
+        return this.etagCache;
+    }
+
+    private readEtagCache(generation: number, cacheKey: string): EtagCacheEntry | undefined {
+        const cache = this.etagCacheFor(generation);
+        const entry = cache.get(cacheKey);
+        if (!entry) return undefined;
+        // Refresh insertion order for LRU eviction.
+        cache.delete(cacheKey);
+        cache.set(cacheKey, entry);
+        return entry;
+    }
+
+    private writeEtagCache(generation: number, cacheKey: string, etag: string, bodyText: string): void {
+        const cache = this.etagCacheFor(generation);
+        const prev = cache.get(cacheKey);
+        if (prev) {
+            this.etagCacheBytes -= prev.bytes;
+            cache.delete(cacheKey);
+        }
+        const bytes = bodyText.length * 2;
+        if (bytes > MAX_ETAG_CACHE_ENTRY_BYTES) {
+            return;
+        }
+        cache.set(cacheKey, { etag, bodyText, bytes });
+        this.etagCacheBytes += bytes;
+        while (cache.size > MAX_ETAG_CACHE_ENTRIES || this.etagCacheBytes > MAX_ETAG_CACHE_BYTES) {
+            const oldest = cache.entries().next().value;
+            if (!oldest) break;
+            cache.delete(oldest[0]);
+            this.etagCacheBytes -= oldest[1].bytes;
+        }
+    }
+
     /**
     * Performs a GET request
     */
     async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
-            const response = await this.request(endpoint, 'GET', undefined, deadline);
-            return await this.parseJsonResponse<T>(response, 'GET');
+            const dispatch = { assertDispatch: options?.assertDispatch, sensitiveResponse: options?.sensitiveResponse };
+            if (!options?.etagCache) {
+                const response = await this.request(endpoint, 'GET', undefined, deadline, dispatch);
+                return await this.parseJsonResponse<T>(response, 'GET', options?.sensitiveResponse);
+            }
+            const generation = getCredentialGeneration();
+            const cacheKey = `${this.baseUrl}${endpoint}`;
+            const cached = this.readEtagCache(generation, cacheKey);
+            const response = await this.request(endpoint, 'GET', undefined, deadline, {
+                ...dispatch,
+                ...(cached ? { headers: { 'If-None-Match': cached.etag }, acceptNotModified: true } : {}),
+            });
+            if (response.status === 304 && cached) {
+                assertCredentialGeneration(generation);
+                return JSON.parse(cached.bodyText) as T;
+            }
+            const responseText = await response.text();
+            const responseGen = this.responseGenerations.get(response) ?? generation;
+            assertCredentialGeneration(responseGen);
+            let parsed: T;
+            try {
+                parsed = JSON.parse(responseText) as T;
+            } catch (parseError) {
+                if (options.sensitiveResponse) throw new Error('Invalid JSON response.');
+                logger(`GET: JSON parse error. Response text: ${responseText}`);
+                throw parseError;
+            }
+            const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
+            if (etag) this.writeEtagCache(responseGen, cacheKey, etag, responseText);
+            return parsed;
         });
     }
 
     /**
     * Performs a POST request
     */
-    async post<T>(endpoint: string, body: any, options?: RequestOptions): Promise<T> {
+    async post<T>(endpoint: string, body: any, options?: PostOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             const response = await this.request(endpoint, 'POST', body, deadline, {
                 assertDispatch: options?.assertDispatch,
+                expectedAccountId: options?.expectedAccountId,
+                sensitiveResponse: options?.sensitiveResponse,
             });
-            return await this.parseJsonResponse<T>(response, 'POST');
+            return await this.parseJsonResponse<T>(response, 'POST', options?.sensitiveResponse);
         });
     }
 
@@ -498,7 +609,7 @@ export class ApiService {
     */
     async patch<T>(endpoint: string, body: any, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
-            const response = await this.request(endpoint, 'PATCH', body, deadline);
+            const response = await this.request(endpoint, 'PATCH', body, deadline, { assertDispatch: options?.assertDispatch });
             return await this.parseJsonResponse<T>(response, 'PATCH');
         });
     }
@@ -506,8 +617,7 @@ export class ApiService {
     /**
     * Performs a DELETE request
     */
-    async delete(endpoint: string): Promise<void> {
-        await this.request(endpoint, 'DELETE');
-        return;
+    async delete(endpoint: string, options?: Pick<RequestOptions, 'timeoutMs'>): Promise<void> {
+        await withDeadline(options, (deadline) => this.request(endpoint, 'DELETE', undefined, deadline));
     }
 }

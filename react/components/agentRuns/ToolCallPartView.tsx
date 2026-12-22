@@ -36,6 +36,7 @@ import {
     TextAlignLeftIcon,
     DocumentValidationIcon,
     FolderDetailIcon,
+    FolderIcon,
     FolderAddIcon,
     DatabaseIcon,
     IdeaIcon,
@@ -86,6 +87,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
     // Annotation tools
     get_annotations: HighlighterIcon,
     find_annotations: HighlighterIcon,
+    find_highlight_passages: HighlighterIcon,
 
     // Reading tools
     search_in_documents: TextAlignLeftIcon,
@@ -134,6 +136,8 @@ const TOOL_ICONS: Record<string, IconComponent> = {
 
     // Organize items tool
     organize_items: TaskDoneIcon,
+    edit_item_tags: TagIcon,
+    edit_item_collections: FolderIcon,
 
     // Tag and collection management (matches getAgentActionToolIcon)
     manage_tags: TagIcon,
@@ -316,6 +320,8 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         part.tool_name === 'edit_annotations' ||
         part.tool_name === 'delete_annotations' ||
         part.tool_name === 'organize_items' ||
+        part.tool_name === 'edit_item_tags' ||
+        part.tool_name === 'edit_item_collections' ||
         part.tool_name === 'merge_items' ||
         part.tool_name === 'manage_tags' ||
         part.tool_name === 'manage_collections' ||
@@ -350,10 +356,8 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
             ? 'confirm_external_search'
             : part.tool_name;
 
-    // A write tool that returned successfully without producing an agent action
-    // wrote nothing — the item already held the requested value. Its payload is
-    // guidance for the model, not a result, so the row says "no change needed"
-    // and stays collapsed rather than exposing it (see isEmptyWriteReturn).
+    // Keep no-op writes and preflight guidance collapsed. The label describes
+    // the outcome without exposing instructions meant for the model.
     const isNoChangeReturn =
         isStandardAgentActionTool &&
         !showAgentActionView &&
@@ -363,6 +367,7 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         view,
         enrich: labelEnrich,
         noChange: isNoChangeReturn,
+        plainTextReturn: typeof result?.content === 'string',
         notFound: isNoChangeReturn && isNotFoundWriteReturn(result),
     });
     // What the call acted on (an item title, a query) is content, so it takes

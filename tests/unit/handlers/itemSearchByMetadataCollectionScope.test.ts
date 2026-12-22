@@ -28,16 +28,25 @@ vi.mock('../../../src/utils/zoteroSerializers', () => ({
 
 const mocks = vi.hoisted(() => ({
     searchItemsByMetadata: vi.fn(),
+    searchItemIDsByMetadataInLibraries: vi.fn(async () => new Map<number, number[]>()),
+    loadMetadataMatches: vi.fn(async () => []),
     getSearchableLibraryIds: vi.fn(() => [1, 5]),
     resolveLibrariesFilter: vi.fn(() => ({ libraryIds: [1, 5], unresolved: [], excluded: [] })),
     librariesFilterError: vi.fn(() => null),
     resolveCollectionsFilter: vi.fn(),
     collectionsFilterError: vi.fn(() => null),
 }));
-const { searchItemsByMetadata, resolveCollectionsFilter, collectionsFilterError } = mocks;
+const {
+    searchItemsByMetadata,
+    searchItemIDsByMetadataInLibraries,
+    resolveCollectionsFilter,
+    collectionsFilterError,
+} = mocks;
 
 vi.mock('../../../src/utils/searchTools', () => ({
     searchItemsByMetadata: mocks.searchItemsByMetadata,
+    searchItemIDsByMetadataInLibraries: mocks.searchItemIDsByMetadataInLibraries,
+    loadMetadataMatches: mocks.loadMetadataMatches,
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
@@ -194,9 +203,7 @@ describe('handleItemSearchByMetadataRequest collection scope', () => {
         ]);
     });
 
-    it('searches without a collection scope when no filter is requested', async () => {
-        searchItemsByMetadata.mockResolvedValue([]);
-
+    it('searches every library at once when no collection filter is requested', async () => {
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r6',
@@ -205,7 +212,24 @@ describe('handleItemSearchByMetadataRequest collection scope', () => {
         } as any);
 
         expect(resolveCollectionsFilter).not.toHaveBeenCalled();
-        expect(searchItemsByMetadata.mock.calls.map((call) => call[0])).toEqual([1, 5]);
-        expect(searchItemsByMetadata.mock.calls[0][1].collection_keys).toBeUndefined();
+        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+        expect(searchItemIDsByMetadataInLibraries.mock.calls.map((call) => call[0])).toEqual([[1, 5]]);
+        expect(searchItemIDsByMetadataInLibraries.mock.calls[0][1].collection_keys).toBeUndefined();
+    });
+
+    it('searches each library on its own when a collection filter is requested', async () => {
+        resolveCollectionsFilter.mockReturnValue(resolvedTo([{ id: 11, key: 'AAAAAAAA', libraryID: 1 }]));
+        searchItemsByMetadata.mockResolvedValue([]);
+
+        await handleItemSearchByMetadataRequest({
+            type: 'item_search_by_metadata_request',
+            request_id: 'r7',
+            title_query: 'the',
+            collections_filter: ['Papers'],
+            limit: 10,
+        } as any);
+
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
+        expect(searchItemsByMetadata.mock.calls.map((call) => call[0])).toEqual([1]);
     });
 });

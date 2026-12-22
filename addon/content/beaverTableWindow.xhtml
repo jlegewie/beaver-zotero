@@ -8,6 +8,7 @@
 <?xml-stylesheet href="chrome://beaver/content/styles/agent-ui-components.css" type="text/css"?>
 <?xml-stylesheet href="chrome://beaver/content/styles/agent-ui-table.css" type="text/css"?>
 <?xml-stylesheet href="chrome://beaver/content/styles/beaver.css" type="text/css"?>
+<?xml-stylesheet href="chrome://beaver/content/styles/agent-ui-controls.css" type="text/css"?>
 <?xml-stylesheet href="chrome://beaver/content/styles/katex-embedded.css" type="text/css"?>
 <!DOCTYPE window>
 <!-- A stored table in a window of its own (src/ui/tableWindow.ts). The title
@@ -54,7 +55,7 @@
         <command id="cmd_beaverTableSources" data-table-command="sources"/>
         <command id="cmd_beaverTableAddItems" data-table-command="add-items"/>
         <command id="cmd_beaverTableAddColumn" data-table-command="add-column"/>
-        <command id="cmd_beaverTableAddNewItems" data-table-command="add-new-items"/>
+        <command id="cmd_beaverTableApplyUpdates" data-table-command="apply-updates"/>
         <command id="cmd_beaverTableFillPending" data-table-command="fill-pending"/>
         <command id="cmd_beaverTableFillTrial" data-table-command="fill-trial"/>
         <command id="cmd_beaverTableFillSelected" data-table-command="fill-selected"/>
@@ -140,7 +141,7 @@
             <menupopup id="menu_beaverTablePopup">
                 <menuitem data-l10n-id="beaver-table-window-add-items" command="cmd_beaverTableAddItems"/>
                 <menuitem data-l10n-id="beaver-table-window-add-column" command="cmd_beaverTableAddColumn"/>
-                <menuitem data-l10n-id="beaver-table-window-add-new-items" command="cmd_beaverTableAddNewItems"/>
+                <menuitem data-l10n-id="beaver-table-window-apply-updates" command="cmd_beaverTableApplyUpdates"/>
                 <menuitem data-l10n-id="beaver-table-window-sources" command="cmd_beaverTableSources"/>
                 <menuseparator/>
                 <menuitem data-l10n-id="beaver-table-window-fill-pending" command="cmd_beaverTableFillPending"/>

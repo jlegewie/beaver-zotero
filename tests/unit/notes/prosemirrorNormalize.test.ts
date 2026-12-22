@@ -29,10 +29,7 @@ describe('normalizeNoteHtml (ProseMirror roundtrip)', () => {
 
         it('returns empty string for whitespace-only paragraph', () => {
             const html = '<div data-schema-version="9"><p> </p></div>';
-            // ProseMirror may or may not treat whitespace-only as empty
-            const result = normalizeNoteHtml(html);
-            // Either empty or a minimal paragraph is acceptable
-            expect(typeof result).toBe('string');
+            expect(normalizeNoteHtml(html)).toBe('');
         });
     });
 

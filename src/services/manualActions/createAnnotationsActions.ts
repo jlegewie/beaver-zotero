@@ -3,7 +3,7 @@
  * Used by AgentActionView for post-run manual apply and undo.
  */
 
-import { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { AgentAction, isAnnotationAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type {
     CreateHighlightAnnotationsResultData,
@@ -35,10 +35,14 @@ export async function executeCreateNoteAnnotationsAction(
 }
 
 /**
- * Undo a bulk annotation action by deleting every created annotation.
+ * Undo an annotation action by deleting every annotation it created: those of
+ * a bulk action, or the one of an older per-annotation action
+ * (`highlight_annotation`, `note_annotation`), whose result is its reference.
  */
 export async function undoCreateAnnotationsAction(action: AgentAction): Promise<void> {
-    const created = action.result_data?.created;
+    const created = isAnnotationAgentAction(action)
+        ? (action.result_data?.zotero_key ? [action.result_data] : [])
+        : action.result_data?.created;
     if (!Array.isArray(created) || created.length === 0) {
         logger(`undoCreateAnnotationsAction: No created annotations for action ${action.id}`, 1);
         return;

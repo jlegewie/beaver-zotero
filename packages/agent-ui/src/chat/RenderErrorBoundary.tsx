@@ -65,6 +65,8 @@ export interface RenderErrorNoticeProps {
     runId?: string | null;
     /** The client's way out (e.g. a "New chat" button), shown as the notice's primary action. */
     actions?: React.ReactNode;
+    /** A guide for this kind of failure, offered first among the notice's links. */
+    help?: { label: string; url: string };
     /**
      * Whether to offer the client's report form. Off for a surface that does
      * not render that form; the notice then offers the support email instead.
@@ -95,6 +97,7 @@ export const RenderErrorNotice: React.FC<RenderErrorNoticeProps> = ({
     threadId,
     runId,
     actions,
+    help,
     reportable = true,
     layout = 'card',
     className = '',
@@ -142,6 +145,15 @@ export const RenderErrorNotice: React.FC<RenderErrorNoticeProps> = ({
     const reportLabel = reportRenderError ? 'Report problem' : openExternalUrl ? 'Email support' : null;
     const links = (
         <div className="beaver-render-error-links">
+            {help && openExternalUrl && (
+                <button
+                    type="button"
+                    className="beaver-render-error-link"
+                    onClick={() => openExternalUrl(help.url)}
+                >
+                    {help.label}
+                </button>
+            )}
             {reportLabel && (
                 <button
                     type="button"

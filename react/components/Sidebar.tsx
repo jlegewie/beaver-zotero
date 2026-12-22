@@ -27,7 +27,10 @@ import SessionRestorePage from './pages/SessionRestorePage';
 import FreeOnboardingPage from './pages/FreeOnboardingPage';
 import DragDropWrapper from './input/DragDropWrapper';
 import DialogContainer from './dialog/DialogContainer';
+import DraftStatus from './history/DraftStatus';
 import ThreadListView from './ThreadListView';
+import ChatHistoryLoadFailure from './ChatHistoryLoadFailure';
+import { shownThreadLoadFailureAtom } from '../atoms/threads';
 import CreditInfoBar from './input/CreditInfoBar';
 import { PaymentPastDueLine } from './billing/PaymentPastDueBanner';
 import { paymentPastDueNoticeAtom } from '../atoms/profile';
@@ -49,6 +52,7 @@ import FindBar from './ui/FindBar';
 import { chatLineSpacingAtom, CHAT_LINE_SPACING } from '../atoms/preferences';
 import RenderErrorBoundary from '@beaver/agent-ui/chat/RenderErrorBoundary';
 import { currentThreadIdAtom } from '../atoms/threads';
+import { PreferredLanguageTipTrigger } from '../hooks/usePreferredLanguageTip';
 
 interface SidebarProps {
     location: 'library' | 'reader';
@@ -260,6 +264,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
 
     // Determine if we're in the run view (has runs) or home view (no runs)
     const isThreadView = runsCount > 0;
+    // The chat shown could not be loaded: its failure stands in for it.
+    const chatLoadFailed = !!useAtomValue(shownThreadLoadFailureAtom);
 
     const handleScrollToBottom = () => {
         if (messagesContainerRef.current) {
@@ -404,6 +410,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
         <FindInChatControlsProvider value={find.controls}>
             <SidebarShell isWindow={isWindow} onFind={isThreadView ? find.open : undefined}>
                 <ScreenReaderRunAnnouncer inputRef={inputRef} surface={isWindow ? 'window' : 'sidebar'} />
+                <PreferredLanguageTipTrigger />
 
                 {/* Header */}
                 {header}
@@ -449,6 +456,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                                 <ThreadView ref={setMessagesContainerRef} />
                             </RenderErrorBoundary>
                         </FindQueryProvider>
+                    ) : chatLoadFailed ? (
+                        <ChatHistoryLoadFailure />
                     ) : (
                         <HomePage isWindow={isWindow} inputRef={inputRef} />
                     )}
@@ -500,6 +509,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                         </div>
                     )}
                 </div>
+
+                <DraftStatus />
 
                 {/* Credit info bar - always visible at bottom. In a chat, a failing
                     payment takes the slot: it is usually why credits run low. The

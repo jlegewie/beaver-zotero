@@ -19,7 +19,7 @@ export interface FirstRunFollowup {
 // ---------------------------------------------------------------------------
 const RELATED_IN_LIBRARY: FirstRunFollowup = {
     id: 'related_in_library',
-    title: 'Find related papers in my library',
+    title: 'Compare with papers in my library',
     prompt: 'Find papers in my library related to this one. Briefly compare their findings and methodology.',
 };
 
@@ -46,6 +46,8 @@ const COMPARE_TO_LIBRARY: FirstRunFollowup = {
  * Follow-ups for the "Where should we start?" launcher, keyed by the launched
  * built-in action id (mirrors the ids in `react/atoms/whereToStart.ts`).
  */
+const FOUND_PAPERS_FOLLOWUPS = [SAVE_TOP_TO_COLLECTION, COMPARE_TO_LIBRARY];
+
 export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
     // Find sources for a new project — created a collection and populated it.
     'builtin-start-project': [
@@ -77,12 +79,12 @@ export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
         RELATED_IN_LIBRARY,
         FIND_RELATED_ONLINE,
     ],
-    // Tidy up the library — a first batch of filing/tagging/metadata is done.
+    // Tidy up the library — a first task is done and a next step suggested.
     'builtin-tidy-up': [
         {
             id: 'continue_next_batch',
-            title: 'Continue with the next batch',
-            prompt: 'Continue tidying up the next batch of items using the same approach.',
+            title: 'Continue with the next step',
+            prompt: 'Go ahead with the next step you suggested. If you did not suggest one, continue with the items that remain, using the same approach.',
         },
         {
             id: 'design_tag_vocabulary',
@@ -90,11 +92,10 @@ export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
             prompt: 'Review the tags across my library and propose a small, consistent tag vocabulary. Merge near-duplicates and standardize casing.',
         },
     ],
-    // Discover new research — presented a list, added nothing yet.
-    'builtin-whats-new': [
-        SAVE_TOP_TO_COLLECTION,
-        COMPARE_TO_LIBRARY,
-    ],
+    // Find papers — presented a list, added nothing yet. Threads started
+    // with /discover, which it replaced, keep the same follow-ups.
+    'builtin-find-papers': FOUND_PAPERS_FOLLOWUPS,
+    'builtin-whats-new': FOUND_PAPERS_FOLLOWUPS,
 };
 
 function fillTemplate(text: string, topic?: string | null): string {
@@ -140,6 +141,7 @@ const WHERE_TO_START_CARD_KIND: Record<string, CardKind> = {
     'builtin-start-project': 'literature_review',
     'builtin-color-code': 'reading_assistant',
     'builtin-tidy-up': 'organize_library',
+    'builtin-find-papers': 'discover_research',
     'builtin-whats-new': 'discover_research',
 };
 

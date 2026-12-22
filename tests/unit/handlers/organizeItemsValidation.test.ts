@@ -67,6 +67,7 @@ describe("validateOrganizeItemsAction", () => {
         getLibraryIDFromGroupID: vi.fn((groupId: number) => (groupId === 12345 ? 100 : false)),
       },
       Items: {
+          loadDataTypes: vi.fn(async () => undefined),
         getByLibraryAndKeyAsync: vi.fn((libId: number, key: string) => makeItem(itemKind, libId, key)),
       },
       ItemTypes: { getName: vi.fn(() => "annotation") },

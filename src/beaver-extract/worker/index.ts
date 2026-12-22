@@ -25,7 +25,9 @@
 
 import {
     clearAllCachedDocs,
+    DocumentNotResidentError,
     getCacheStats,
+    residentKeyOf,
     sweepExpiredEntries,
 } from "./docCache";
 import { enqueue } from "./opQueue";
@@ -130,6 +132,7 @@ interface IncomingOpMessage {
     id?: number;
     op?: string;
     args?: Record<string, unknown>;
+    reportStart?: boolean;
 }
 
 interface IncomingConfigureMessage {
@@ -178,7 +181,7 @@ workerSelf.onmessage = (event: MessageEvent) => {
         return;
     }
 
-    const { id, op, args } = data as IncomingOpMessage;
+    const { id, op, args, reportStart } = data as IncomingOpMessage;
     if (typeof id !== "number" || typeof op !== "string") {
         return;
     }
@@ -206,12 +209,22 @@ workerSelf.onmessage = (event: MessageEvent) => {
     // reaches this handler only after the previous synchronous op returns.
     enqueue(async () => {
         const startedAtEpoch = Date.now();
+        // A cancelled synchronous op never sends its final timing reply.
+        if (reportStart) {
+            workerSelf.postMessage({
+                kind: "opStarted", id, startedAt: startedAtEpoch,
+                resident: residentKeyOf(args?.pdfData) !== undefined,
+            });
+        }
         const startedAt = performance.now();
         const timing = () => ({ startedAt: startedAtEpoch, opMs: performance.now() - startedAt });
+        // Reported on every reply so the client knows whether it may refer to
+        // this op's PDF by key next time (see `residentKeyOf`).
+        const resident = () => ({ residentKey: residentKeyOf(args?.pdfData) });
         try {
             const { result, transfer } = await dispatch(op, args);
             workerSelf.postMessage(
-                { id, ok: true, result, heapBytes: currentHeapBytes(), ...timing() },
+                { id, ok: true, result, heapBytes: currentHeapBytes(), ...timing(), ...resident() },
                 transfer || [],
             );
         } catch (e: unknown) {
@@ -224,6 +237,8 @@ workerSelf.onmessage = (event: MessageEvent) => {
                     message: err.message,
                     payload: err.payload,
                 };
+            } else if (e instanceof DocumentNotResidentError) {
+                error = { name: e.name, message: e.message };
             } else {
                 const message = e instanceof Error ? e.message : String(e);
                 error = { name: "Error", message };
@@ -251,6 +266,7 @@ workerSelf.onmessage = (event: MessageEvent) => {
                 error,
                 heapBytes: currentHeapBytes(),
                 ...timing(),
+                ...resident(),
             });
         }
     });

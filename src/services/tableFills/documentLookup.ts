@@ -7,11 +7,11 @@
 import type { Row } from '@beaver/agent-core/layouts/table';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
 import { getBestAttachmentBatch } from '../documentExtraction/attachmentInfoBatch';
-import { isRemoteAccessAvailable } from '../documentExtraction/attachmentSource';
+import { canReadMissingFile } from '../documentExtraction/fileDownload';
 import { safeFileExists } from '../../utils/attachmentFiles';
 import { isLibrarySearchable } from '../agentDataProvider/utils';
 import { libraryRefForLibraryID, parseItemReference, resolveLibraryRef } from '../../utils/libraryIdentity';
-import { isRowDocumentKind, type DocumentCandidate, type RowLookup } from './planner';
+import { isRowDocumentKind, type DocumentCandidate, type LookupRow, type RowLookup } from './planner';
 
 const LOOKUP_CHUNK = 200;
 
@@ -41,7 +41,7 @@ export function documentSendable(documentId: string): boolean {
 }
 
 /** Looks up the item rows, in chunks. */
-export async function lookupRowDocuments(rows: readonly Row[]): Promise<Map<string, RowLookup>> {
+export async function lookupRowDocuments(rows: readonly LookupRow[]): Promise<Map<string, RowLookup>> {
     const out = new Map<string, RowLookup>();
     for (let start = 0; start < rows.length; start += LOOKUP_CHUNK) {
         await lookupChunk(rows.slice(start, start + LOOKUP_CHUNK), out);
@@ -49,7 +49,7 @@ export async function lookupRowDocuments(rows: readonly Row[]): Promise<Map<stri
     return out;
 }
 
-async function lookupChunk(rows: readonly Row[], out: Map<string, RowLookup>): Promise<void> {
+async function lookupChunk(rows: readonly LookupRow[], out: Map<string, RowLookup>): Promise<void> {
     const items = new Map<string, Zotero.Item>();
     for (const row of rows) {
         const ref = row.ref;
@@ -98,7 +98,7 @@ async function lookupChunk(rows: readonly Row[], out: Map<string, RowLookup>): P
             fileChecks.push(
                 safeFileExists(attachment).then(
                     (exists) => {
-                        if (!exists && !isRemoteAccessAvailable(attachment)) candidate.missing = true;
+                        if (!exists && !canReadMissingFile(attachment, kind)) candidate.missing = true;
                     },
                     () => {},
                 ),

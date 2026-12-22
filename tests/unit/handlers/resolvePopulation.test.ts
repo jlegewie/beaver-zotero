@@ -45,6 +45,8 @@ describe('handleResolvePopulationRequest', () => {
     const attachmentsByParent = new Map<number, number[]>();
     /** Attachment itemIDs whose linkMode is LINK_MODE_LINKED_URL. */
     const linkedUrlAttachments = new Set<number>();
+    /** Attachment itemIDs that are Beaver tables (the SQL condition is checked in tableCounts.test.ts). */
+    const tableAttachments = new Set<number>();
     /** Attachment content types; an attachment absent here has none. */
     const contentTypes = new Map<number, string>();
     /** What the native search resolves to. */
@@ -165,6 +167,7 @@ describe('handleResolvePopulationRequest', () => {
         itemRows.clear();
         attachmentsByParent.clear();
         linkedUrlAttachments.clear();
+        tableAttachments.clear();
         contentTypes.clear();
         collections.clear();
         searchResultIds = [];
@@ -255,10 +258,11 @@ describe('handleResolvePopulationRequest', () => {
                     }
                     return;
                 }
-                if (/SELECT itemID FROM itemAttachments WHERE itemID IN .* AND linkMode = \?/.test(sql)) {
+                if (/SELECT IA\.itemID FROM itemAttachments IA WHERE IA\.itemID IN [\s\S]* AND \(IA\.linkMode = \? OR /.test(sql)) {
                     expect(params[params.length - 1]).toBe(LINKED_URL);
+                    expect(sql).toContain("SUBSTR(TV.value, 1, 15) = 'beaver://table/'");
                     for (const itemID of params.slice(0, -1)) {
-                        if (linkedUrlAttachments.has(itemID)) emit([itemID]);
+                        if (linkedUrlAttachments.has(itemID) || tableAttachments.has(itemID)) emit([itemID]);
                     }
                     return;
                 }
@@ -1404,6 +1408,61 @@ describe('handleResolvePopulationRequest', () => {
             expect(response.item_ids).toEqual(['g287629-4BXI95WE']);
         });
 
+        it('keeps the most recently added matches under newest_first and echoes it', async () => {
+            searchResultIds = [1, 2, 3, 4, 5];
+            seedItem(1, { dateAdded: '2024-05-01 00:00:00' });
+            seedItem(2, { dateAdded: '2024-04-01 00:00:00' });
+            seedItem(3, { dateAdded: '2024-03-01 00:00:00' });
+            seedItem(4, { dateAdded: '2024-02-01 00:00:00' });
+            seedItem(5, { dateAdded: '2024-01-01 00:00:00' });
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 2, order: 'newest_first' }),
+            );
+
+            expect(response.item_ids).toEqual(['u-KEY1', 'u-KEY2']);
+            expect(response.total_count).toBe(5);
+            expect(response.truncated).toBe(true);
+            expect(response.order_applied).toBe('newest_first');
+        });
+
+        it('echoes newest_first on a count-only request', async () => {
+            searchResultIds = [1, 2];
+            seedItem(1);
+            seedItem(2);
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 0, order: 'newest_first' }),
+            );
+
+            expect(response.item_ids).toEqual([]);
+            expect(response.total_count).toBe(2);
+            expect(response.order_applied).toBe('newest_first');
+        });
+
+        it('leaves out order_applied when no order was asked for', async () => {
+            searchResultIds = [1];
+            seedItem(1);
+
+            const response = await handleResolvePopulationRequest(makeRequest());
+
+            expect(response.order_applied).toBeUndefined();
+        });
+
+        it('applies exclusions before keeping the newest', async () => {
+            searchResultIds = [1, 2, 3];
+            seedItem(1, { dateAdded: '2024-03-01 00:00:00' });
+            seedItem(2, { dateAdded: '2024-02-01 00:00:00' });
+            seedItem(3, { dateAdded: '2024-01-01 00:00:00' });
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 1, order: 'newest_first', exclude_item_ids: ['u-KEY1'] }),
+            );
+
+            expect(response.item_ids).toEqual(['u-KEY2']);
+            expect(response.total_count).toBe(2);
+        });
+
         it('breaks a dateAdded tie by itemID', async () => {
             searchResultIds = [7, 3, 5];
             seedItem(7, { dateAdded: '2024-01-01 00:00:00' });
@@ -2304,12 +2363,14 @@ describe('handleResolvePopulationRequest', () => {
         expect(mainSearch()?.search).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves standalone linked-URL attachments out of the population', async () => {
+    it('leaves standalone linked-URL attachments and Beaver tables out of the population', async () => {
         seedItem(1, { attachments: [11] });
         seedItem(2, { itemType: 'attachment', key: 'ABCD2345' });
         seedItem(3, { itemType: 'attachment', key: 'EFGH6789' });
+        seedItem(4, { itemType: 'attachment', key: 'TABLE234' });
         linkedUrlAttachments.add(3);
-        searchResultIds = [1, 2, 3];
+        tableAttachments.add(4);
+        searchResultIds = [1, 2, 3, 4];
         const response = await handleResolvePopulationRequest(makeRequest({
             item_category: 'attachment', include_standalone_attachments: true,
         }));
@@ -2318,6 +2379,7 @@ describe('handleResolvePopulationRequest', () => {
         expect(response.matched_item_count).toBe(1);
         expect(response.item_ids).toContain('u-ABCD2345');
         expect(response.item_ids).not.toContain('u-EFGH6789');
+        expect(response.item_ids).not.toContain('u-TABLE234');
     });
 
     it('resolves a large standalone tranche with exclusions without paginated searches', async () => {

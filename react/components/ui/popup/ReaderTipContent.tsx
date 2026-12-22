@@ -1,7 +1,7 @@
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import React, { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
-import { ChartIcon, ChattingIcon, CancelIcon, HighlighterIcon, Icon, LibraryIcon } from '../../icons/icons';
+import { ChartIcon, ChattingIcon, CancelIcon, HighlighterIcon, Icon, QuillWriteIcon } from '../../icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { eventManager } from '../../../events/eventManager';
@@ -38,10 +38,10 @@ const features: ReaderTipFeature[] = [
         actionId: 'builtin-color-code',
     },
     {
-        icon: LibraryIcon,
-        title: 'Connect it to your library',
-        description: 'Ask whether the rest of your library confirms, contradicts, or extends this paper.',
-        actionId: 'builtin-fit-research',
+        icon: QuillWriteIcon,
+        title: 'Summarize it as a note',
+        description: 'Save a short, cited summary of the paper as a Zotero note.',
+        actionId: 'builtin-summarize',
     },
 ];
 

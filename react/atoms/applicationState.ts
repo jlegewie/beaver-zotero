@@ -1,12 +1,4 @@
-/**
- * Application-state builder.
- *
- * Assembles the `application_state` sent with each agent run (current view,
- * reader/note state, library/collection context, embedding-index status). This
- * is the Zotero implementation; it is exposed through an injectable provider so
- * a different host can supply its own document state via
- * `setApplicationStateProvider` without changing the run-start path.
- */
+/** Capture the host UI, searchable libraries and client environment for a prompt. */
 import { serializeCollectionReadIdentity } from '../../src/services/collections/collectionIdentity';
 import { getContextWindow } from '../runtime/windowRuntime';
 
@@ -14,15 +6,16 @@ import { Getter } from 'jotai';
 import { NoteState, ReaderState } from '@beaver/agent-core/types/attachments/apiTypes';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import {
-    ApplicationStateInput,
+    ZoteroApplicationStateInput,
+    ClientContextInput,
+    LibraryContextInput,
     CurrentCollection,
     CurrentLibrary,
     CurrentSavedSearch,
     CurrentSpecialCollection,
-    IndexingStatus,
     SpecialCollectionType,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import { currentReaderAttachmentAtom, readerTextSelectionAtom, stagedReaderActionContextAtom } from './messageComposition';
+import { currentReaderAttachmentAtom, stagedReaderActionContextAtom } from './messageComposition';
 import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 import type { TableState } from '@beaver/agent-core/types/attachments/apiTypes';
 import { selectedTableTabItemID } from '../../src/ui/tableTabContextPane';
@@ -41,14 +34,12 @@ import {
     getSubcollectionCounts,
 } from '../../src/services/agentDataProvider/collectionCounts';
 import { getSpecialCollectionItemCounts } from '../../src/services/agentDataProvider/specialCollectionCounts';
-import { excludedLibraryIdsAtom, searchableLibraryIdsAtom, processingModeAtom } from './profile';
+import { excludedLibraryIdsAtom, libraryScopeInitializedAtom, searchableLibraryIdsAtom, processingModeAtom } from './profile';
 import { ProcessingMode } from '@beaver/agent-core/types/profile';
 import { isLibraryTabAtom } from './ui';
 import { embeddingIndexStateAtom } from './embeddingIndex';
-import { BeaverDB } from '../../src/services/database';
-import { EmbeddingIndexer } from '../../src/services/embeddingIndexer';
+import { getIndexingStatus } from '../../src/services/agentDataProvider/indexingStatus';
 import { getLibrarySummaries } from '../../src/services/agentDataProvider/libraryCounts';
-import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
  * Maximum number of selected library items included in `library_selection`.
@@ -97,19 +88,8 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
     const contentKind = staged?.location?.contentKind ?? (reader?.type === 'pdf' || reader?.type === 'epub' || reader?.type === 'snapshot'
         ? reader.type
         : undefined);
-    let currentTextSelection = staged ? staged.selection : get(readerTextSelectionAtom);
-
-    let currentPage = staged
-        ? staged.selection?.page ?? staged.location?.currentPage ?? null
-        : reader ? getCurrentPage(reader) : null;
-    if (contentKind === 'epub') {
-        if (!staged) currentPage = getEpubReaderPage(reader);
-        if (currentTextSelection) {
-            // EPUB selection locations are section-based; keep page context at
-            // the reader level.
-            currentTextSelection = { text: currentTextSelection.text };
-        }
-    }
+    const currentPage = staged ? staged.location?.currentPage ?? null
+        : !reader ? null : contentKind === 'epub' ? getEpubReaderPage(reader) : getCurrentPage(reader);
 
     return {
         library_id: readerAttachment.libraryID,
@@ -117,7 +97,6 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
         library_ref: libraryRefForLibraryID(readerAttachment.libraryID) ?? undefined,
         current_page: currentPage,
         ...(contentKind && { content_kind: contentKind }),
-        ...(currentTextSelection && { text_selection: currentTextSelection })
     } as ReaderState;
 }
 
@@ -140,12 +119,8 @@ export function getNoteState(get: Getter, searchableLibraryIds: Set<number>): No
     };
 }
 
-/**
- * Assemble the full `application_state` for an agent run from the current
- * Zotero UI context (reader/note/library views, current library/collection,
- * embedding-index status, and per-library summaries).
- */
-export async function buildZoteroApplicationState(get: Getter): Promise<ApplicationStateInput> {
+/** Capture the visible view and selection before any asynchronous counts. */
+export async function buildZoteroApplicationState(get: Getter): Promise<ZoteroApplicationStateInput> {
     // Nothing identifying an excluded library (name, id, contents) may appear
     // in application state; only flags saying that one is open or selected.
     const contextWindow = getContextWindow();
@@ -389,67 +364,8 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
         }
     }
 
-    // Frontend embedding index status
-    const processingMode = get(processingModeAtom);
-    const localIndexingActive = processingMode !== ProcessingMode.BACKEND;
-    let indexingStatus: IndexingStatus | undefined;
-    if (localIndexingActive && searchableLibraryIds.length > 0) {
-        const indexState = get(embeddingIndexStateAtom);
-
-        let isComplete: boolean;
-        if (indexState.phase === 'incremental') {
-            isComplete = true;
-        } else {
-            try {
-                const db = Zotero.Beaver?.db as BeaverDB | undefined;
-                if (db) {
-                    const indexer = new EmbeddingIndexer(db);
-                    let allUpToDate = true;
-                    for (const libId of searchableLibraryIds) {
-                        const diffCheck = await indexer.shouldRunFullDiff(libId);
-                        if (diffCheck.needsDiff) {
-                            logger(`indexing_status: library ${libId} not complete: ${diffCheck.reason}`, 4);
-                            allUpToDate = false;
-                            break;
-                        }
-                    }
-                    isComplete = allUpToDate;
-                } else {
-                    isComplete = false;
-                }
-            } catch (err) {
-                logger(`indexing_status: state probe failed: ${err}`, 2);
-                isComplete = false;
-            }
-        }
-
-        let percentComplete: number | undefined;
-        let totalItems: number | undefined;
-        let itemsPending: number | undefined;
-        if (!isComplete && indexState.totalItems > 0) {
-            percentComplete = Math.min(100, Math.max(0, Math.round((indexState.indexedItems / indexState.totalItems) * 100)));
-            totalItems = indexState.totalItems;
-            itemsPending = Math.max(0, indexState.totalItems - indexState.indexedItems);
-        }
-
-        indexingStatus = {
-            is_complete: isComplete,
-            ...(!isComplete && percentComplete !== undefined ? { percent_complete: percentComplete } : {}),
-            ...(!isComplete && totalItems !== undefined ? { total_items: totalItems } : {}),
-            ...(!isComplete && itemsPending !== undefined && itemsPending > 0 ? { items_pending: itemsPending } : {}),
-            ...(indexState.failedItems > 0 ? { items_failed: indexState.failedItems } : {}),
-        };
-    }
-
-    const libraries = searchableLibraryIds.length > 0
-        ? await getLibrarySummaries(searchableLibraryIds)
-        : undefined;
-
-    // Resolved by Zotero from the requested and available UI locales.
-    const interfaceLanguage = typeof Zotero.locale === 'string' && Zotero.locale ? Zotero.locale : undefined;
-    const timeZone = getSystemTimeZone();
-
     return {
+        kind: 'zotero',
         current_view: currentView,
         ...(readerState ? { reader_state: readerState } : {}),
         ...(noteState ? { note_state: noteState } : {}),
@@ -474,8 +390,27 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
                 library_selection_total_count: librarySelectionTotalCount,
             }
             : {}),
-        ...(indexingStatus ? { indexing_status: indexingStatus } : {}),
-        ...(libraries ? { libraries } : {}),
+    };
+}
+
+async function buildLibraryContext(get: Getter): Promise<LibraryContextInput> {
+    if (!get(libraryScopeInitializedAtom)) return {};
+    const searchableLibraryIds = get(searchableLibraryIdsAtom);
+    if (!searchableLibraryIds.length) return { libraries: [] };
+
+    const indexState = get(processingModeAtom) !== ProcessingMode.BACKEND ? get(embeddingIndexStateAtom) : undefined;
+    const libraries = await getLibrarySummaries(searchableLibraryIds);
+    const indexingStatus = await getIndexingStatus(libraries, indexState);
+    return {
+        ...(libraries !== undefined && { libraries }),
+        ...(indexingStatus && { indexing_status: indexingStatus }),
+    };
+}
+
+function buildClientContext(): ClientContextInput {
+    const interfaceLanguage = typeof Zotero.locale === 'string' ? Zotero.locale : undefined;
+    const timeZone = getSystemTimeZone();
+    return {
         ...(interfaceLanguage ? { interface_language: interfaceLanguage } : {}),
         ...(timeZone ? { time_zone: timeZone } : {}),
     };
@@ -491,17 +426,29 @@ function getSystemTimeZone(): string | undefined {
     }
 }
 
-/** Builds the `application_state` for an agent run from host UI context. */
-export type ApplicationStateProvider = (get: Getter) => Promise<ApplicationStateInput>;
-
-let applicationStateProvider: ApplicationStateProvider = buildZoteroApplicationState;
-
-/** Replace the application-state provider (e.g. a Word add-in injects its own). */
-export function setApplicationStateProvider(provider: ApplicationStateProvider): void {
-    applicationStateProvider = provider;
+interface PromptContext {
+    application_state: ZoteroApplicationStateInput;
+    library_context: LibraryContextInput;
+    client_context: ClientContextInput;
 }
 
-/** The active application-state provider. */
-export function getApplicationStateProvider(): ApplicationStateProvider {
-    return applicationStateProvider;
+export async function buildZoteroPromptContext(get: Getter): Promise<PromptContext> {
+    const client_context = buildClientContext();
+    const [application_state, library_context] = await Promise.all([
+        buildZoteroApplicationState(get),
+        buildLibraryContext(get),
+    ]);
+    return { application_state, library_context, client_context };
+}
+
+type PromptContextProvider = (get: Getter) => Promise<PromptContext>;
+
+let promptContextProvider: PromptContextProvider = buildZoteroPromptContext;
+
+export function setPromptContextProvider(provider: PromptContextProvider): void {
+    promptContextProvider = provider;
+}
+
+export function getPromptContextProvider(): PromptContextProvider {
+    return promptContextProvider;
 }

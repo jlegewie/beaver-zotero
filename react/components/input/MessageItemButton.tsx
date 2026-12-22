@@ -6,7 +6,7 @@ import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { forwardRef } from 'react';
 import { CSSItemTypeIcon, CSSIcon, Spinner, Icon, ArrowUpRightIcon, LibraryIcon, NoteIcon, FileViewIcon } from "../icons/icons";
 import { useAtomValue } from 'jotai';
-import { useRemoveContextMenu } from '../../hooks/useRemoveContextMenu';
+import { useRemoveContextMenu } from '@beaver/agent-ui/chat/useRemoveContextMenu';
 import { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import { getItemValidationAtom, isHardBlockedValidation } from '../../atoms/itemValidation';
 import { getDisplayNameFromItem } from '../../utils/sourceUtils';
@@ -21,8 +21,8 @@ import { openNoteById } from '../../utils/sourceUtils';
 import { ANNOTATION_ICON_BY_TYPE, ANNOTATION_TEXT_BY_TYPE } from '../../utils/annotationDisplay';
 import { ChipWithPopup, type ChipPopupContent } from '@beaver/agent-ui/chat/ChipPopup';
 import { buildAnnotationChipPopup } from '../agentRuns/requestChips/RequestChipPrimitives';
-import { ChipButton } from '../agentRuns/requestChips/ChipButton';
-import { ChipRemovableIcon } from '../agentRuns/requestChips/ChipRemovableIcon';
+import { ChipButton } from '@beaver/agent-ui/chat/ChipButton';
+import { ChipRemovableIcon } from '@beaver/agent-ui/chat/ChipRemovableIcon';
 import { buildMessageItemChipPopup } from './MessageItemChipPopup';
 
 const MAX_ITEM_TEXT_LENGTH = 30;
@@ -328,6 +328,8 @@ export const MessageItemButton = forwardRef<HTMLButtonElement, MessageItemButton
             && validation
             && !validation.isValidating
             && validation.state === 'unreadable';
+        // An attachable file with limits (a scan whose pages can only be viewed) keeps its name.
+        const isLimited = isUnreadable && validation.severity === 'info';
 
         const chipPopup = React.useMemo<ChipPopupContent>(() => {
             if (isAnnotation && annotation) {
@@ -369,7 +371,7 @@ export const MessageItemButton = forwardRef<HTMLButtonElement, MessageItemButton
                 {getIconElement()}
                 <span className={`truncate ${isStrongError ? 'font-color-red' : isUnreadable ? 'font-color-secondary' : ''}`}>
                     {tabContextType === 'reader'
-                        ? isStrongError ? 'Invalid File' : isUnreadable ? 'Unreadable File' : 'Current File'
+                        ? isStrongError ? 'Invalid File' : isUnreadable && !isLimited ? 'Unreadable File' : 'Current File'
                         : tabContextType === 'note'
                             ? 'Current Note'
                             : displayName || '...'}

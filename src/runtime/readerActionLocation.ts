@@ -21,3 +21,10 @@ export function captureReaderActionLocation(reader: any): ReaderActionLocation |
     }
     return { contentKind, currentPage };
 }
+
+/** Convert a reader's 0-based PDF page index to a 1-based page, or null when absent. */
+export function pdfPageFromIndex(pageIndex: unknown): number | null {
+    return typeof pageIndex === 'number' && Number.isInteger(pageIndex) && pageIndex >= 0
+        ? pageIndex + 1
+        : null;
+}

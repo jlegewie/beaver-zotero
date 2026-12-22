@@ -16,6 +16,7 @@ import { useEventSubscription } from './useEventSubscription';
 import { store } from '../store';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
+import { readerExplainMessage } from '../utils/readerExplainPrompt';
 
 export function useReaderAnnotationActionHandler() {
     const newThread = useSetAtom(newThreadAtom);
@@ -72,14 +73,11 @@ export function useReaderAnnotationActionHandler() {
                 if (!isCurrent()) return;
                 await addItems([attachment, ...annotationItems]);
                 if (!isCurrent()) return;
-                setReaderActionContext({ item: attachment, selection: null, location: readerLocation });
+                setReaderActionContext({ item: attachment, location: readerLocation });
 
                 if (action === 'explain') {
-                    const defaultPrompt = 'Explain the selected annotation(s) from this paper in plain language. '
-                        + 'Provide context for any technical terms, statistical methods, or domain-specific concepts. '
-                        + 'If it references other work, briefly explain that context too.';
-                    const prompt = getPref('readerExplainPrompt') || defaultPrompt;
-                    await sendWSMessage(prompt);
+                    const { prompt, origin } = readerExplainMessage(getPref('readerExplainPrompt'));
+                    await sendWSMessage(prompt, origin ? { origin } : undefined);
                 } else {
                     // Focus the input textarea for "Ask..."
                     eventManager.dispatch('focusInput', {});

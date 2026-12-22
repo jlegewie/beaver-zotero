@@ -592,6 +592,21 @@ describe('edit_note_batch undo — replay-order regression matrix', () => {
     const DELETE_FRAGMENT = '<p>An interim review was published in year two.</p>';
     const INSERTED_LI_TEXT = 'Data sharing agreements were signed.';
 
+    async function verifyListUndo(normalized: BatchActionData, exec: BatchExecuteResponse) {
+        const undo = await undoBatch(normalized, exec);
+        expect(undo.ok, undo.error ?? '').toBe(true);
+
+        const after = await readNoteAfterUndo(normalized.library_id, normalized.zotero_key, DELETE_FRAGMENT);
+        expect(after).toContain(DELETE_FRAGMENT);
+        expect(after).not.toContain(INSERTED_LI_TEXT);
+
+        // The restored paragraph changes the insertion's stored context.
+        // Retrying must never persist a second copy, even if replay is refused.
+        await undoBatch(normalized, exec);
+        const retry = await readNote(normalized.library_id, normalized.zotero_key);
+        expect(collapseInterTagWhitespace(retry.saved_html)).toBe(after);
+    }
+
     it('restores a deletion whose after-context region was edited by a higher-index insertion', async () => {
         const ref = await seedNote(OVERVIEW_NOTE_HTML);
         const actionData: BatchActionData = {
@@ -608,12 +623,7 @@ describe('edit_note_batch undo — replay-order regression matrix', () => {
         expect(mid.saved_html).not.toContain('An interim review was published in year two.');
         expect(mid.saved_html).toContain(INSERTED_LI_TEXT);
 
-        const undo = await undoBatch(normalized, exec);
-        expect(undo.ok, undo.error ?? '').toBe(true);
-
-        const after = await readNoteAfterUndo(ref.library_id, ref.zotero_key, DELETE_FRAGMENT);
-        expect(after).toContain(DELETE_FRAGMENT);
-        expect(after).not.toContain(INSERTED_LI_TEXT);
+        await verifyListUndo(normalized, exec);
     }, 30000);
 
     it('restores identically when the insertion is given the lower index', async () => {
@@ -628,12 +638,27 @@ describe('edit_note_batch undo — replay-order regression matrix', () => {
         };
 
         const { normalized, exec } = await applyBatch(actionData);
+        await verifyListUndo(normalized, exec);
+    }, 30000);
+
+    it('preserves an identical neighboring item on a second Undo with a deletion', async () => {
+        const original = OVERVIEW_NOTE_HTML.replace('</ul>', `<li>${INSERTED_LI_TEXT}</li></ul>`);
+        const ref = await seedNote(original);
+        const { normalized, exec } = await applyBatch({
+            library_id: ref.library_id,
+            zotero_key: ref.zotero_key,
+            edits: [
+                { index: 0, operation: 'insert_after', old_string: '<li>Costs stayed within budget.</li>', new_string: `<li>${INSERTED_LI_TEXT}</li>` },
+                { index: 1, operation: 'str_replace', old_string: DELETE_FRAGMENT, new_string: '' },
+            ],
+        });
         const undo = await undoBatch(normalized, exec);
         expect(undo.ok, undo.error ?? '').toBe(true);
-
         const after = await readNoteAfterUndo(ref.library_id, ref.zotero_key, DELETE_FRAGMENT);
-        expect(after).toContain(DELETE_FRAGMENT);
-        expect(after).not.toContain(INSERTED_LI_TEXT);
+        expect(after.split(INSERTED_LI_TEXT)).toHaveLength(2);
+        await undoBatch(normalized, exec);
+        const retry = await readNote(ref.library_id, ref.zotero_key);
+        expect(collapseInterTagWhitespace(retry.saved_html)).toBe(after);
     }, 30000);
 
     function buildDistanceCase(gapChars: number) {

@@ -9,9 +9,8 @@
  *
  * - the background MuPDF lane is free and is taken without waiting, so the
  *   request is one more exclusive user of the background worker;
- * - no background job that uses the worker is in flight (running jobs are
- *   never interrupted, and their next lane use must not queue behind
- *   interactive work);
+ * - no document extraction job has reserved the worker. OCR only owns it
+ *   during a local PDF operation;
  * - the background worker is started and warm. A cold worker can be slower
  *   than waiting for hot, so a request never runs on a starting worker.
  *
@@ -29,8 +28,8 @@
  * waits in that worker's op queue, as before.
  *
  * While interactive work is pending or waiting, holds the background lane, or
- * an interactive warm-up runs, the background extractor does not claim new
- * jobs (`blocksBackgroundJobs`). Releasing the last of these wakes the
+ * an interactive warm-up runs, the dispatcher claims only on-read OCR
+ * tickets. Releasing the last of these wakes the
  * dispatcher.
  */
 
@@ -124,6 +123,9 @@ export class InteractiveOverflow {
     private overflowRoutes = 0;
     private prewarming = false;
     private readonly waiters: Waiter[] = [];
+    // Bounded by the OCR executor slots. Waiting here keeps the serial lane
+    // available to interactive requests until OCR can take it immediately.
+    private readonly ocrWaiters = new Set<() => void>();
     /** Which worker last finished a request for each file, and when. */
     private readonly recent = new Map<string, { slot: PDFWorkerSlotName; at: number }>();
     private readonly decisions: Record<OverflowDecision, number> = {
@@ -200,9 +202,52 @@ export class InteractiveOverflow {
         return Promise.resolve(this.hotRoute(affinityKey, skip));
     }
 
+    /**
+     * Warm the background worker before interactive work arrives (an agent
+     * run starting), so the run's first parallel document reads can use it
+     * instead of waiting for its warm-up. A warm idle worker restarts its
+     * idle timeout. No-op while overflow is off or a background job or
+     * request is using the worker.
+     */
+    prewarmBackground(): void {
+        const blocker = this.backgroundBlocker();
+        if (blocker === 'disabled' || blocker === 'lane_busy') return;
+        this.startPrewarm();
+    }
+
+    /** Let queued reads take the worker first, including between two OCR operations. */
+    async runOcr<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+        const release = await new Promise<() => void>((resolve, reject) => {
+            const acquire = () => {
+                if (signal.aborted) {
+                    this.ocrWaiters.delete(acquire);
+                    reject(new WorkerAbortError());
+                    return;
+                }
+                if (this.waiters.length || this.prewarming) return;
+                const unlock = this.deps.lane.tryAcquire();
+                if (!unlock) return;
+                this.ocrWaiters.delete(acquire);
+                signal.removeEventListener('abort', acquire);
+                resolve(unlock);
+            };
+            this.ocrWaiters.add(acquire);
+            signal.addEventListener('abort', acquire, { once: true });
+            acquire();
+        });
+        try {
+            if (signal.aborted) throw new WorkerAbortError();
+            return await fn();
+        } finally {
+            release();
+            this.onJobSettled();
+        }
+    }
+
     /** A background job that uses the background worker settled; waiting requests may take it. */
     onJobSettled(): void {
         this.pump();
+        this.wakeOcr();
     }
 
     getStats(): InteractiveOverflowStats {
@@ -366,7 +411,13 @@ export class InteractiveOverflow {
             });
     }
 
+    private wakeOcr(): void {
+        // Each release grants at most one slot. The next release wakes the next job.
+        this.ocrWaiters.values().next().value?.();
+    }
+
     private notifyIfDrained(): void {
+        this.wakeOcr();
         if (this.blocksBackgroundJobs()) return;
         try {
             this.deps.onDrained();

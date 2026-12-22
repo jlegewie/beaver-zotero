@@ -19,7 +19,7 @@ import { validateEditNoteAction } from './actions/editNote';
 import { validateEditNoteBatchAction } from './actions/editNoteBatch';
 import { validateManageCollectionsAction } from './actions/manageCollections';
 import { validateManageTagsAction } from './actions/manageTags';
-import { validateOrganizeItemsAction } from './actions/organizeItems';
+import { validateItemChangesAction, validateOrganizeItemsAction } from './actions/organizeItems';
 import type { ActionValidateRequest } from './operationContext';
 
 
@@ -59,6 +59,10 @@ export async function handleAgentActionValidateRequest(
 
         if (request.action_type === 'organize_items') {
             return await validateOrganizeItemsAction(request);
+        }
+
+        if (request.action_type === 'edit_item_tags' || request.action_type === 'edit_item_collections') {
+            return await validateItemChangesAction(request.action_type, request);
         }
 
         if (request.action_type === 'create_item') {

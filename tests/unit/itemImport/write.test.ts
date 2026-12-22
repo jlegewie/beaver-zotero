@@ -35,6 +35,11 @@ const mocks = vi.hoisted(() => ({
     // import proposals and record files
     fetchImportProposal: vi.fn(),
     scheduleAttachInOrderTask: vi.fn(),
+    findExistingItems: vi.fn(),
+    // standalone library attachments
+    findStandaloneAttachment: vi.fn(),
+    moveUnderParent: vi.fn(),
+    restoreStandaloneAndErase: vi.fn(),
 }));
 
 vi.mock('../../../src/services/itemImport/zoteroApis', () => ({
@@ -60,6 +65,7 @@ vi.mock('../../../src/services/itemImport/resolveUrl', () => ({
     landedOnBlockedHost: mocks.landedOnBlockedHost,
 }));
 vi.mock('../../../src/services/itemImport/duplicates', () => ({
+    findExistingItems: mocks.findExistingItems,
     WEB_CONTENT_ITEM_TYPES: new Set(['webpage', 'blogPost', 'forumPost', 'newspaperArticle', 'magazineArticle', 'encyclopediaArticle', 'presentation']),
 }));
 vi.mock('../../../src/utils/backgroundTasks', () => ({
@@ -83,6 +89,11 @@ vi.mock('../../../src/services/libraryMutations', () => ({ coordinateLibraryMuta
 vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: mocks.isPdfDocument }));
 vi.mock('../../../src/services/itemImport/importProposals', () => ({ fetchImportProposal: mocks.fetchImportProposal }));
 vi.mock('../../../src/services/itemImport/attachInOrder', () => ({ scheduleAttachInOrderTask: mocks.scheduleAttachInOrderTask }));
+vi.mock('../../../src/services/itemImport/libraryAttachment', () => ({
+    findStandaloneAttachment: mocks.findStandaloneAttachment,
+    moveUnderParent: mocks.moveUnderParent,
+    restoreStandaloneAndErase: mocks.restoreStandaloneAndErase,
+}));
 
 import type { ImportItemProposedData } from '@beaver/agent-core/types/itemImport';
 import { ImportItemError, undoImportItem, writeImportItem } from '../../../src/services/itemImport/write';
@@ -153,6 +164,9 @@ beforeEach(() => {
     mocks.resolveImportItems.mockReset();
     mocks.locateImportFile.mockReset();
     mocks.fetchImportProposal.mockReset();
+    mocks.findStandaloneAttachment.mockReset();
+    mocks.moveUnderParent.mockReset();
+    mocks.restoreStandaloneAndErase.mockReset();
     saved = makeSavedItem();
     itemCtor = vi.fn();
     childNotes = [];
@@ -169,6 +183,7 @@ beforeEach(() => {
     mocks.withTimeout.mockImplementation(async (work: Promise<unknown>) => work);
     mocks.coordinateLibraryMutation.mockImplementation(async (work: () => Promise<unknown>) => work());
     mocks.isPdfDocument.mockReturnValue(false);
+    mocks.findExistingItems.mockResolvedValue(new Map());
 
     Z.Beaver = {
         libraryScopeInitialized: true,
@@ -845,6 +860,67 @@ describe('writeImportItem attachments', () => {
         });
     });
 
+    describe('with a standalone library attachment', () => {
+        const attachmentRef = { attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } };
+        let attachment: any;
+
+        beforeEach(() => {
+            attachment = makeSavedItem({ id: 700, key: 'PDFATT01', isAttachment: () => true });
+            mocks.findStandaloneAttachment.mockResolvedValue({ ok: true, item: attachment, id: 'u-PDFATT01' });
+            mocks.moveUnderParent.mockResolvedValue({ zotero_key: 'PDFATT01', collection_keys: ['COLLAAAA'] });
+        });
+
+        it('moves the attachment under the new item instead of copying a file', async () => {
+            const result = await writeImportItem(journal({ file: attachmentRef }));
+            expect(mocks.findStandaloneAttachment).toHaveBeenCalledWith(attachmentRef, 1);
+            expect(mocks.locateImportFile).not.toHaveBeenCalled();
+            expect(mocks.moveUnderParent).toHaveBeenCalledWith(attachment, saved, expect.objectContaining({ assertCurrent: expect.any(Function) }));
+            expect(Z.Attachments.importFromFile).not.toHaveBeenCalled();
+            expect(result).toMatchObject({
+                attachment_status: 'available',
+                file_attachment_key: '1-PDFATT01',
+                moved_attachment: { zotero_key: 'PDFATT01', collection_keys: ['COLLAAAA'] },
+            });
+            expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
+        });
+
+        it('fails before saving when the attachment is no longer standalone', async () => {
+            mocks.findStandaloneAttachment.mockResolvedValue({ ok: false, code: 'not_standalone_attachment', message: 'has a parent' });
+            await expect(writeImportItem(journal({ file: attachmentRef })))
+                .rejects.toMatchObject({ code: 'not_standalone_attachment', message: 'has a parent' });
+            expect(itemCtor).not.toHaveBeenCalled();
+            expect(mocks.moveUnderParent).not.toHaveBeenCalled();
+        });
+
+        it('checks the run and library access inside the move and rolls back the new item when they fail', async () => {
+            mocks.moveUnderParent.mockImplementation(async (_attachment: unknown, _parent: unknown, opts: { assertCurrent: () => void }) => {
+                opts.assertCurrent();
+                return { zotero_key: 'PDFATT01', collection_keys: [] };
+            });
+            Z.Beaver.searchableLibraryIds = [1];
+            let checks = 0;
+            // The first check runs before the save; the second inside the move.
+            const assertCurrent = () => { if (++checks > 1) throw new Error('run stopped'); };
+            await expect(writeImportItem(journal({ file: attachmentRef }), { assertCurrent })).rejects.toThrow('run stopped');
+            expect(saved.eraseTx).toHaveBeenCalledTimes(1);
+            expect(mocks.restoreStandaloneAndErase).not.toHaveBeenCalled();
+        });
+
+        it('erases the new item, leaving the attachment alone, when the move fails', async () => {
+            mocks.moveUnderParent.mockRejectedValue(new ImportItemError('not_standalone_attachment', 'moved meanwhile'));
+            await expect(writeImportItem(journal({ file: attachmentRef }))).rejects.toMatchObject({ code: 'not_standalone_attachment' });
+            expect(saved.eraseTx).toHaveBeenCalledTimes(1);
+            expect(mocks.restoreStandaloneAndErase).not.toHaveBeenCalled();
+        });
+
+        it('moves the attachment back before erasing the item when a later step fails', async () => {
+            mocks.filterPdfAttachments.mockRejectedValue(new Error('lookup failed'));
+            await expect(writeImportItem(journal({ file: attachmentRef }))).rejects.toThrow('lookup failed');
+            expect(mocks.restoreStandaloneAndErase).toHaveBeenCalledWith(saved, { zotero_key: 'PDFATT01', collection_keys: ['COLLAAAA'] });
+            expect(saved.eraseTx).not.toHaveBeenCalled();
+        });
+    });
+
     it('erases the new item when a step after saving throws', async () => {
         mocks.stampBeaverProvenanceExtra.mockReturnValue(true);
         saved.save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('stamp save failed'));
@@ -940,6 +1016,48 @@ describe('writeImportItem pending resolution (citation-derived actions)', () => 
     it('fails with resolution_failed when resolution returns nothing', async () => {
         mocks.resolveImportItems.mockResolvedValue([]);
         await expect(writeImportItem(pending())).rejects.toMatchObject({ code: 'resolution_failed' });
+    });
+});
+
+describe('writeImportItem duplicate check for resolved proposals', () => {
+    it('throws already_in_library when the work was added after it was proposed, and writes nothing', async () => {
+        const existing = { library_id: 1, zotero_key: 'EXIST123' };
+        mocks.findExistingItems.mockResolvedValue(new Map([['item', existing]]));
+        const error = await writeImportItem(journal()).catch((caught) => caught);
+        expect(mocks.findExistingItems).toHaveBeenCalledWith([{ key: 'item', json: expect.objectContaining({ title: 'Paper' }) }], 1);
+        expect(error).toBeInstanceOf(ImportItemError);
+        expect(error).toMatchObject({ code: 'already_in_library', details: { existing_item: existing } });
+        expect(itemCtor).not.toHaveBeenCalled();
+    });
+
+    it('looks only in the library the import goes to', async () => {
+        mocks.resolveWriteTargetLibrary.mockReturnValue({ ok: true, libraryID: 7 });
+        Z.Beaver.searchableLibraryIds = [1, 7];
+        await writeImportItem(journal({ library_id: 7 }));
+        expect(mocks.findExistingItems).toHaveBeenCalledWith(expect.any(Array), 7);
+        expect(itemCtor).toHaveBeenCalled();
+    });
+
+    it('reports no match from a library excluded during the check', async () => {
+        mocks.findExistingItems.mockImplementation(async () => {
+            Z.Beaver.searchableLibraryIds = [];
+            return new Map([['item', { library_id: 1, zotero_key: 'EXIST123' }]]);
+        });
+        const error = await writeImportItem(journal()).catch((caught) => caught);
+        expect(error).toMatchObject({ code: 'library_not_searchable' });
+        expect(error.details).toBeUndefined();
+        expect(itemCtor).not.toHaveBeenCalled();
+    });
+
+    it('does not check a citation twice: resolution already did', async () => {
+        mocks.resolveImportItems.mockResolvedValue([{ key: 'W123', status: 'resolved', item: { itemType: 'journalArticle', title: 'Resolved' } }]);
+        await writeImportItem({
+            library_id: 1,
+            source: { kind: 'identifier', input: 'W123' },
+            pending_resolution: { identifier: { type: 'doi', value: '10.1/x' } },
+        } as ImportItemProposedData);
+        expect(mocks.findExistingItems).not.toHaveBeenCalled();
+        expect(itemCtor).toHaveBeenCalled();
     });
 });
 
@@ -1080,6 +1198,25 @@ describe('undoImportItem', () => {
         mocks.resolveItemReference.mockResolvedValue({ status: 'found', item: attachment });
         await undoImportItem({ library_id: 1, zotero_key: 'FILEKEY1' });
         expect(attachment.eraseTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('makes a moved attachment standalone again instead of erasing it with the item', async () => {
+        const item = makeSavedItem();
+        mocks.resolveLibraryRef.mockReturnValue(1);
+        mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });
+        const moved = { zotero_key: 'PDFATT01', collection_keys: ['COLLAAAA'] };
+        await undoImportItem({ library_id: 1, zotero_key: 'ITEM0001', moved_attachment: moved });
+        expect(mocks.restoreStandaloneAndErase).toHaveBeenCalledWith(item, moved);
+        expect(item.eraseTx).not.toHaveBeenCalled();
+    });
+
+    it('refuses to undo an attachment move without its move record, instead of erasing the attachment', async () => {
+        const item = makeSavedItem();
+        mocks.resolveLibraryRef.mockReturnValue(1);
+        mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });
+        await expect(undoImportItem({ library_id: 1, zotero_key: 'ITEM0001' }, { movedAttachment: true }))
+            .rejects.toMatchObject({ code: 'missing_move_record' });
+        expect(item.eraseTx).not.toHaveBeenCalled();
     });
 
     it('is a no-op when the item no longer exists', async () => {

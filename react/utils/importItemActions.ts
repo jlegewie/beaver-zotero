@@ -3,9 +3,8 @@ import { captureAttachmentCompletion } from '../runtime/attachmentCompletion';
 import { captureWindowMutationOptions, runWindowOperation } from '../runtime/libraryMutation';
 import { getContextWindow } from '../runtime/windowRuntime';
 import { getLibraryViewCollection, getZoteroTargetContext } from './zoteroTargetContext';
-export type { ImportBatchExecuteResult, ImportBatchUndoResult } from '../../src/services/manualActions/importItemActions';
 
-type ExecuteOptions = NonNullable<Parameters<typeof operations.executeImportItemActions>[1]>;
+type ExecuteOptions = NonNullable<Parameters<typeof operations.importExternalReference>[1]>;
 
 /** Where an import that names no library goes. */
 export interface ImportTarget {
@@ -39,16 +38,6 @@ async function withContextTarget(options: ExecuteOptions): Promise<ExecuteOption
     };
 }
 
-export async function executeImportItemActions(
-    actions: Parameters<typeof operations.executeImportItemActions>[0],
-    options: ExecuteOptions = {},
-): ReturnType<typeof operations.executeImportItemActions> {
-    const owner = captureWindowMutationOptions();
-    // Each fetch's outcome is stored on its action from the plugin (no run is there to take it).
-    const resolved = await withContextTarget(options);
-    return runWindowOperation('executeImportItemActions', [actions, resolved], owner);
-}
-
 /**
  * Import an external record with no pending action (a result row's Import)
  * into the library and collection being viewed. The backend prepares the
@@ -56,17 +45,9 @@ export async function executeImportItemActions(
  */
 export async function importExternalReference(
     externalId: string,
-    options: ExecuteOptions & { provider?: string } = {},
+    options: ExecuteOptions = {},
 ): ReturnType<typeof operations.importExternalReference> {
     const owner = captureWindowMutationOptions();
     const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
     return runWindowOperation('importExternalReference', [externalId, resolved], owner);
-}
-
-export function undoImportItemActions(...args: Parameters<typeof operations.undoImportItemActions>): ReturnType<typeof operations.undoImportItemActions> {
-    return runWindowOperation('undoImportItemActions', args);
-}
-
-export function undoImportItemAction(...args: Parameters<typeof operations.undoImportItemAction>): ReturnType<typeof operations.undoImportItemAction> {
-    return runWindowOperation('undoImportItemAction', args);
 }

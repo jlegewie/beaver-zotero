@@ -17,7 +17,6 @@ export { rowActionHandler } from "./rowActionHandlers";
 
 export { ResearchTable } from "./research/ResearchTable";
 export type {
-    NewPapersNotice,
     ResearchCellEditing,
     ResearchColumnType,
     ResearchTableEditing,
@@ -27,6 +26,7 @@ export type {
     ResearchTableReveal,
     ResearchTableProps,
     ResearchTableViewState,
+    TableUpdatesNotice,
 } from "./research/ResearchTable";
 export { CellInspector } from "./research/CellInspector";
 export { VersionHistory } from "./research/VersionHistory";

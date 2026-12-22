@@ -13,10 +13,14 @@
  * not as a thrown error.
  */
 
-import { ApiService, type RequestOptions } from '../apiService';
+import { ApiService, type PostOptions, type RequestOptions } from '../apiService';
+import {
+    isPrepareCitationParams, isPreparedCitation, type PrepareCitationParams, type PreparedCitation,
+} from '../../protocol/prepareCitation';
 import { isApiError } from '../../types/apiErrors';
 import type {
     CollectionInfo,
+    IndexingStatus,
     ItemProjectionDetail,
     ItemSearchFrontendResultItem,
     LibrarySummary,
@@ -147,6 +151,7 @@ export type ListLibrariesParams = Record<string, never>;
 
 /** Result of `list_libraries` */
 export interface ListLibrariesData {
+    indexing_status?: IndexingStatus;
     libraries: LibrarySummary[];
     total_count: number;
 }
@@ -262,6 +267,10 @@ export type GetMetadataData =
  * The backend keeps a matching allowlist.
  */
 export interface ZoteroLibraryOpMap {
+    prepare_citation: {
+        params: PrepareCitationParams;
+        data: PreparedCitation;
+    };
     /** Search the user's library by metadata */
     item_search_by_metadata: {
         params: ItemSearchByMetadataParams;
@@ -330,16 +339,12 @@ export function isZoteroOffline(error: unknown): boolean {
 // Connection state
 // =============================================================================
 
-/**
- * What the backend knows about this user's provider connection.
- *
- * Returned by both `getStatus` and `keepAlive`. `provider` is the only field
- * that is always meaningful: everything else describes a connection, so it is
- * null when there is none.
- */
+/** Provider state and backend capabilities returned by both `getStatus` and `keepAlive`. */
 export interface ZoteroProviderStatus {
     /** Whether a Zotero is currently connected to the backend for this user. */
     provider: 'connected' | 'absent';
+    /** Whether the backend enables `prepare_citation`, independent of provider connectivity. */
+    prepare_citation_enabled?: boolean;
     /**
      * Discriminates the Zotero install serving this user, so a client can tell
      * "still the same one" from "a different machine answered". Null when
@@ -377,13 +382,21 @@ export class ZoteroLibraryService extends ApiService {
     async runOp<Op extends ZoteroLibraryOp>(
         op: Op,
         params: ZoteroLibraryOpParams<Op>,
-        options?: RequestOptions,
+        options?: PostOptions,
     ): Promise<ZoteroLibraryOpData<Op>> {
+        const citation = op === 'prepare_citation';
+        if (citation && (!options?.expectedAccountId || !isPrepareCitationParams(params))) {
+            throw new Error('A resolved citation source and account are required.');
+        }
         const response = await this.post<ZoteroLibraryResponse<Op>>(
             ZOTERO_REQUEST_ENDPOINT,
             { op, params },
-            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options },
+            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options, sensitiveResponse: citation },
         );
+        if (citation && (response?.op !== op || Object.keys(response).length !== 2
+            || !isPreparedCitation(response.data, params as PrepareCitationParams))) {
+            throw new Error('Invalid citation response.');
+        }
         return response.data;
     }
 

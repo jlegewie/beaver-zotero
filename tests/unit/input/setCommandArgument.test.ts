@@ -49,16 +49,18 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
         saved = [];
     });
 
-    const mount = async () => {
+    const mount = async (initial = published) => {
         const { LexicalEditorInput } = await import('@beaver/agent-ui/composer/LexicalEditorInput');
         const handle = React.createRef<LexicalEditorInputHandle>();
+        let syncPills: (next: SlashCommandDescriptor[]) => void;
         container = document.createElement('div');
         document.body.append(container);
         reactRoot = createRoot(container);
 
         function Harness() {
-            const [value, setValue] = useState('');
-            const [pills, setPills] = useState<SlashCommandDescriptor[]>([]);
+            const [value, setValue] = useState(initial.value);
+            const [pills, setPills] = useState(initial.pills);
+            syncPills = setPills;
             clear = () => { published = { value: '', pills: [] }; setValue(''); setPills([]); };
             return React.createElement(LexicalEditorInput, {
                 ref: handle,
@@ -73,8 +75,131 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
         await act(async () => reactRoot?.render(React.createElement(Harness)));
         const editable = container.querySelector<HTMLElement>('.beaver-lexical-content')!;
         editable.focus();
-        return { handle, editable };
+        return { handle, editable, syncPills: (next: SlashCommandDescriptor[]) => syncPills(next) };
     };
+
+    const reopen = async () => {
+        const draft = JSON.parse(JSON.stringify(published));
+        await act(async () => reactRoot?.unmount());
+        container?.remove();
+        return mount(draft);
+    };
+
+    it.each([
+        { count: 1, literal: true },
+        { count: 2, literal: false },
+        { count: 2, literal: true },
+    ])('restores a draft with $count pills and literal argument $literal on remount', async ({ count, literal }) => {
+        const { handle } = await mount();
+        for (let i = 0; i < count; i++) {
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+        }
+        if (literal) await act(async () => { handle.current!.setCommandArgument(summarize.actionId, '/summarize'); });
+        const draft = { ...published };
+        expect(draft.pills).toHaveLength(count);
+        expect(handle.current!.hasUserText(draft.value)).toBe(literal);
+        const reopened = await reopen();
+        expect(reopened.handle.current!.getSlashCommands()).toEqual(draft.pills);
+        expect(reopened.handle.current!.hasUserText(draft.value)).toBe(literal);
+    });
+
+    it('keeps a literal before a matching pill through reopen, clearing the argument and reopening again', async () => {
+        const { handle } = await mount();
+        await act(async () => handle.current!.insertSlashCommand(annotate, null));
+        await act(async () => handle.current!.insertSlashCommand(summarize, null));
+        await act(async () => { handle.current!.setCommandArgument(annotate.actionId, '/summarize'); });
+        const reopened = (await reopen()).handle.current!;
+        expect(reopened.getSlashCommands()[1].offset).toBe(published.value.lastIndexOf('/summarize'));
+        await act(async () => { reopened.setCommandArgument(annotate.actionId, ''); });
+        const cleared = (await reopen()).handle.current!;
+        expect(cleared.getSlashCommands()).toMatchObject([annotate, summarize]);
+        expect(cleared.hasUserText(published.value)).toBe(false);
+    });
+
+    it('keeps a literal argument while reopening a stashed edit of a persisted pill', async () => {
+        const pill = { ...summarize, persisted: true };
+        const { handle } = await mount({ value: '/summarize', pills: [pill] });
+        await act(async () => { handle.current!.setCommandArgument(summarize.actionId, '/summarize'); });
+        const editor = (await reopen()).handle.current!;
+        expect(editor.getSlashCommands()).toMatchObject([{ ...pill, offset: 0 }]);
+        expect(editor.hasUserText('/summarize /summarize')).toBe(true);
+    });
+
+    it('syncs a pill moved to a different occurrence even when the shared text stays the same', async () => {
+        const value = '/summarize /summarize';
+        const first = { ...summarize, offset: 0 };
+        const last = { ...summarize, offset: value.lastIndexOf('/summarize') };
+        const { handle, syncPills } = await mount({ value, pills: [first] });
+        await act(async () => syncPills([last]));
+        expect(handle.current!.getSlashCommands()).toMatchObject([last]);
+        expect(handle.current!.hasUserText(value)).toBe(true);
+        await act(async () => syncPills([first, last]));
+        expect(handle.current!.hasUserText(value)).toBe(false);
+    });
+
+    it('counts UTF-16 units across newlines and restores adjacent pills without token boundaries', async () => {
+        const prefix = '📄 中文\n\n/summarize ';
+        const value = prefix + '/summarize/annotate';
+        const pills = [
+            { ...summarize, offset: prefix.length },
+            { ...annotate, offset: prefix.length + '/summarize'.length },
+        ];
+        const { handle } = await mount({ value, pills });
+        expect(handle.current!.getSlashCommands()).toMatchObject(pills);
+        expect(handle.current!.hasUserText(value)).toBe(true);
+    });
+
+    it('publishes the committed IME argument and shifted pill together on an immediate flush', async () => {
+        const { handle, editable } = await mount();
+        const editor = handle.current!;
+        await act(async () => editor.setText('Start '));
+        await act(async () => editor.insertSlashCommand(summarize, null));
+        const before = published.value;
+        const node = editable.querySelector('[data-lexical-text]')!.firstChild as Text;
+        await act(async () => {
+            window.getSelection()?.collapse(node, 5);
+            editable.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            node.insertData(5, '中文 📄');
+            window.getSelection()?.collapse(node, node.length - 1);
+            editable.dispatchEvent(new InputEvent('input', {
+                bubbles: true, data: '中文 📄', inputType: 'insertCompositionText', isComposing: true,
+            }));
+        });
+        expect(published.value).toBe(before);
+        await act(async () => {
+            editable.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文 📄' }));
+            editable.dispatchEvent(new InputEvent('input', {
+                bubbles: true, data: '中文 📄', inputType: 'insertCompositionText', isComposing: false,
+            }));
+            editor.flushPendingText();
+        });
+        expect(published.value).toBe('Start中文 📄 /summarize ');
+        expect(published.pills[0].offset).toBe(published.value.indexOf('/summarize'));
+        expect(editor.hasUserText(published.value)).toBe(true);
+    });
+
+    it('restores every repeated pill when editing a saved message with one action per command', async () => {
+        const value = '/summarize /summarize';
+        const pill = { ...summarize, persisted: true };
+        const { handle } = await mount({ value, pills: [pill] });
+        expect(handle.current!.getSlashCommands()).toMatchObject([pill, pill]);
+        expect(handle.current!.hasUserText(value)).toBe(false);
+    });
+
+    it('distinguishes literal command text from pills and ignores whitespace after edits', async () => {
+        const { handle } = await mount();
+        const editor = handle.current!;
+        await act(async () => editor.insertSlashCommand(annotate, null));
+        await act(async () => editor.insertSlashCommand(summarize, null));
+        expect(editor.hasUserText(published.value)).toBe(false);
+        expect(editor.hasUserText('stale content')).toBeUndefined();
+
+        await act(async () => { editor.setCommandArgument(annotate.actionId, '/summarize'); });
+        expect(published.value.trim()).toBe('/annotate /summarize /summarize');
+        expect(editor.hasUserText(published.value)).toBe(true);
+        await act(async () => { editor.setCommandArgument(annotate.actionId, '  \n '); });
+        expect(editor.hasUserText(published.value)).toBe(false);
+    });
 
     it('sets the text after a freshly staged pill and publishes it', async () => {
         const { handle } = await mount();
@@ -139,41 +264,6 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
         await act(async () => { document.dispatchEvent(new Event('selectionchange')); });
 
         expect(handle.current!.getSelectionOffset()).toBe('/annotate the methods'.length);
-    });
-
-    it('selects the part of the text it was asked to, so typing replaces it', async () => {
-        const { handle } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => {
-            handle.current!.setCommandArgument('builtin-annotate', 'Background on CRISPR for a grant', 'CRISPR');
-        });
-        const start = '/annotate Background on '.length;
-        expect(published.value).toBe('/annotate Background on CRISPR for a grant');
-        expect(handle.current!.getSelectionOffset()).toBe(start);
-        expect(document.getSelection()?.toString()).toBe('CRISPR');
-    });
-
-    it('holds that selection against a selection reset until the user acts', async () => {
-        const { handle, editable } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => {
-            handle.current!.setCommandArgument('builtin-annotate', 'Background on CRISPR for a grant', 'CRISPR');
-        });
-        // The chrome document resets the selection to the start of the input.
-        await act(async () => {
-            document.getSelection()!.collapse(editable.firstChild!, 0);
-            document.dispatchEvent(new Event('selectionchange'));
-        });
-        expect(handle.current!.getSelectionOffset()).toBe('/annotate Background on '.length);
-        expect(document.getSelection()?.toString()).toBe('CRISPR');
-    });
-
-    it('leaves the caret at the end when the text does not hold the part to select', async () => {
-        const { handle } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods', 'CRISPR'); });
-        expect(handle.current!.getSelectionOffset()).toBe('/annotate the methods'.length);
-        expect(document.getSelection()?.toString()).toBe('');
     });
 
     it('collapses line breaks in the text to spaces', async () => {
@@ -262,6 +352,75 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
             await act(async () => { removed = handle.current!.removeCommandsWithArguments('builtin-annotate'); });
             expect(removed).toBe(0);
             expect(published.value).toBe('hello');
+        });
+    });
+
+    describe('replaceCommands', () => {
+        const skim: SlashCommandDescriptor = { actionId: 'builtin-skim', commandName: 'skim', title: 'Skim', targetType: 'attachment' };
+
+        it('puts the new pill where the old one was, keeping the text around it', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.setText('please'));
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods'); });
+            let replaced = false;
+            await act(async () => { replaced = handle.current!.replaceCommands(['builtin-annotate'], summarize); });
+
+            expect(replaced).toBe(true);
+            expect(published.value).toBe('please /summarize the methods');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-summarize']);
+            expect(handle.current!.getSelectionOffset()).toBe(published.value.length);
+        });
+
+        it('replaces the first of the pills and removes the others, keeping all text', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-summarize', 'briefly'); });
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate', 'builtin-summarize'], skim); });
+
+            expect(published.value).toBe('/skim briefly');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-skim']);
+        });
+
+        it('leaves pills of other actions alone', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate'], skim); });
+
+            expect(published.value.trim()).toBe('/skim /summarize');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-skim', 'builtin-summarize']);
+        });
+
+        it('replaces a pill with one of the same action', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods'); });
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate'], annotate); });
+
+            expect(published.value).toBe('/annotate the methods');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-annotate']);
+        });
+
+        it('keeps the token of the new pill when only a replaced pill shared it', async () => {
+            const { handle } = await mount();
+            const otherSummarize: SlashCommandDescriptor = { actionId: 'custom-summarize', commandName: 'summarize', title: 'Summarize' };
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.replaceCommands(['builtin-summarize'], otherSummarize); });
+
+            expect(published.value.trim()).toBe('/summarize');
+            expect(published.pills).toMatchObject([{ actionId: 'custom-summarize', commandName: 'summarize' }]);
+        });
+
+        it('changes nothing and returns false when none of the actions has a pill', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.setText('hello'));
+            let replaced = true;
+            await act(async () => { replaced = handle.current!.replaceCommands(['builtin-annotate'], summarize); });
+            expect(replaced).toBe(false);
+            expect(published.value).toBe('hello');
+            expect(published.pills).toEqual([]);
         });
     });
 

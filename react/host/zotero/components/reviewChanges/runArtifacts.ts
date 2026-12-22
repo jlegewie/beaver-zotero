@@ -6,7 +6,7 @@
  * Pure, so the cards and the list stay thin and the wording is tested here.
  */
 
-import { isUnconfirmedAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isUnconfirmedAction, isUnrecordedChange, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import type { TableArtifact } from '@beaver/agent-core/run-state/tableResults';
 import type { NoteEditSummary, ReviewRow } from '../reviewChangeRows';
@@ -74,6 +74,8 @@ export function createdNoteCard(row: ReviewRow): CreatedNoteCard {
         case 'error': {
             if (isUnconfirmedAction(action))
                 return { headline, condition: '', warning: unconfirmedCaption(row.actions), move: 'none' };
+            if (isUnrecordedChange(action))
+                return { headline, condition: described, warning: "Beaver couldn't confirm the save", move: 'open' };
             // An action whose undo failed keeps its result: the note is still there.
             if (action.result_data != null)
                 return { headline, condition: described, warning: 'Undo did not finish', move: 'open' };

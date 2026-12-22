@@ -1,9 +1,9 @@
 /**
  * A window's copies of the session's chat state.
  *
- * The session's store is the authority. The window gets every change at once,
- * except streamed text, which it takes once per animation frame; any other
- * change brings the pending text with it. Values are shared, not copied.
+ * The session's store is the authority. Only updates to the active run are
+ * paced. Any other change brings the pending text with it. Values are shared
+ * by reference.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
@@ -29,6 +29,7 @@ const ATOMS: ReadonlyArray<readonly [string, SessionStateAtom]> = [
 function byName(store: ReturnType<typeof createStore>) {
     const atomOf = (name: string) => ATOMS.find(([entry]) => entry === name)![1];
     return {
+        isTextAppend: () => false,
         get: (name: string) => store.get(atomOf(name)),
         sub: (name: string, listener: () => void) => store.sub(atomOf(name), listener),
     };

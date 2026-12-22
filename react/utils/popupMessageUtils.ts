@@ -40,6 +40,16 @@ export const addPopupMessageAtom = atom(
     }
 );
 
+/**
+ * Close the notices about a chat other than `shownChatId` (`PopupMessage.chatId`)
+ * once the window shows that chat, except those that offer an action.
+ */
+export const closeOtherChatNoticesAtom = atom(null, (get, set, shownChatId: string | null) => {
+    const popups = get(popupMessagesAtom);
+    const kept = popups.filter((popup) => !popup.chatId || popup.chatId === shownChatId || !!popup.button);
+    if (kept.length !== popups.length) set(popupMessagesAtom, kept);
+});
+
 export type PopupMessageUpdates = Partial<Omit<PopupMessage, 'id'>>;
 
 /**

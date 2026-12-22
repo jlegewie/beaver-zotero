@@ -11,6 +11,7 @@ import {
 } from "../utils/versionNotificationPrefs";
 import type { InstanceAccount, AccountSnapshot } from "./instanceAccount";
 import { OcrExecutor } from "./backgroundQueue/ocrExecutor";
+import { ocrStatusPoller } from "./ocr/ocrStatusPoller";
 import { startFulltextUpsertLane } from "./backgroundProcessing/fulltextUpsertLane";
 import { startBackgroundProcessingScopeCleanup } from "./backgroundProcessing/backgroundProcessingScopeCleanup";
 import {
@@ -26,6 +27,8 @@ export class InstanceBackground {
     private unsubscribe?: () => void;
     private cleanups: (() => void | Promise<void>)[] = [];
     private key = "";
+    private ocrKey = "";
+    private stopOcrLane?: () => void;
     private notificationGeneration: number | undefined;
     private stopEmbedding?: () => void;
     private embeddingLibraryIds?: number[];
@@ -358,15 +361,19 @@ export class InstanceBackground {
                 profile?.has_authorized_access ||
                 profile?.has_authorized_free_access
             );
+        const paused = owner.account?.testPausedLibraryIds ?? [];
         const key = JSON.stringify([
             snapshot.generation,
             owner.libraryScopeInitialized,
             ids,
+            paused,
             snapshot.libraries.map((l) => l.library_id).sort((a, b) => a - b),
             authorized,
-            owner.hasOcrAccess,
             owner.hasSearchIndexAccess,
         ]);
+        this.reconcileOcrLane(JSON.stringify([
+            snapshot.generation, owner.libraryScopeInitialized, authorized,
+        ]), !!owner.libraryScopeInitialized && authorized);
         if (key === this.key) return;
         this.key = key;
         this.clearGeneration();
@@ -374,20 +381,40 @@ export class InstanceBackground {
             this.cleanups.push(startFulltextUpsertLane(ids,
                 authorized && !!owner.libraryScopeInitialized && !!owner.hasSearchIndexAccess));
         }
+        // Temporary restrictions must not purge the library’s processing state.
         if (snapshot.session && owner.libraryScopeInitialized) {
             this.cleanups.push(startBackgroundProcessingScopeCleanup(
-                snapshot.libraries, ids));
+                snapshot.libraries, [...ids, ...paused]));
         }
         if (!owner.libraryScopeInitialized || !authorized) {
             this.publish({ ...initialEmbeddingState });
             return;
         }
-        const ocr = new OcrExecutor();
-        owner.backgroundExtractor!.registerExecutor(ocr, { maxInFlight: 3 });
-        this.cleanups.push(() =>
-            owner.backgroundExtractor?.unregisterExecutor(ocr.jobType, ocr),
-        );
         this.restartEmbedding(ids, this.pendingReindex);
+    }
+    /**
+     * Keep the OCR lane for one account generation. Access and the searchable
+     * libraries are not part of its key: the dispatcher's claim and revocation
+     * gates follow them per ticket, so a consent or exclusion change does not
+     * abort running read tickets or drop their parked status polls.
+     */
+    private reconcileOcrLane(key: string, eligible: boolean): void {
+        if (key === this.ocrKey) return;
+        this.ocrKey = key;
+        this.stopOcrLane?.();
+        this.stopOcrLane = undefined;
+        const owner = Zotero.Beaver;
+        if (!eligible || !owner.backgroundExtractor) return;
+        const ocr = new OcrExecutor();
+        owner.backgroundExtractor.registerExecutor(ocr, { maxInFlight: 3 });
+        // A read waiting for OCR gets the job's status promptly.
+        const stopExpediting = owner.ocrCompletions?.onWaiterAdded(() =>
+            ocrStatusPoller.expedite(),
+        );
+        this.stopOcrLane = () => {
+            stopExpediting?.();
+            owner.backgroundExtractor?.unregisterExecutor(ocr.jobType, ocr);
+        };
     }
     private clearGeneration(): void {
         this.stopEmbedding?.();
@@ -413,6 +440,9 @@ export class InstanceBackground {
         this.unsubscribe?.();
         this.unsubscribe = undefined;
         this.clearGeneration();
+        this.stopOcrLane?.();
+        this.stopOcrLane = undefined;
+        this.ocrKey = "";
         this.pendingReindex = false;
         await Promise.allSettled([
             this.tail,

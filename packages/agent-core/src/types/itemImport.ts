@@ -11,6 +11,7 @@
  */
 
 import type { PdfCandidate, AttachmentStatus } from './agentActions/items';
+import type { ZoteroItemReference } from './zotero';
 
 export type IdentifierType = 'doi' | 'isbn' | 'arxiv' | 'pmid' | 'pmcid';
 
@@ -38,12 +39,17 @@ export interface ZoteroItemJson {
     [field: string]: unknown;
 }
 
-/** A file to attach. Exactly one of `ext_key` / `path`. */
+/** A file to attach. Exactly one of `ext_key` / `path` / `attachment`. */
 export interface ImportFileRef {
     /** KEY of an `ext-<KEY>` external file. */
     ext_key?: string;
     /** Absolute path inside a folder the user attached to the conversation. */
     path?: string;
+    /**
+     * A standalone attachment already in the library. It is moved under the
+     * new item (never copied), and the item is created in its library.
+     */
+    attachment?: ZoteroItemReference;
     filename?: string;
     mime_type?: string;
     /** Size and mtime recorded at resolution; execute refuses a changed file. */
@@ -239,6 +245,16 @@ export interface ImportItemResultData {
     oa_status?: string;
     /** library_id-zotero_key of the attached file, when there was one. */
     file_attachment_key?: string;
+    /**
+     * The standalone attachment moved under the item, with the collections it
+     * was in before the move. Undo makes it standalone again.
+     */
+    moved_attachment?: MovedAttachment;
+}
+
+export interface MovedAttachment {
+    zotero_key: string;
+    collection_keys?: string[];
 }
 
 // =============================================================================

@@ -13,7 +13,7 @@ import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 import { beginMenuRequest } from '@beaver/agent-ui/chat/pendingMenuRequest';
-import { useRemoveContextMenu } from '../../../react/hooks/useRemoveContextMenu';
+import { useRemoveContextMenu } from '@beaver/agent-ui/chat/useRemoveContextMenu';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 

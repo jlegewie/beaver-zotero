@@ -9,6 +9,7 @@ import { OcrAbort, OcrStatusPoller } from '../../../src/services/ocr/ocrStatusPo
 import { ocrApiClient } from '../../../src/services/ocr/ocrApiClient';
 import {
     OCR_POLL_INITIAL_MS,
+    OCR_POLL_INTERACTIVE_MS,
     OCR_POLL_MAX_MS,
     OCR_STATUS_BATCH_MAX,
 } from '../../../src/services/ocr/constants';
@@ -29,6 +30,21 @@ afterEach(() => {
 });
 
 describe('OcrStatusPoller', () => {
+    it('cancels revoked jobs during authentication and keeps polling allowed jobs', async () => {
+        const poller = new OcrStatusPoller();
+        let allowed = true;
+        api.statusBatch.mockImplementationOnce(async (_, guard) => {
+            allowed = false;
+            guard();
+        }).mockResolvedValue({ jobs: [] });
+        const denied = expect(poller.poll('a', { deadline: FAR, signal: signal(), inScope: () => allowed })).resolves.toEqual({ kind: 'out_of_scope' });
+        const current = poller.poll('b', { deadline: FAR, signal: signal() });
+        await vi.advanceTimersByTimeAsync(10000);
+        await denied;
+        await expect(current).resolves.toEqual({ kind: 'gone' });
+        expect(api.statusBatch.mock.calls[1][0]).toEqual(['b']);
+    });
+
     it('batches all in-flight jobs into one statusBatch call and maps each result', async () => {
         const poller = new OcrStatusPoller();
         api.statusBatch.mockResolvedValue({
@@ -46,7 +62,7 @@ describe('OcrStatusPoller', () => {
         await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
 
         expect(api.statusBatch).toHaveBeenCalledTimes(1);
-        expect(api.statusBatch).toHaveBeenCalledWith(['a', 'b', 'c']);
+        expect(api.statusBatch).toHaveBeenCalledWith(['a', 'b', 'c'], expect.any(Function));
         await expect(pa).resolves.toEqual({ kind: 'completed', getUrl: 'urlA' });
         await expect(pb).resolves.toMatchObject({ kind: 'failed', error: { code: 'x' } });
         await expect(pc).resolves.toEqual({ kind: 'gone' });
@@ -104,7 +120,7 @@ describe('OcrStatusPoller', () => {
 
         await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
 
-        expect(api.statusBatch).toHaveBeenCalledWith(['dup']); // one id, not two
+        expect(api.statusBatch).toHaveBeenCalledWith(['dup'], expect.any(Function)); // one id, not two
         await expect(p1).resolves.toEqual({ kind: 'completed', getUrl: 'u' });
         await expect(p2).resolves.toEqual({ kind: 'completed', getUrl: 'u' });
     });
@@ -182,5 +198,55 @@ describe('OcrStatusPoller', () => {
         expect(api.statusBatch.mock.calls[0][0]).toHaveLength(OCR_STATUS_BATCH_MAX);
         expect(api.statusBatch.mock.calls[1][0]).toHaveLength(1);
         await expect(Promise.all(promises)).resolves.toHaveLength(OCR_STATUS_BATCH_MAX + 1);
+    });
+});
+
+describe('OcrStatusPoller while a read waits for OCR', () => {
+    afterEach(() => {
+        (globalThis as any).Zotero.Beaver = undefined;
+    });
+
+    it('accelerates short reads, then returns to two seconds and backs off after the wait', async () => {
+        const poller = new OcrStatusPoller();
+        api.statusBatch.mockResolvedValue({ jobs: [{ job_id: 'a', status: 'queued' }] });
+        let waiting = true;
+        (globalThis as any).Zotero.Beaver = { ocrCompletions: { hasWaiters: () => waiting } };
+        void poller.poll('a', { deadline: FAR, signal: signal() }).catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
+        expect(api.statusBatch).toHaveBeenCalledTimes(1);
+        for (let tick = 2; tick <= 6; tick += 1) {
+            await vi.advanceTimersByTimeAsync(OCR_POLL_INTERACTIVE_MS);
+            expect(api.statusBatch).toHaveBeenCalledTimes(tick);
+        }
+        await vi.advanceTimersByTimeAsync(3_000); // 12.5 seconds
+        expect(api.statusBatch).toHaveBeenCalledTimes(8);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(api.statusBatch).toHaveBeenCalledTimes(8);
+        waiting = false;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(9);
+        await vi.advanceTimersByTimeAsync(OCR_POLL_MAX_MS - 1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(9);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(api.statusBatch).toHaveBeenCalledTimes(10);
+    });
+
+    it('brings a backed-off poll forward when a read starts waiting', async () => {
+        const poller = new OcrStatusPoller();
+        api.statusBatch.mockResolvedValue({ jobs: [{ job_id: 'a', status: 'queued' }] });
+        void poller.poll('a', { deadline: FAR, signal: signal() }).catch(() => undefined);
+        // Let the cadence back off towards the maximum.
+        for (let i = 0; i < 6; i += 1) await vi.advanceTimersByTimeAsync(OCR_POLL_MAX_MS);
+        const calls = api.statusBatch.mock.calls.length;
+        poller.expedite();
+        await vi.advanceTimersByTimeAsync(OCR_POLL_INTERACTIVE_MS);
+        expect(api.statusBatch.mock.calls.length).toBe(calls + 1);
+    });
+
+    it('does nothing when no poll is scheduled', async () => {
+        const poller = new OcrStatusPoller();
+        poller.expedite();
+        await vi.advanceTimersByTimeAsync(OCR_POLL_MAX_MS);
+        expect(api.statusBatch).not.toHaveBeenCalled();
     });
 });

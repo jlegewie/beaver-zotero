@@ -1,11 +1,10 @@
-import { isFinishedChat, RESPONSE_FINISH_MESSAGE } from "../services/threads/finishedChat";
 import { getLocaleID, getString } from "../utils/locale";
 import { triggerToggleChat, triggerToggleQuickPrompt } from "./toggleChat";
 import { KeyboardManager } from "../utils/keyboardManager";
 import { isQuickPromptShortcut } from "../utils/shortcuts";
 import { getPref } from "../utils/prefs";
 import { PreferencePageTab } from "../../react/atoms/ui";
-import { ActionCategoryFilter } from "@beaver/agent-core/types/actions";
+import type { ActionsListFilter } from "@beaver/agent-core/types/actions";
 
 import { contextMainWindow, resolveChatWindow } from "../runtime/navigation";
 import { attachViewRowDrag, detachViewRowDrag } from "../modules/viewRowDrag";
@@ -14,6 +13,11 @@ import { SIDEBAR_MOUNT_ID, SIDEBAR_ROOT_ID } from "./libraryPane";
 import { BEAVER_WINDOW_NAME, findBeaverWindow } from "./beaverWindowLookup";
 
 let keyboardManager: KeyboardManager | null = null;
+
+function onToolbarCommand(event: Event) {
+    const win = (event.currentTarget as Element).ownerDocument.defaultView;
+    if (win) triggerToggleChat(win);
+}
 
 /**
  * The main window a keyboard shortcut acts on. Shortcut listeners are installed
@@ -44,7 +48,7 @@ interface BeaverWindow extends Window {
         renderWindowSidebar: (container: Element) => any;
         renderTableTab?: import("./tableTabTypes").RenderTableTab;
         renderFloatingPopup: (container: Element) => any;
-        renderPreferencesWindow: (container: Element, initialTab?: PreferencePageTab | null, initialActionsCategoryFilter?: ActionCategoryFilter | null) => any;
+        renderPreferencesWindow: (container: Element, initialTab?: PreferencePageTab | null, initialActionsFilter?: ActionsListFilter | null) => any;
         unmountFromElement: (container: Element) => boolean;
     };
 }
@@ -155,7 +159,13 @@ export class BeaverUIFactory {
             }
             // The renderer marks readiness after its command subscriptions mount.
         }, (error) => {
-            if (win.__beaverRuntime === runtime) {
+            if (runtime && win.__beaverRuntime === runtime && Zotero.Beaver.runtime.markClosing(win)) {
+                // Initialization may have attached a viewer before a surface failed to mount.
+                try {
+                    Zotero.Beaver.agentRuns?.detachWindow(runtime.id);
+                } catch (e) {
+                    Zotero.logError(e as Error);
+                }
                 this.removeChatPanel(win);
                 Zotero.Beaver.runtime.detachWindow(win);
             }
@@ -177,7 +187,7 @@ export class BeaverUIFactory {
         chatToggleBtn.setAttribute("aria-pressed", "false");
         chatToggleBtn.setAttribute("tabindex", "0");
         chatToggleBtn.setAttribute("style", "-moz-user-focus: normal;");
-        chatToggleBtn.addEventListener("command", () => triggerToggleChat(win));
+        chatToggleBtn.addEventListener("command", onToolbarCommand);
 
         const syncButton = toolbar.querySelector("#zotero-tb-sync");
         const separator = toolbar.querySelector("div.zotero-tb-separator");
@@ -422,6 +432,9 @@ export class BeaverUIFactory {
                     this.removeToolbarFocusHandler(win);
                     detachViewRowDrag(win);
 
+                    // Zotero can retain the last activated button after removal.
+                    win.document.getElementById("zotero-beaver-tb-chat-toggle")
+                        ?.removeEventListener("command", onToolbarCommand);
                     const elementIds = [
                         SIDEBAR_MOUNT_ID,
                         "zotero-beaver-tb-chat-toggle",
@@ -518,7 +531,7 @@ export class BeaverUIFactory {
                 if (isMacShortcut || isWindowsShortcut) {
                     ev.preventDefault();
                     const origin = (ev.target as HTMLElement)?.ownerDocument?.defaultView;
-                    void resolveChatWindow(origin).then(win => this.openBeaverWindow(win)).catch(Zotero.logError);
+                    void resolveChatWindow(origin).then(win => this.openBeaverWindow(win)).catch((error) => Zotero.logError(error));
                 }
             }
         );
@@ -597,11 +610,6 @@ export class BeaverUIFactory {
         payload: Record<string, unknown> = {},
     ): Promise<any> {
         const generation = Zotero.Beaver.account?.getSnapshot().generation;
-        const allowed = async () => command !== "open-chat" || (
-            await isFinishedChat(String(payload.threadId ?? "")) &&
-            generation === Zotero.Beaver.account?.getSnapshot().generation
-        );
-        if (!await allowed()) return { ok: false, reason: "thread_active", message: RESPONSE_FINISH_MESSAGE };
         const win = this.openBeaverWindow(undefined, command === "open-chat");
         if (!win)
             throw Object.assign(new Error("Beaver window unavailable"), {
@@ -620,7 +628,7 @@ export class BeaverUIFactory {
                 code: "window_unavailable",
             });
         }
-        if (!await allowed()) return { ok: false, reason: "thread_active", message: RESPONSE_FINISH_MESSAGE };
+        if (generation !== Zotero.Beaver.account?.getSnapshot().generation) return { ok: false, canceled: true };
         return Zotero.Beaver.runtime.dispatchWindowCommand(command, {
             ...JSON.parse(JSON.stringify(payload)),
             windowId: win.__beaverRuntime.id,
@@ -668,17 +676,17 @@ export class BeaverUIFactory {
     }
 
     /**
-     * Open Beaver preferences in a separate window. `actionsCategoryFilter` requests
-     * that the Actions tab pre-filter its list to that category (or "uncategorized").
+     * Open Beaver preferences in a separate window. `actionsFilter` requests
+     * that the Actions tab pre-filter its list by category and/or "Applies to".
      * `actionId` requests that the Actions tab reveal that action in edit mode.
      */
-    static openPreferencesWindow(tab?: PreferencePageTab, actionsCategoryFilter?: ActionCategoryFilter, actionId?: string, window?: Window): void {
+    static openPreferencesWindow(tab?: PreferencePageTab, actionsFilter?: ActionsListFilter, actionId?: string, window?: Window): void {
         const existingWindow = this.findPreferencesWindow();
         if (existingWindow) {
-            // Switch tab (and apply the category filter / action-edit request)
+            // Switch tab (and apply the list filter / action-edit request)
             // if requested via the global function
             if (tab && (Zotero as any).__beaverOpenPreferencesTab) {
-                (Zotero as any).__beaverOpenPreferencesTab(tab, actionsCategoryFilter, actionId);
+                (Zotero as any).__beaverOpenPreferencesTab(tab, actionsFilter, actionId);
             }
             existingWindow.focus();
             Zotero.debug("Beaver: Focusing existing preferences window");
@@ -695,8 +703,7 @@ export class BeaverUIFactory {
             'chrome://beaver/content/beaverPreferences.xhtml',
             BEAVER_PREFERENCES_WINDOW_NAME,
             'chrome,resizable,centerscreen,dialog=false',
-            // `??` so the uncategorized filter (`""`) is not dropped as falsy.
-            { tab: tab || null, actionsCategoryFilter: actionsCategoryFilter ?? null, actionId: actionId || null, ownerWindowRef }
+            { tab: tab || null, actionsFilter: actionsFilter ?? null, actionId: actionId || null, ownerWindowRef }
         );
         if (opened) opened.__beaverOwnerWindowRef = ownerWindowRef;
         Zotero.debug("Beaver: Opened preferences window");

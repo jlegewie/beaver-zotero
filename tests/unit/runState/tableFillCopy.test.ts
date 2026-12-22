@@ -16,6 +16,8 @@ import {
     hasNoCredits,
     noCreditsText,
     pendingLines,
+    updatesText,
+    updatesTitle,
     planSourcesLine,
     planTitle,
     planRowLine,
@@ -104,11 +106,12 @@ describe("table fill copy", () => {
         expect([formatCredits(9.2), formatCredits(0.05), formatCredits(6), formatCredits(0.30000000000000004)]).toEqual(["9.2", "0.05", "6", "0.3"]);
     });
 
-    it("states the price in one sentence", () => {
-        expect(pricingSentence({ document: 0.2, title_abstract: 0.05 })).toBe(
-            "Filling costs 0.2 credits per item, charged as each item is filled. Items that can't be read are free.",
+    it("shows each applicable rate and separates the fill from chat, including failed items", () => {
+        expect(pricingSentence(plan())).toBe(
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Table fills are charged separately from chat. Failed items are free.",
         );
-        expect(pricingSentence({ document: 0.2, title_abstract: 0.05 }, 3)).toMatch(/title and abstract costs 0.05\.$/);
+        expect(pricingSentence(plan({ documents: 0 }))).toContain("Filling costs 0.05 credits per item.");
+        expect(pricingSentence(plan({ documents: 0, title_abstract: 0 }))).not.toContain("per item");
     });
 
     it("lights the button for new and stale work only, plus rows a document would improve", () => {
@@ -238,7 +241,7 @@ describe("table fill copy", () => {
         expect(balanceShortfall(fill, prices, 6, { partial: true, exactPart: () => null })!.part!.rows).toBe(30);
         // Not one item: blocked, with the no-credits text.
         expect(balanceShortfall(fill, prices, 0.1, { partial: true })).toEqual({
-            text: "Filling uses Beaver credits: 0.2 per item. You have 0.1 credits.",
+            text: "Filling costs 0.2 credits per item. You have 0.1 credits.",
             blocked: true,
             affordable: null,
             part: null,
@@ -300,26 +303,26 @@ describe("table fill copy", () => {
 
     it("says why a plan cannot start only when the balance cannot pay for one item", () => {
         // The cheapest item the plan pays for sets the bar: 0.05 for title and abstract.
-        expect(noCreditsText(plan(), 0)).toBe("Filling uses Beaver credits: 0.2 per item. You have 0 credits.");
+        expect(noCreditsText(plan(), 0)).toBe("Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. You have 0 credits.");
         expect(noCreditsText(plan(), 0.04)).not.toBeNull();
         // Short because running fills hold the account's credits: says how much, at most, and that waiting helps.
         expect(noCreditsText(plan(), 0, 1)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. Fills already running may use up to 1 of your 1 credit. Wait for them to finish or add credits.",
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Fills already running may use up to 1 of your 1 credit. Wait for them to finish or add credits.",
         );
         expect(noCreditsText(plan(), 0.02, 2.02)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. Fills already running may use up to 2 of your 2.02 credits. Wait for them to finish or add credits.",
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Fills already running may use up to 2 of your 2.02 credits. Wait for them to finish or add credits.",
         );
         // A hold below the display precision is rounding residue, not a running fill.
-        expect(noCreditsText(plan(), 0.01, 0.012)).toBe("Filling uses Beaver credits: 0.2 per item. You have 0.01 credits.");
+        expect(noCreditsText(plan(), 0.01, 0.012)).toBe("Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. You have 0.01 credits.");
         expect(noCreditsText(plan(), 0.05)).toBeNull();
         // Only documents: one costs 0.2.
         expect(noCreditsText(plan({ title_abstract: 0 }), 0.1)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. You have 0.1 credits.",
+            "Filling costs 0.2 credits per item. You have 0.1 credits.",
         );
         expect(noCreditsText(plan({ title_abstract: 0 }), 0.2)).toBeNull();
         // Only title and abstract: priced at theirs.
         expect(noCreditsText(plan({ documents: 0, title_abstract: 3, credits: 0.15 }), 0.01)).toBe(
-            "Filling uses Beaver credits: 0.05 per item. You have 0.01 credits.",
+            "Filling costs 0.05 credits per item. You have 0.01 credits.",
         );
         // Unknown balance, or a plan that costs nothing: never blocked here.
         expect(noCreditsText(plan(), null)).toBeNull();
@@ -512,5 +515,71 @@ describe("the refill alert", () => {
         expect(showsRefillNotice({ scope: { kind: "pending" }, rereads: 0 })).toBe(false);
         expect(showsRefillNotice({ scope: { kind: "retry_failed" }, rereads: 3 })).toBe(false);
         expect(showsRefillNotice({ scope: { kind: "pending", limit: 5 }, rereads: 5 })).toBe(false);
+    });
+});
+
+describe("table updates", () => {
+    const pdf = (row: string) => ({ row, document: `u-${row}`, kind: "pdf" as const });
+    const source = (name: string | undefined, ids: string[]) => ({ source: `s-${name}`, ...(name ? { name } : {}), ids });
+
+    it("says what a table could take in, in a few words", () => {
+        const updates = { new_items: [source("Heat stress", ["u-A", "u-B", "u-C"])], new_documents: [pdf("r1"), pdf("r2")] };
+        expect(updatesText(updates)).toBe("3 new items · 2 new PDFs");
+        // An item new in two sources counts once.
+        expect(updatesText({ new_items: [source("A", ["u-A", "u-B"]), source("B", ["u-B"])], new_documents: [] })).toBe("2 new items");
+        expect(updatesText({ new_items: [], new_documents: [{ row: "r1", document: "u-E", kind: "epub" }] })).toBe("1 new EPUB");
+        expect(updatesText({ new_items: [], new_documents: [{ row: "r1", document: "u-S", kind: "snapshot" }] })).toBe("1 new web snapshot");
+        expect(
+            updatesText({ new_items: [], new_documents: [pdf("r1"), { row: "r2", document: "u-E", kind: "epub" }] }),
+        ).toBe("2 new documents");
+    });
+
+    it("names the source of new items when it is the only update", () => {
+        const one = { new_items: [source("Heat stress", ["u-A", "u-B", "u-C"])], new_documents: [] };
+        expect(updatesText(one, { sourceName: true })).toBe("3 new in “Heat stress”");
+        expect(updatesText({ ...one, new_documents: [pdf("r1")] }, { sourceName: true })).toBe("3 new items · 1 new PDF");
+        expect(updatesText({ new_items: [source(undefined, ["u-A"])], new_documents: [] }, { sourceName: true })).toBe("1 new item");
+    });
+
+    it("names the document with its article, and says a table without questions only gains the items", () => {
+        const epub = { new_items: [], new_documents: [{ row: "r1", document: "u-E", kind: "epub" as const }] };
+        expect(updatesTitle(epub)).toBe(
+            "1 item filled without a document now has an EPUB. Update shows what filling them costs before anything is filled.",
+        );
+        expect(updatesTitle({ new_items: [source("Heat stress", ["u-A"])], new_documents: [] }, { fills: false })).toBe(
+            "New items: 1 in “Heat stress”. Update adds the new items to the table.",
+        );
+    });
+
+    it("explains the updates and what Update does in the tooltip", () => {
+        const title = updatesTitle({ new_items: [source("Heat stress", ["u-A", "u-B"])], new_documents: [pdf("r1")] });
+        expect(title).toBe(
+            "New items: 2 in “Heat stress”. 1 item filled without a document now has a PDF. Update adds the new items and shows what filling costs before anything is filled.",
+        );
+    });
+
+    it("names the new items and the rows read from a document found since in a plan of chosen rows", () => {
+        const pending = { rows: 0, cells: 0, new_rows: 0, columns: [], retry_rows: 0, blocked_rows: 0 };
+        const base = { pending, rows: 5 };
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, documents_found: 2, new_rows: 3 })).toEqual([
+            { label: "New items", value: "3" },
+            { label: "Documents found", value: "2" },
+        ]);
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, documents_found: 1 })).toEqual([
+            { label: "Document found", value: "1" },
+        ]);
+        // An Update of new items alone names them too.
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, new_rows: 3 })).toEqual([{ label: "New items", value: "3" }]);
+        // In a pending plan, new items beside found documents are named even when they are all its pending rows.
+        expect(
+            pendingLines({ ...base, scope: { kind: "pending" }, documents_found: 1, pending: { ...pending, rows: 2, new_rows: 2 } }),
+        ).toEqual([
+            { label: "New items", value: "2" },
+            { label: "Document found", value: "1" },
+        ]);
+        // A trial says only that it is one.
+        expect(pendingLines({ ...base, scope: { kind: "pending", limit: 5 }, documents_found: 3 })).toEqual([
+            { value: "Trial run on the first 5 rows with work to do" },
+        ]);
     });
 });

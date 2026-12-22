@@ -50,7 +50,8 @@ export interface ItemRowView {
      */
     attachment_label?: string | null;
     /**
-     * Zotero item type: "journalArticle", "book", "attachment", "note", ...
+     * Zotero item type: "journalArticle", "book", "attachment", "note", ...,
+     * or "table" for a Beaver table (a standalone snapshot opened in its table view).
      * Optional: some tools can't resolve it → the frontend falls back to a
      * generic icon via `itemTypeToIconName(undefined, ...)`.
      */
@@ -480,8 +481,79 @@ export interface OpenAlexNamesView {
     results: OpenAlexNameResult[];
 }
 
+// ---------------------------------------------------------------------------
+// Item edits (edit_item_tags, edit_item_collections)
+// ---------------------------------------------------------------------------
+
+/** What happened to an item of an item-edit card that does not change. */
+export type ItemEditOutcome = "unchanged" | "failed" | "skipped";
+
+/** One item of an item-edit card. */
+export interface ItemEditRowView {
+    item: ItemRowView;
+    /** Tag names, or portable collection ids. The effective changes: no-ops are removed. */
+    add?: string[];
+    remove?: string[];
+    /** Absent when the item changes (applied) or would change (pending, rejected). */
+    outcome?: ItemEditOutcome;
+    /** With outcome "failed". */
+    error?: string;
+}
+
+/** Status the backend built an item-edit view in; the host's live action status wins. */
+export type ItemEditsViewStatus = "pending" | "applied" | "rejected";
+
+/** One tag of an `edit_item_tags` card. */
+export interface TagEditRowView {
+    name: string;
+    /** Items that gain it. */
+    added?: number;
+    /** Items that lose it. */
+    removed?: number;
+    /** Did not exist in (one of) the libraries it is added in. */
+    new?: boolean;
+    /** Existing spellings it nearly matches. */
+    similar_to?: string[];
+}
+
+export interface ItemTagEditsView {
+    view_type: "item_tag_edits";
+    tool_name: "edit_item_tags";
+    status: ItemEditsViewStatus;
+    /** Items changed (applied) or that would change (pending, rejected). */
+    item_count: number;
+    /** By added desc, then removed desc, then name. */
+    tags: TagEditRowView[];
+    /** Call order. */
+    items: ItemEditRowView[];
+}
+
+/** One collection of an `edit_item_collections` card. */
+export interface CollectionEditRowView {
+    collection: CollectionRowView;
+    /** "Parent / Child", including the name; only for nested collections. */
+    path?: string;
+    added?: number;
+    removed?: number;
+}
+
+export interface ItemCollectionEditsView {
+    view_type: "item_collection_edits";
+    tool_name: "edit_item_collections";
+    status: ItemEditsViewStatus;
+    item_count: number;
+    /** Destinations first, then sources; by count desc. */
+    collections: CollectionEditRowView[];
+    /** Rows' add/remove hold portable collection ids that appear in `collections`. */
+    items: ItemEditRowView[];
+}
+
+export type ItemEditsView = ItemTagEditsView | ItemCollectionEditsView;
+
 export type ToolResultView =
     | DuplicatesResultView
+    | ItemTagEditsView
+    | ItemCollectionEditsView
     | TableView
     | ItemListView
     | AnnotationListView
@@ -512,6 +584,14 @@ export function isToolResultView(value: unknown): value is ToolResultView {
     }
     if (viewType === 'openalex_names') {
         return Array.isArray((value as OpenAlexNamesView).results);
+    }
+    if (viewType === 'item_tag_edits') {
+        const view = value as ItemTagEditsView;
+        return Array.isArray(view.items) && Array.isArray(view.tags);
+    }
+    if (viewType === 'item_collection_edits') {
+        const view = value as ItemCollectionEditsView;
+        return Array.isArray(view.items) && Array.isArray(view.collections);
     }
     return (
         viewType === "duplicates" ||
@@ -558,6 +638,59 @@ export function isBatchJobView(view: ToolResultView): view is BatchJobView {
     return view.view_type === "batch_operation";
 }
 
+export function isItemTagEditsView(view: ToolResultView): view is ItemTagEditsView {
+    return view.view_type === "item_tag_edits";
+}
+
+export function isItemCollectionEditsView(view: ToolResultView): view is ItemCollectionEditsView {
+    return view.view_type === "item_collection_edits";
+}
+
+/** The item-edit view of an unknown value (a tool return's `metadata.view`, an approval request's `view`). */
+export function asItemEditsView(value: unknown): ItemEditsView | null {
+    return isToolResultView(value) && (isItemTagEditsView(value) || isItemCollectionEditsView(value)) ? value : null;
+}
+
+/** The item-edit tool names; each stores an action of the same type. */
+export const ITEM_EDIT_TOOL_NAMES: ReadonlySet<string> = new Set(['edit_item_tags', 'edit_item_collections']);
+
+/**
+ * Distinct items an item-edit call names: from the model's `edits[].item_ids`
+ * (tool-call arguments, possibly still streaming) or the plan's
+ * `items[].item_id` (action data). Null when neither is present yet.
+ */
+export function countItemEditTargets(data: Record<string, unknown> | null | undefined): number | null {
+    if (!data) return null;
+    if (Array.isArray(data.items)) {
+        return new Set(data.items.map((entry: any) => entry?.item_id).filter((id: unknown) => typeof id === 'string')).size;
+    }
+    if (Array.isArray(data.edits)) {
+        const ids = new Set<string>();
+        for (const entry of data.edits as any[]) {
+            for (const id of Array.isArray(entry?.item_ids) ? entry.item_ids : []) {
+                if (typeof id === 'string') ids.add(id);
+            }
+        }
+        return ids.size;
+    }
+    return null;
+}
+
+const countNoun = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/**
+ * The card headline after its verb: "24 items · 9 tags (2 new)",
+ * "41 items · 4 collections". Counts items that change (or would).
+ */
+export function itemEditsHeadline(view: ItemEditsView): string {
+    const items = countNoun(view.item_count, 'item');
+    if (isItemTagEditsView(view)) {
+        const fresh = view.tags.filter((tag) => tag.new).length;
+        return `${items} · ${countNoun(view.tags.length, 'tag')}${fresh > 0 ? ` (${fresh} new)` : ''}`;
+    }
+    return `${items} · ${countNoun(view.collections.length, 'collection')}`;
+}
+
 export function isItemRow(row: ItemListRow): row is ItemRowView {
     return row.kind === "item";
 }
@@ -599,6 +732,9 @@ export function getToolResultRenderableCount(view: ToolResultView): number | nul
         case "openalex_names":
             // A name without candidates still shows its "not found" line.
             return view.results.length;
+        case "item_tag_edits":
+        case "item_collection_edits":
+            return view.items.length;
         case "batch_operation":
             // A batch card always has something to show (goal + population),
             // so it must not be gated on a count.

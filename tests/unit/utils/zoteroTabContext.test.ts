@@ -85,7 +85,7 @@ describe('getReaderOrNoteContextItem', () => {
         },
     );
 
-    it('resolves a Beaver table tab to its table, as a reader stands for its file', () => {
+    it('resolves a Beaver table tab to its table, as a reader stands for its file, and calls it a table', () => {
         const table = createMockItem({ id: 7, key: 'TABLE777', libraryID: 1 });
         (globalThis as any).Zotero.getMainWindow = vi.fn(() => ({
             Zotero_Tabs: { _tabs: [{ id: 'tab-4', type: 'beaver-table', data: { itemID: 7 } }] },
@@ -95,7 +95,7 @@ describe('getReaderOrNoteContextItem', () => {
         expect(getReaderOrNoteContextItem('tab-4')).toMatchObject({
             item: table,
             keys: ['TABLE777'],
-            source: 'reader',
+            source: 'table',
         });
     });
 

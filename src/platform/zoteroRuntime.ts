@@ -10,6 +10,7 @@
  */
 
 import { setRuntimeAdapterIfUnset, type RuntimeAdapter } from '@beaver/agent-core/platform/runtime';
+import { gzipString } from '../utils/gzip';
 import config from '../../package.json';
 
 const PREFS_PREFIX = config.config.prefsPrefix;
@@ -57,6 +58,9 @@ const zoteroAdapter: RuntimeAdapter = {
         }
 
         return versionHeaders;
+    },
+    gzipEncode(text) {
+        return gzipString(text);
     },
 };
 

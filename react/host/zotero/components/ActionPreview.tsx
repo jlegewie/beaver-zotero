@@ -2,13 +2,13 @@ import { MergeItemsPreview } from './MergeItemsPreview';
 import React, { useEffect, useState } from 'react';
 import type { AgentAction } from '../../../agents/agentActions';
 import type { OrganizeItemsResultData } from '@beaver/agent-core/types/agentActions/base';
+import { isImportActionType } from '@beaver/agent-core/agents/agentActionTypes';
 import { EditMetadataPreview } from './EditMetadataPreview';
 import { CreateCollectionPreview } from './CreateCollectionPreview';
 import { OrganizeItemsPreview } from './OrganizeItemsPreview';
+import { ItemEditsActionPreview } from './ItemEditsActionPreview';
 import { CreateItemsPreview } from './CreateItemsPreview';
 import { ImportItemsPreview } from './ImportItemsPreview';
-import { ConfirmExtractionPreview } from './ConfirmExtractionPreview';
-import { ConfirmExternalSearchPreview } from './ConfirmExternalSearchPreview';
 import { EditNotePreview } from '../../../components/agentRuns/EditNotePreview';
 import { CreateNotePreview } from './CreateNotePreview';
 import { ManageTagsPreview } from './ManageTagsPreview';
@@ -220,6 +220,18 @@ export const ActionPreview: React.FC<{
         );
     }
 
+    if (toolName === 'edit_item_tags' || toolName === 'edit_item_collections'
+        || previewData.actionType === 'edit_item_tags' || previewData.actionType === 'edit_item_collections') {
+        return (
+            <ItemEditsActionPreview
+                view={previewData.view}
+                actionData={previewData.actionData}
+                status={status}
+                isStreaming={isStreaming}
+            />
+        );
+    }
+
     if (toolName === 'manage_tags' || previewData.actionType === 'manage_tags') {
         return (
             <ManageTagsPreview
@@ -291,32 +303,31 @@ export const ActionPreview: React.FC<{
         );
     }
 
-    if (toolName === 'confirm_extraction' || previewData.actionType === 'confirm_extraction') {
+    // Older servers asked per tool. A stored proposal is neither a current quote nor a receipt.
+    const extraction = toolName === 'confirm_extraction' || previewData.actionType === 'confirm_extraction';
+    if (extraction || toolName === 'confirm_external_search' || previewData.actionType === 'confirm_external_search') {
+        const { attachment_count: count, label, total_credits: total, extra_credits: extra } = previewData.actionData;
+        const operation = extraction
+            ? (count > 0 ? `extraction from ${count} file${count === 1 ? '' : 's'}` : 'extraction')
+            : 'literature search';
+        const declined = status === 'rejected' || status === 'undone';
+        const decision = status === 'applied' ? 'Approved' : declined ? 'Declined' : 'Requested';
+        const hasTotal = Number.isFinite(total) && total > 0;
+        const quoted = hasTotal ? total : extra;
         return (
-            <ConfirmExtractionPreview
-                attachmentCount={previewData.actionData.attachment_count ?? 0}
-                extraCredits={previewData.actionData.extra_credits ?? 0}
-                totalCredits={previewData.actionData.total_credits ?? 0}
-                includedFree={previewData.actionData.included_free ?? 0}
-                label={previewData.actionData.label}
-                status={status}
-            />
+            <div className={`confirm-extraction-preview overflow-hidden ${declined ? 'opacity-60' : ''}`}>
+                <div className="px-3 py-3 text-sm font-color-secondary">
+                    {decision} {operation}{label ? ` — ${label}` : ''}.
+                    {status === 'awaiting' && Number.isFinite(quoted) && quoted > 0 && (
+                        <> Earlier pricing applies. Up to <strong>{quoted} credit{quoted === 1 ? '' : 's'}</strong> {hasTotal ? 'in total' : 'extra'}.</>
+                    )}
+                </div>
+            </div>
         );
     }
 
-    if (toolName === 'confirm_external_search' || previewData.actionType === 'confirm_external_search') {
-        return (
-            <ConfirmExternalSearchPreview
-                extraCredits={previewData.actionData.extra_credits ?? 0}
-                totalCredits={previewData.actionData.total_credits ?? 0}
-                label={previewData.actionData.label}
-                status={status}
-            />
-        );
-    }
-
-    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || previewData.actionType === 'import_item') {
-        if (actions && actions.length > 0 && actions[0].action_type === 'import_item') {
+    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || isImportActionType(previewData.actionType)) {
+        if (actions && actions.length > 0 && isImportActionType(actions[0].action_type)) {
             return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} recoveryByKey={recoveryByKey} />;
         }
         // If no actions array provided, return fallback

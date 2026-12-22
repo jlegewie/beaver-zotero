@@ -12,6 +12,7 @@ import { whereToStartVisibleAtom } from '../atoms/whereToStart';
 import { useReportBeaverUIVisibility } from '../hooks/useProfileSync';
 import { NoteExportTipTrigger } from '../hooks/useNoteExportTip';
 import { useFeatureCreditCompletions } from '../hooks/useFeatureCreditCompletions';
+import { useRevalidateOnOcrChange } from '../hooks/useRevalidateOnOcrChange';
 
 /**
  * WindowSidebar is rendered in the separate Beaver window.
@@ -30,6 +31,8 @@ const WindowSidebar = () => {
     useReportBeaverUIVisibility();
     // Its chats are its own, so it shows their feature-credit cards itself.
     useFeatureCreditCompletions();
+    // Its staged scans are its own too; re-check them when OCR is turned on or off.
+    useRevalidateOnOcrChange();
 
     const collapsed = useAtomValue(windowNavCollapsedAtom);
     const chatAccessGate = useAtomValue(chatAccessGateAtom);

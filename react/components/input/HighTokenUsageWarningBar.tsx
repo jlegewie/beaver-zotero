@@ -5,17 +5,12 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 interface HighTokenUsageWarningBarProps {
     onNewThread: (e: React.MouseEvent) => void;
     onDismiss: (e: React.MouseEvent) => void;
-    isUsingBeaverCredits: boolean;
 }
 
-/**
- * Subtle warning shown above the input when the latest request used a high
- * number of input tokens.
- */
+/** A dismissible suggestion for long conversations. */
 const HighTokenUsageWarningBar: React.FC<HighTokenUsageWarningBarProps> = ({
     onNewThread,
     onDismiss,
-    isUsingBeaverCredits,
 }) => {
     const [isNewThreadLinkHovered, setIsNewThreadLinkHovered] = React.useState(false);
 
@@ -23,7 +18,7 @@ const HighTokenUsageWarningBar: React.FC<HighTokenUsageWarningBarProps> = ({
         <div className="composer-docked-bar high-token-usage-warning-bar display-flex flex-row items-start px-3 py-15 gap-2">
             <Icon icon={AlertIcon} className="font-color-secondary scale-10 mt-010" />
             <span className="font-color-secondary text-sm">
-                Your conversation is long.
+                This conversation is getting long.
                 {' '}
                 <a
                     href="#"
@@ -39,16 +34,13 @@ const HighTokenUsageWarningBar: React.FC<HighTokenUsageWarningBarProps> = ({
                 >
                     Start a new thread
                 </a>
-                {' '}
-                {isUsingBeaverCredits
-                    ? 'to save credits and improve response quality.'
-                    : 'to reduce costs and improve response quality.'}
+                {' '}to help Beaver stay focused on your question.
             </span>
             <div className="flex-1" />
             <IconButton
                 variant="ghost-secondary"
                 icon={CancelIcon}
-                ariaLabel="Dismiss token usage warning"
+                ariaLabel="Dismiss long conversation tip"
                 onClick={onDismiss}
                 className="scale-85 mt-010"
             />

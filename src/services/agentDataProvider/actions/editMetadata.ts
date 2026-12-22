@@ -16,6 +16,7 @@ import type { ActionExecuteRequest, ActionValidateRequest } from '../operationCo
 import { TimeoutContext, TimeoutError, checkAborted } from '../timeout';
 import { checkLibraryExcluded, excludedLibraryMessage, getDeferredToolPreference } from '../utils';
 import { actionError, assertLibraryNotExcluded, assertLibraryRefNotExcluded, toExecuteResponse } from './actionExecution';
+import { rethrowWithDatabaseError, validateWithDatabaseErrors, zoteroDatabaseActionError } from './zoteroDatabaseError';
 
 
 /**
@@ -331,7 +332,9 @@ function restoreCreatorSnapshots(item: any, originalCreators: any[] | null): voi
  * Validate an edit_metadata action.
  * Checks if the item exists, validates all fields (batch), and returns current field values.
  */
-async function validateEditMetadataAction(
+const validateEditMetadataAction = validateWithDatabaseErrors(validateEditMetadata);
+
+async function validateEditMetadata(
     request: ActionValidateRequest
 ): Promise<WSAgentActionValidateResponse> {
     const { library_id, library_ref, zotero_key, edits, creators } = request.action_data as {
@@ -690,7 +693,7 @@ export async function applyEditMetadata(
             } catch (error) {
                 timing.save_ms = Date.now() - saveStartedAt;
                 if (error instanceof TimeoutError) throw error;
-                throw actionError('save_failed', `Failed to save item: ${error}`);
+                throw zoteroDatabaseActionError(error) ?? actionError('save_failed', `Failed to save item: ${error}`);
             }
         }
     } catch (error) {
@@ -726,7 +729,8 @@ async function executeEditMetadataAction(
 ): Promise<WSAgentActionExecuteResponse> {
     const timing: Record<string, number> = {};
     return toExecuteResponse(request.request_id, 'executeEditMetadataAction',
-        () => applyEditMetadata(request.action_data as EditMetadataProposedData, ctx, { timing }), () => timing);
+        () => applyEditMetadata(request.action_data as EditMetadataProposedData, ctx, { timing }).catch(rethrowWithDatabaseError),
+        () => timing);
 }
 
 export { executeEditMetadataAction, validateEditMetadataAction };

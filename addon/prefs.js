@@ -11,8 +11,8 @@ pref("authMethod", "otp");
 // App settings
 pref("keyboardShortcut", "j");
 pref("statefulChat", true);
-pref("addSelectedItemsOnOpen", true);
-pref("addSelectedItemsOnNewThread", true);
+pref("addSelectedItemsOnOpen", false);
+pref("addSelectedItemsOnNewThread", false);
 pref("addBeaverProvenanceNote", false);
 pref("focusResponseForScreenReaders", false);
 pref("chatLineSpacing", "standard");
@@ -47,7 +47,6 @@ pref("accessRemoteFiles", true);
 pref("dataProviderEnabled", false);
 
 // Agent actions
-pref("autoApplyAnnotations", true);
 pref("autoImportItems", false);
 pref("confirmExtractionCosts", true);
 pref("confirmExternalSearchCosts", true);
@@ -58,7 +57,7 @@ pref("creditConfirmThreshold", 5);
 pref("requestPlusTools", false);
 pref("showDiffPreviewInNoteEditor", true);
 
-// Show an OS-native system notification when an agent action needs approval
+// Allow OS notifications for chat activity
 pref("enableSystemNotifications", true);
 
 // Show an OS-native system notification when a response is complete and Beaver is not visible
@@ -68,11 +67,18 @@ pref("enableResponseCompleteNotifications", true);
 pref("enableRunStatusPopup", true);
 // Separate Beaver window: whether the chat history sidebar is collapsed.
 pref("windowSidebarCollapsed", false);
-// Whether the "Get more out of Beaver" feature-credits card on the home screen was dismissed.
+// Which history the home page, the chat list and the separate window's sidebar
+// show: "chats" or "tables". Tables are offered only to users who have one.
+pref("historyKind", "chats");
+pref("historyKindWindow", "chats");
+// Show the actions for the selected item, collection or open file under the
+// message box on the home page.
+pref("showActionsTray", true);
+// The actions shown as buttons on the home page: a JSON array of action ids,
+// or empty for the default set.
+pref("homeActions", "");
+// Whether the free-credit rewards on the home screen's action buttons were dismissed.
 pref("featureCreditsCardDismissed", false);
-// Whether the one-line "Earn free credits" prompt that leads existing users to the
-// feature-credits card was opened or dismissed; it shows once per device.
-pref("featureCreditsTeaserDone", false);
 // The plan-ending home card dismissed on this device, as "<user id>:<plan end, ms since epoch>".
 pref("planEndingNoticeDismissed", "");
 // Width of the sidebar in a main window, in CSS pixels; 0 until it is first shown.
@@ -85,6 +91,8 @@ pref("deferredToolPreferences", "");
 
 // AI settings
 pref("customInstructions", "");
+// BCP 47 tag for replies the user typed no message for; empty follows Zotero's interface language
+pref("preferredLanguage", "");
 pref("googleGenerativeAiApiKey", "");
 pref("openAiApiKey", "");
 pref("anthropicApiKey", "");
@@ -136,6 +144,9 @@ pref("featureTips", "{}");
 pref("onboardingCitationTipShown", false);
 pref("onboardingWelcomeShownAt", "");
 pref("versionUpdatePopupShownAt", "");
+// When the composer last showed each scanned-PDF OCR notice: JSON { turn_on?: isoDate, plans?: isoDate }
+// (see react/atoms/scanOcrNotice.ts)
+pref("scanOcrNoticeShownAt", "");
 pref("onboardingSignInTextShown", false);
 
 // The table tab's notice that filling needs Beaver credits, dismissed for good.
@@ -146,6 +157,17 @@ pref("tableNoCreditsNoticeDismissed", false);
 // account, so a record is never offered to a different one). Consumed and
 // cleared by the "chat interrupted" popup on the next start.
 pref("interruptedThread", "");
+
+// Chats whose response ended while no window showed them, marked in the chat
+// lists until opened (JSON: threadId/userId/outcome/endedAt; bounded). Records
+// of another Beaver account are dropped once a different account signs in.
+pref("unseenChats", "");
+
+// Results of library writes Zotero applied whose record the server had not
+// confirmed (JSON: [actionId, {runId, resultData, userId, libraries, keptAt,
+// ...}]; bounded in number, age and size). Sent once their Beaver account is
+// signed in; those of another account are dropped once a different one signs in.
+pref("unrecordedResults", "");
 
 // Beaver tabs open when Beaver last closed them for a restart, a plugin
 // reload or the last main window closing (JSON). Reopened and cleared when a
@@ -197,7 +219,7 @@ pref("documentCacheMaxBytes", 1073741824);
 // for document extraction, page and image rendering, in-file search, and
 // attaching an external file. It also decides which attachments count as
 // readable at all, so raising it un-blocks oversized ones in the sidebar.
-pref("maxAttachmentFileSizeMB", 100);
+pref("maxAttachmentFileSizeMB", 200);
 
 // Library new comparison tables are filed in. 0 = no preference, which means
 // the user library. Never overrides a library the user excluded in Beaver

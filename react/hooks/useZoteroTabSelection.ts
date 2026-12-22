@@ -7,12 +7,7 @@ import { isLibraryTabAtom, isSidebarVisibleAtom, selectedZoteroTabIdAtom } from 
 import { store } from '../store';
 import { uiManager } from '../ui/UIManager';
 import { isLibraryTabSelected, isLibraryTabType } from '../../src/ui/libraryPane';
-
-/**
- * Module-level variable to track the Zotero notifier observer ID.
- * This persists across hot-reloads to ensure proper cleanup.
- */
-let moduleTabNotifierId: string | null = null;
+import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
 
 /**
  * Listens to changes in Zotero tab selection.
@@ -85,34 +80,15 @@ export function useZoteroTabSelection() {
             }
         };
 
-        // Unregister any existing observer before registering a new one
-        // This handles hot-reload scenarios where cleanup may not have run
-        if (moduleTabNotifierId) {
-            try {
-                Zotero.Notifier.unregisterObserver(moduleTabNotifierId);
-                logger("useZoteroTabSelection: Unregistered stale observer before re-registering", 4);
-            } catch (e) {
-                // Ignore errors if observer was already unregistered
-            }
-            moduleTabNotifierId = null;
-        }
-
-        // Register the observer
         // Ahead of Zotero's context pane (priority 20), which collapses that
         // pane when a library tab is selected: the sidebar has to leave it
         // first, or the collapse resets the scroll offsets inside the sidebar.
-        const myObserverId = Zotero.Notifier.registerObserver(tabObserver, ['tab'], 'beaver-tabSelectionObserver', 10);
-        moduleTabNotifierId = myObserverId;
+        const unregisterObserver = registerWindowNotifierObserver(tabObserver, ['tab'], 'beaver-tabSelectionObserver', 10);
         logger("useZoteroTabSelection: registered tab selection observer");
 
-        // Cleanup function
         return () => {
-            logger("useZoteroTabSelection: cleaning up tab observer");
-            if (moduleTabNotifierId === myObserverId) {
-                logger("useZoteroTabSelection: unregistering tab observer");
-                Zotero.Notifier.unregisterObserver(myObserverId);
-                moduleTabNotifierId = null;
-            }
+            logger("useZoteroTabSelection: unregistering tab observer");
+            unregisterObserver();
         };
     }, [setIsLibraryTab, setSelectedTabId, window]);
 }

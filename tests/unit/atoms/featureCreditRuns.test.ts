@@ -119,7 +119,7 @@ describe('reward cards for earned credits', () => {
         expect(cards()).toHaveLength(1);
     });
 
-    it('keeps the cards when a new chat gets its id, and drops them when the window leaves the chat', () => {
+    it('keeps the cards when the window leaves the chat, for when the user comes back to it', () => {
         const { store, cards } = setup();
         store.set(recordFeatureCreditGrantAtom, { runId: 'r1', key: 'annotate', credits: 5 });
         store.set(currentThreadIdAtom, 't1');
@@ -127,18 +127,19 @@ describe('reward cards for earned credits', () => {
         expect(cards()).toHaveLength(1);
 
         store.set(currentThreadIdAtom, null);
-        expect(cards()).toEqual([]);
+        store.set(activeRunAtom, null);
+        expect(cards()).toHaveLength(1);
         store.set(currentThreadIdAtom, 't1');
-        expect(cards()).toEqual([]);
+        expect(cards()).toHaveLength(1);
     });
 
-    it('refreshes the profile, without a card, when the window leaves the chat during the run', () => {
+    it('refreshes the profile and keeps the card when the window leaves the chat during the run', () => {
         const { store, cards } = setup();
         store.set(currentThreadIdAtom, 't1');
         store.set(recordFeatureCreditGrantAtom, { runId: 'r1', key: 'annotate', credits: 5 });
         store.set(activeRunAtom, null);
         store.set(currentThreadIdAtom, 't2');
-        expect(cards()).toEqual([]);
+        expect(cards().map((card) => card.runId)).toEqual(['r1']);
         expect(store.get(pendingFeatureCreditsAtom).size).toBe(0);
         expect(refresh).toHaveBeenCalledTimes(1);
     });

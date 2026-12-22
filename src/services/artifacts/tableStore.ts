@@ -92,7 +92,7 @@ import {
     type TableShadowEntry,
     type TableSyncConflict,
 } from './recoveryShadow';
-import { readTable, tableFilesEditable } from './tableItemIdentity';
+import { readTable, tableFilesEditable, TABLE_UPDATED_EVENT } from './tableItemIdentity';
 import {
     renderIsCurrent,
     renderTable,
@@ -2587,8 +2587,7 @@ export async function restoreTableUncoordinated(ref: TableRef): Promise<void> {
 // Announcing a change
 // ---------------------------------------------------------------------------
 
-/** Event name a table tab, the window and any card listen for. */
-export const TABLE_UPDATED_EVENT = 'beaverTableUpdated';
+export { TABLE_UPDATED_EVENT };
 
 export interface TableUpdatedDetail {
     libraryID: number;

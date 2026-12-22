@@ -8,6 +8,7 @@ import {
 } from "../../../src/utils/libraryIdentity";
 import { isFillableColumn, type TableSpec } from "@beaver/agent-core/layouts/table";
 import { pendingWork } from "@beaver/agent-core/layouts/tableFill";
+import { tableUpdateInput } from "@beaver/agent-core/layouts/tableUpdates";
 import { fillButtonRows } from "@beaver/agent-core/run-state/tableFillCopy";
 import {
     missingTableFileMessage,
@@ -35,7 +36,7 @@ export function resolveTableRef(key: string): TableRef | null {
  * telling the user when it fails: for opens the user did not click. With
  * `background`, the tab opens behind the selected one, so the chat stays in view.
  * `onDownload` fires when the table's files must be downloaded first. `focus`
- * brings a row or cell into view; `request` asks the tab to show a fill's failed rows.
+ * brings a row or cell into view; `request` asks the tab to show a fill's failed rows or take its updates in.
  */
 export async function openStoredTable(
     key: string,
@@ -256,6 +257,7 @@ export async function resolveTableReceipt(key: string): Promise<TableReceiptLive
         emptyCells: pending.cells,
         version: spec.version ?? 0,
         blocked,
+        updateInput: tableUpdateInput(spec),
     };
 }
 

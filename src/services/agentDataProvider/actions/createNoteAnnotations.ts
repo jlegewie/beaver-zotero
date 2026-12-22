@@ -15,6 +15,7 @@ import { normalizeAnnotationTags } from '@beaver/agent-core/types/agentActions/c
 import { hasLibraryIdentity, resolveLibraryRef } from '../../../utils/libraryIdentity';
 import { shortItemTitle } from '../../../utils/zoteroUtils';
 import { getParentItemAsync } from '../../../utils/zoteroDataLoading';
+import { withNotifierBatch } from '../../../utils/zoteroNotifier';
 import {
     createEpubNoteAnnotation,
     createNoteAnnotation,
@@ -279,55 +280,61 @@ export async function applyCreateNoteAnnotations(
     const created: CreatedAnnotationResult[] = [];
     const failed: FailedAnnotationResult[] = [];
 
-    for (const [position, item] of items.entries()) {
-        if (stopForDeadline(ctx, `create_note_annotations:item_${item.index}`, items, position, created, failed)) break;
-        try {
-            let ref;
-            if (contentKind === 'epub') {
-                ref = await createEpubNoteAnnotation(attachment, {
-                    sectionHref: item.section_href ?? undefined,
-                    sectionOrdinal: item.section_ordinal ?? epubSectionOrdinal(item.page_label),
-                    anchorId: item.anchor_id ?? undefined,
-                    text: item.text ?? undefined,
-                    comment: item.comment,
-                    color: item.color,
-                    pageLabel: item.page_label ?? null,
-                    tags,
-                });
-            } else if (contentKind === 'snapshot') {
-                ref = await createSnapshotNoteAnnotation(attachment, {
-                    anchorId: item.anchor_id ?? undefined,
-                    text: item.text ?? undefined,
-                    comment: item.comment,
-                    color: item.color,
-                    tags,
-                }, snapshotDoc);
-            } else {
-                const notePosition = item.note_position;
-                if (!notePosition) {
-                    failed.push({
-                        client_item_id: item.client_item_id,
-                        index: item.index,
-                        loc_raw: item.loc_raw,
-                        error: 'No note position provided',
-                        error_code: 'page_geometry_unavailable',
+    // Observers run once for the batch, when it settles.
+    await withNotifierBatch(async (notifications) => {
+        for (const [position, item] of items.entries()) {
+            if (stopForDeadline(ctx, `create_note_annotations:item_${item.index}`, items, position, created, failed)) break;
+            try {
+                let ref;
+                if (contentKind === 'epub') {
+                    ref = await createEpubNoteAnnotation(attachment, {
+                        sectionHref: item.section_href ?? undefined,
+                        sectionOrdinal: item.section_ordinal ?? epubSectionOrdinal(item.page_label),
+                        anchorId: item.anchor_id ?? undefined,
+                        text: item.text ?? undefined,
+                        comment: item.comment,
+                        color: item.color,
+                        pageLabel: item.page_label ?? null,
+                        tags,
+                        notifications,
                     });
-                    continue;
+                } else if (contentKind === 'snapshot') {
+                    ref = await createSnapshotNoteAnnotation(attachment, {
+                        anchorId: item.anchor_id ?? undefined,
+                        text: item.text ?? undefined,
+                        comment: item.comment,
+                        color: item.color,
+                        tags,
+                        notifications,
+                    }, snapshotDoc);
+                } else {
+                    const notePosition = item.note_position;
+                    if (!notePosition) {
+                        failed.push({
+                            client_item_id: item.client_item_id,
+                            index: item.index,
+                            loc_raw: item.loc_raw,
+                            error: 'No note position provided',
+                            error_code: 'page_geometry_unavailable',
+                        });
+                        continue;
+                    }
+                    ref = await createNoteAnnotation(attachment, {
+                        notePosition,
+                        comment: item.comment,
+                        color: item.color,
+                        pageLabel: item.page_label ?? null,
+                        readingOrderOffset: item.reading_order_offset ?? null,
+                        tags,
+                        notifications,
+                    });
                 }
-                ref = await createNoteAnnotation(attachment, {
-                    notePosition,
-                    comment: item.comment,
-                    color: item.color,
-                    pageLabel: item.page_label ?? null,
-                    readingOrderOffset: item.reading_order_offset ?? null,
-                    tags,
-                });
+                created.push(createdRow(item, ref));
+            } catch (error) {
+                failed.push(failedRow(item, error));
             }
-            created.push(createdRow(item, ref));
-        } catch (error) {
-            failed.push(failedRow(item, error));
         }
-    }
+    });
 
     return {
         requested_ref,

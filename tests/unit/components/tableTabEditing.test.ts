@@ -501,7 +501,7 @@ describe('the sources popover', () => {
         expect(trials.textContent).toContain('Collection · My Library · 1 item');
         expect(trials.textContent).toContain('3 new items');
         await click(trials.querySelector('.rt-source-add'));
-        expect(commands.edit).toHaveBeenLastCalledWith(ref, { refresh_sources: ['s2'] }, expect.objectContaining({ seal: false }));
+        expect(commands.edit).toHaveBeenLastCalledWith(ref, { refresh_sources: ['s2'] }, expect.objectContaining({ seal: true }));
 
         // The popover stays open through its own actions.
         await click($('button[aria-label="Remove source Trials"]'));
@@ -515,25 +515,38 @@ describe('the sources popover', () => {
         expect(commands.edit).toHaveBeenLastCalledWith(ref, { add_sources: [{ type: 'items', ids: ['u-GONE0001'] }] }, expect.objectContaining({ seal: false }));
     });
 
-    it("adds every source's new papers from the toolbar notice", async () => {
-        commands.edit.mockResolvedValue(committed([]));
+    it('refreshes sources as their own version and hands back the rows the refresh added, or null when refused', async () => {
+        const grown = spec();
+        grown.rows = [...grown.rows, { id: 'r9', ref: { kind: 'item', library_ref: 'u', zotero_key: 'NEWITEM9' }, cells: {} }];
+        commands.edit.mockResolvedValue({ ...committed([]), spec: grown });
         container = document.createElement('div');
         document.body.appendChild(container);
         root = createRoot(container);
-        function WithNotice() {
-            const edits = useTableEditing({
+        let edits: ReturnType<typeof useTableEditing> | undefined;
+        function Probe() {
+            edits = useTableEditing({
                 tableRef: ref,
                 spec: spec(),
                 fillRunning: false,
                 surfaceWindow: window,
                 portalContainer: null,
-                newBySource: new Map([['s2', 3]]),
+                newBySource: new Map([['s2', 1]]),
             });
-            return h(ResearchTable, { table: spec(), editing: edits.editing, newPapers: { count: 3, sources: 1, sourceName: 'Trials' } });
+            return null;
         }
-        act(() => root!.render(h(Provider, { store: createStore() }, h(WithNotice))));
-        await click($('.rt-new-papers-add'));
-        expect(commands.edit).toHaveBeenCalledWith(ref, { refresh_sources: ['s2'] }, expect.objectContaining({ seal: false }));
+        act(() => root!.render(h(Provider, { store: createStore() }, h(Probe))));
+        let added: string[] | null = null;
+        await act(async () => {
+            added = await edits!.refreshSources(['s2']);
+        });
+        // A version of its own, with Undo.
+        expect(commands.edit).toHaveBeenCalledWith(ref, { refresh_sources: ['s2'] }, expect.objectContaining({ seal: true }));
+        expect(added).toEqual(['r9']);
+        commands.edit.mockResolvedValue({ ok: false, code: 'too_large', message: 'Too many rows.' });
+        await act(async () => {
+            added = await edits!.refreshSources(['s2']);
+        });
+        expect(added).toBeNull();
     });
 });
 

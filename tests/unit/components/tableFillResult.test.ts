@@ -125,7 +125,7 @@ afterEach(() => {
 describe('a clean result', () => {
     it('clears at the next cell selection, letting the plugin forget the job', () => {
         render(done());
-        expect(banner()?.textContent).toContain('Filled 2 items');
+        expect(banner()?.textContent).toContain('Filled 2 items · 0.4 credits charged');
         click(cell('r1'));
         expect(banner()).toBeNull();
         expect(dismiss).toHaveBeenCalledWith('job-1');

@@ -457,3 +457,61 @@ describe('attachmentSource', () => {
         }
     });
 });
+
+describe('remote attachment cache lifecycle', () => {
+    const remote = (key: string) => ({
+        item: makeAttachment({ key }),
+        source: { kind: 'remote' as const, filePath: 'remote:' + key, isRemoteOnly: true as const },
+    });
+
+    it('expires idle bytes with one timer, extending only the file read again', async () => {
+        vi.useFakeTimers();
+        vi.resetModules();
+        const cache = await import('../../../src/services/documentExtraction/attachmentSource');
+        try {
+            mockGetAttachmentDataInMemory.mockClear().mockResolvedValue(new Uint8Array([1]));
+            const a = remote('a');
+            await Promise.all([cache.loadAttachmentData(a), cache.loadAttachmentData(a), cache.loadAttachmentData(remote('b'))]);
+            expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(2);
+            expect(vi.getTimerCount()).toBe(1);
+            vi.advanceTimersByTime(119_000);
+            await cache.loadAttachmentData(a);
+            vi.advanceTimersByTime(1000);
+            expect(vi.getTimerCount()).toBe(1);
+            vi.advanceTimersByTime(119_000);
+            expect(vi.getTimerCount()).toBe(0);
+            // Rewind the clock so a stale entry still in the map would hit.
+            vi.setSystemTime(Date.now() - 119_500);
+            await cache.loadAttachmentData(a);
+            await cache.loadAttachmentData(remote('b'));
+            expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(4);
+        } finally {
+            cache.disposeRemoteAttachmentCache();
+            vi.useRealTimers();
+        }
+    });
+
+    it('cancels expiry and does not re-admit late downloads after disposal', async () => {
+        vi.useFakeTimers();
+        vi.resetModules();
+        const cache = await import('../../../src/services/documentExtraction/attachmentSource');
+        try {
+            const bytes = new Uint8Array([1]);
+            mockGetAttachmentDataInMemory.mockClear().mockResolvedValue(bytes);
+            await cache.loadAttachmentData(remote('a'));
+            let finish!: (value: Uint8Array) => void;
+            mockGetAttachmentDataInMemory.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+            const late = cache.loadAttachmentData(remote('b'));
+            cache.disposeRemoteAttachmentCache();
+            finish(bytes);
+            expect(await late).toEqual({ kind: 'ok', data: bytes });
+            expect(vi.getTimerCount()).toBe(0);
+            await cache.loadAttachmentData(remote('a'));
+            await cache.loadAttachmentData(remote('b'));
+            expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(4);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

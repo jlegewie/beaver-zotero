@@ -161,6 +161,18 @@ describe('presentConnectionFailure', () => {
         expect(result.details).not.toContain('sign out');
     });
 
+    it('recommends retrying without signing out after a stalled token refresh', () => {
+        const result = presentConnectionFailure({
+            ...opening1006,
+            stage: 'auth',
+            timedOut: true,
+            auth: { auth_stage: 'get_session', auth_failure_reason: 'timeout', auth_activity: 'refresh_fetch' },
+        }, { apiReachable: true, receivedHttpResponse: true, status: 200, durationMs: 30 });
+        expect(result.details).toContain('network filter');
+        expect(result.details).toContain('try again');
+        expect(result.details).not.toContain('sign out');
+    });
+
     it('gives sign-out advice for an auth-stage failure with no diagnostic yet', () => {
         const result = presentConnectionFailure({
             ...opening1006,

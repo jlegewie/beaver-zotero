@@ -64,7 +64,6 @@ describe('attachment identity keys', () => {
             type: 'source',
             library_id: 1,
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
         }));
         const currentKeys = zoteroReferenceLookupKeys({
             library_id: 1,
@@ -82,7 +81,6 @@ describe('attachment identity keys', () => {
             library_id: 5,
             library_ref: 'g42',
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
         };
         const second: SourceAttachment = {
             ...first,
@@ -184,7 +182,6 @@ describe('enrichMessageAttachmentStub', () => {
             type: 'source',
             library_id: 1,
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
         };
 
         const enriched = enrichMessageAttachmentStub(attachment, item as MockZoteroItem) as SourceAttachment;
@@ -215,7 +212,6 @@ describe('enrichMessageAttachmentStub', () => {
             type: 'source',
             library_id: 1,
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
             attachment: {
                 attachment_id: 'existing-attachment',
                 parent_item_id: null,

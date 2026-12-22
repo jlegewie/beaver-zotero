@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     downloadPdfLink: vi.fn(),
     keepResolvedPdf: vi.fn(),
     discardDownloadedFile: vi.fn(),
+    findStandaloneAttachment: vi.fn(),
+    attachmentImportFile: vi.fn(),
 }));
 
 vi.mock('../../../src/services/itemImport/resolveIdentifier', () => ({ translateIdentifier: mocks.translateIdentifier }));
@@ -26,6 +28,10 @@ vi.mock('../../../src/services/pdfAttachmentFetch', () => ({ discardDownloadedFi
 vi.mock('../../../src/services/itemImport/recognizeFile', () => ({
     locateImportFile: mocks.locateImportFile,
     recognizeFile: mocks.recognizeFile,
+}));
+vi.mock('../../../src/services/itemImport/libraryAttachment', () => ({
+    findStandaloneAttachment: mocks.findStandaloneAttachment,
+    attachmentImportFile: mocks.attachmentImportFile,
 }));
 vi.mock('../../../src/services/itemImport/duplicates', () => ({
     findExistingItems: mocks.findExistingItems,
@@ -376,6 +382,62 @@ describe('resolveImportItems with files', () => {
             spec('a', { url: 'https://x.org/p', file: { path: '/home/u/papers/a.pdf' } }),
         ], base);
         expect(result.snapshot_url).toBeUndefined();
+    });
+});
+
+describe('resolveImportItems with a standalone library attachment', () => {
+    const attachmentRef = { attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } };
+    const filledRef = { ...attachmentRef, filename: 'paper.pdf', mime_type: 'application/pdf', size: 100 };
+    const found = { ok: true, item: { key: 'PDFATT01' }, id: 'u-PDFATT01' };
+    const onDisk = () => ({
+        ref: filledRef,
+        file: { path: '/data/storage/PDFATT01/paper.pdf', filename: 'paper.pdf', mimeType: 'application/pdf', size: 100, ref: filledRef },
+    });
+    const missing = () => ({
+        ref: filledRef,
+        file: null,
+        noFile: { code: 'unrecognized_file', message: 'The file of u-PDFATT01 (paper.pdf) is not on this computer, so Zotero cannot identify it.' },
+    });
+
+    it('recognizes the attachment file given alone and reports the attachment reference', async () => {
+        mocks.findStandaloneAttachment.mockResolvedValue(found);
+        mocks.attachmentImportFile.mockResolvedValue(onDisk());
+        mocks.recognizeFile.mockResolvedValue({ kind: 'item', json: { itemType: 'journalArticle', title: 'Recognized' }, translator: 'Zotero recognizer', hints: {} });
+        const [result] = await resolveImportItems([spec('u-PDFATT01', { file: attachmentRef })], base);
+        expect(mocks.findStandaloneAttachment).toHaveBeenCalledWith(attachmentRef, 1);
+        expect(mocks.locateImportFile).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ status: 'resolved', method: 'recognizer', item: { title: 'Recognized' }, file: filledRef });
+    });
+
+    it('fails with the lookup error when the id is not a standalone attachment', async () => {
+        mocks.findStandaloneAttachment.mockResolvedValue({ ok: false, code: 'not_standalone_attachment', message: 'u-PDFATT01 is a note.' });
+        const [result] = await resolveImportItems([spec('u-PDFATT01', { file: attachmentRef, item: { itemType: 'book', title: 'Mine' } })], base);
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'not_standalone_attachment', message: 'u-PDFATT01 is a note.' } });
+    });
+
+    it('cannot identify an attachment whose file is not on this computer', async () => {
+        mocks.findStandaloneAttachment.mockResolvedValue(found);
+        mocks.attachmentImportFile.mockResolvedValue(missing());
+        const [result] = await resolveImportItems([spec('u-PDFATT01', { file: attachmentRef })], base);
+        expect(mocks.recognizeFile).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'unrecognized_file' }, file: filledRef });
+    });
+
+    it('still resolves an attachment without its file when metadata is given', async () => {
+        mocks.findStandaloneAttachment.mockResolvedValue(found);
+        mocks.attachmentImportFile.mockResolvedValue(missing());
+        const [result] = await resolveImportItems([
+            spec('u-PDFATT01', { file: attachmentRef, item: { itemType: 'book', title: 'Mine' } }),
+        ], base);
+        expect(result).toMatchObject({ status: 'resolved', method: 'model_metadata', file: filledRef });
+    });
+
+    it('does not download a PDF link given with an attachment whose file is missing', async () => {
+        mocks.findStandaloneAttachment.mockResolvedValue(found);
+        mocks.attachmentImportFile.mockResolvedValue(missing());
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'not_found', message: 'gone' });
+        await resolveImportItems([spec('u-PDFATT01', { file: attachmentRef, url: 'https://x.org/a.pdf' })], base);
+        expect(mocks.downloadPdfLink).not.toHaveBeenCalled();
     });
 });
 

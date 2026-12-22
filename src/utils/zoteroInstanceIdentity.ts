@@ -4,23 +4,22 @@ import type { ZoteroInstanceRef } from "@beaver/agent-core/transport/threadServi
  * Identifies a specific Zotero install for a Beaver user. `localUserKey` is always
  * present and unique per install — the stable discriminator when one Beaver account
  * has several installs running at once (e.g. work + home). The remaining fields are
- * best-effort context/labels: `userID`/`accountName` are null when Zotero sync is
- * off; `deviceName` provides a user-recognizable "work vs home" label. All extra
+ * best-effort context/labels: `userID`/`accountName` may persist after logout;
+ * `deviceName` provides a user-recognizable "work vs home" label. All extra
  * fields are resolved defensively so a failure never blocks auth.
  */
 export interface ZoteroInstanceIdentity {
-    /** Zotero account user ID; undefined if sync is off. Groups installs by account. */
+    /** Stored Zotero account ID used in personal library URIs. */
     userID: string | undefined;
     /** Per-install key; always present. The unique discriminator between installs. */
     localUserKey: string;
-    /** Zotero account login name; undefined if sync is off. */
+    /** Stored Zotero account login name, when available. */
     accountName: string | undefined;
     /** OS hostname (e.g. "XX-MacBook-Pro") — the recognizable "work vs home" label. */
     deviceName: string | undefined;
 }
 
 export function getZoteroUserIdentifier(): ZoteroInstanceIdentity {
-    // First try to get the Zotero account user ID (only exists if user has Zotero sync enabled)
     const userID = Zotero.Users.getCurrentUserID();
 
     // Get local user key - this always exists

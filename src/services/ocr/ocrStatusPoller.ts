@@ -17,9 +17,12 @@ import { ocrApiClient, type OcrError } from './ocrApiClient';
 import {
     OCR_POLL_BACKOFF,
     OCR_POLL_INITIAL_MS,
+    OCR_POLL_INTERACTIVE_MS,
+    OCR_POLL_INTERACTIVE_WINDOW_MS,
     OCR_POLL_MAX_MS,
     OCR_STATUS_BATCH_MAX,
 } from './constants';
+import { logOcrTiming } from './ocrTimings';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /** Thrown to unwind an aborted poll into the executor's `release` outcome. */
@@ -29,12 +32,14 @@ export type OcrPollResult =
     | { kind: 'completed'; getUrl: string | null }
     | { kind: 'failed'; error: OcrError | null }
     | { kind: 'gone' }      // job id absent from the batch response (row deleted)
+    | { kind: 'out_of_scope' } // release the row for a later claim
     | { kind: 'timeout' };  // poll budget exhausted
 
 interface Registrant {
     jobId: string;
     deadline: number;
     signal: AbortSignal;
+    inScope?: () => boolean;
     resolve: (result: OcrPollResult) => void;
     reject: (error: unknown) => void;
     onAbort: () => void;
@@ -52,6 +57,8 @@ export class OcrStatusPoller {
      *  the same backend `(user, file_hash)` job and must both resolve. */
     private readonly registrants = new Map<string, Set<Registrant>>();
     private timer: ReturnType<typeof setTimeout> | undefined;
+    /** When the scheduled tick fires. */
+    private nextTickAt = 0;
     /**
      * True from the moment a tick's callback fires until that tick returns. The
      * callback nulls `timer` before awaiting `statusBatch`, so without this flag a
@@ -61,13 +68,14 @@ export class OcrStatusPoller {
      */
     private ticking = false;
     private waitMs = OCR_POLL_INITIAL_MS;
+    private fastUntil = 0;
 
     /**
      * Register a job for batched polling. Resolves when the job reaches a
      * terminal poll state (`completed`/`failed`), goes missing (`gone`), or its
      * `deadline` passes (`timeout`); rejects with `OcrAbort` if `signal` aborts.
      */
-    poll(jobId: string, opts: { deadline: number; signal: AbortSignal }): Promise<OcrPollResult> {
+    poll(jobId: string, opts: { deadline: number; signal: AbortSignal; inScope?: () => boolean }): Promise<OcrPollResult> {
         return new Promise<OcrPollResult>((resolve, reject) => {
             if (opts.signal.aborted) {
                 reject(new OcrAbort());
@@ -77,6 +85,7 @@ export class OcrStatusPoller {
                 jobId,
                 deadline: opts.deadline,
                 signal: opts.signal,
+                inScope: opts.inScope,
                 resolve,
                 reject,
                 onAbort: () => undefined,
@@ -101,10 +110,31 @@ export class OcrStatusPoller {
         if (this.timer !== undefined || this.ticking) return;
         // Cold start: poll promptly, then back off over subsequent ticks.
         this.waitMs = OCR_POLL_INITIAL_MS;
+        this.fastUntil = Date.now() + OCR_POLL_INTERACTIVE_WINDOW_MS;
         this.scheduleTick(this.waitMs);
     }
 
+    /**
+     * Poll within {@link OCR_POLL_INTERACTIVE_MS} while a read waits for an
+     * OCR job. Called when a read starts waiting; a tick scheduled further out
+     * by the backoff is brought forward.
+     */
+    expedite(): void {
+        this.fastUntil = Date.now() + OCR_POLL_INTERACTIVE_WINDOW_MS;
+        if (this.timer === undefined || this.ticking) return;
+        if (this.nextTickAt - Date.now() <= OCR_POLL_INTERACTIVE_MS) return;
+        clearTimeout(this.timer);
+        this.scheduleTick(OCR_POLL_INTERACTIVE_MS);
+    }
+
+    /** Longest wait between polls: short while any read waits for OCR. */
+    private maxWaitMs(): number {
+        if (!Zotero.Beaver?.ocrCompletions?.hasWaiters()) return OCR_POLL_MAX_MS;
+        return Date.now() < this.fastUntil ? OCR_POLL_INTERACTIVE_MS : OCR_POLL_INITIAL_MS;
+    }
+
     private scheduleTick(delayMs: number): void {
+        this.nextTickAt = Date.now() + delayMs;
         const id = setTimeout(() => {
             this.timer = undefined;
             void this.tick();
@@ -122,7 +152,9 @@ export class OcrStatusPoller {
             const now = Date.now();
             for (const set of this.registrants.values()) {
                 for (const reg of [...set]) {
-                    if (!reg.done && now >= reg.deadline) {
+                    if (reg.inScope?.() === false) {
+                        this.settle(reg, { kind: 'out_of_scope' });
+                    } else if (!reg.done && now >= reg.deadline) {
                         this.settle(reg, { kind: 'timeout' });
                     }
                 }
@@ -135,7 +167,14 @@ export class OcrStatusPoller {
             //    on the next tick — each registrant's deadline still bounds its wait.
             try {
                 for (const to of chunk(ids, OCR_STATUS_BATCH_MAX)) {
-                    const resp = await ocrApiClient.statusBatch(to);
+                    const sentAt = Date.now();
+                    const resp = await ocrApiClient.statusBatch(to, () => {
+                        for (const id of to) {
+                            const active = this.registrants.get(id);
+                            if (!active || ![...active].some(reg => reg.inScope?.() !== false)) throw new OcrAbort();
+                        }
+                    });
+                    logOcrTiming('batch', { jobs: to.length, elapsedMs: Date.now() - sentAt });
                     const byId = new Map(resp.jobs.map((j) => [j.job_id, j]));
                     for (const jobId of to) {
                         const set = this.registrants.get(jobId);
@@ -161,7 +200,7 @@ export class OcrStatusPoller {
             // 3. Back off and reschedule while work remains.
             if (this.registrants.size > 0) {
                 this.waitMs = Math.min(this.waitMs * OCR_POLL_BACKOFF, OCR_POLL_MAX_MS);
-                this.scheduleTick(this.waitMs);
+                this.scheduleTick(Math.min(this.waitMs, this.maxWaitMs()));
             }
         } finally {
             this.ticking = false;

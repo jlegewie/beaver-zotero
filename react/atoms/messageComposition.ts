@@ -1,3 +1,4 @@
+import { quotePosition } from '../../src/runtime/readerSelection';
 import type { ReaderActionLocation } from '../../src/runtime/readerActionLocation';
 import { getContextWindow, tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { getSelectedCollections } from '../../src/utils/zoteroSelection';
@@ -7,18 +8,18 @@ import { isTableAttachment, loadTableItemFields } from '../../src/services/artif
 import { selectedTableTabItemID } from '../../src/ui/tableTabContextPane';
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { truncateText } from "@beaver/agent-ui/utils/stringUtils";
-import { allUserAttachmentKeysAtom } from "@beaver/agent-core/run-state/atoms";
+import { allUserAttachmentKeysAtom, allRunsAtom } from "@beaver/agent-core/run-state/atoms";
 import { createElement } from 'react';
 import { logger } from "@beaver/agent-core/platform/logger";
 import { addExcludedLibraryPopupAtom, addPopupMessageAtom, addRegularItemPopupAtom, addRegularItemsSummaryPopupAtom, EXCLUDED_LIBRARY_READER_POPUP_ID, EXCLUDED_LIBRARY_SELECTION_POPUP_ID, removePopupMessageAtom, safeChildAttachments } from "../utils/popupMessageUtils";
 import { getItemValidationAtom, isHardBlockedValidation, isRejectedItemValidation, validateItemsAtom, validateRegularItemAtom } from './itemValidation';
 import { excludedLibraryIdsAtom, searchableLibraryIdsAtom } from './profile';
 import type { ItemValidationState } from './itemValidation';
-import { toReadabilityInfo, summarizeRegularItemReadability } from '../utils/attachmentReadabilityCopy';
+import { toReadabilityInfo, summarizeRegularItemReadability, isPagesOnlyScan } from '../utils/attachmentReadabilityCopy';
 import { InvalidItemsMessageContent } from '../components/ui/popup/InvalidItemsMessageContent';
 import { agentItemFilter } from "../../src/utils/agentItemSupport";
 import { getCurrentReader } from "../utils/readerUtils";
-import { TextSelection, zoteroReferenceLookupKeys, messageAttachmentKey, type ViewAttachment } from "@beaver/agent-core/types/attachments/apiTypes";
+import { type QuoteAttachment, zoteroReferenceLookupKeys, messageAttachmentKey, type ViewAttachment } from "@beaver/agent-core/types/attachments/apiTypes";
 import { ZoteroTag, CollectionReference, collectionReferenceKey } from "@beaver/agent-core/types/zotero";
 import type { ExternalFileRecord } from "../../src/services/database";
 import { currentNoteItemAtom } from "./zoteroContext";
@@ -117,6 +118,15 @@ export const automaticMessageCollectionsAtom = atom<CollectionReference[]>([]);
 
 const messageItemsAtom = atom<Zotero.Item[]>([]);
 
+/** Drop these items from the attachments staged /commands own. */
+function disownCommandItems(get: Getter, set: Setter, keys: ReadonlySet<string>) {
+    if (keys.size === 0) return;
+    const staged = get(stagedCommandAttachmentsAtom);
+    if (!Object.values(staged).some(entry => entry.items.some(key => keys.has(key)))) return;
+    set(stagedCommandAttachmentsAtom, Object.fromEntries(Object.entries(staged).map(([actionId, entry]) =>
+        [actionId, { ...entry, items: entry.items.filter(key => !keys.has(key)) }])));
+}
+
 /**
  * Bumped when attached items finish loading data their labels read. Label
  * consumers subscribe to it to re-render; it is deliberately not part of the
@@ -132,6 +142,9 @@ export const currentMessageItemsAtom = atom(
         const origins = get(automaticMessageItemKeysAtom);
         const nextOrigins = new Set([...origins].filter(key => retained.has(key)));
         if (nextOrigins.size !== origins.size) set(automaticMessageItemKeysAtom, nextOrigins);
+        // An item that leaves the input is no longer a command's: attached
+        // again later, it is the user's.
+        disownCommandItems(get, set, new Set(previous.map(messageItemKey).filter(key => !retained.has(key))));
         set(messageItemsAtom, items);
 
         // Items from a library not opened this session carry only primary
@@ -257,11 +270,13 @@ export interface PendingPillInsert {
     /** Text to set right after the pill, replacing anything already after it
      *  (see `stageActionPillAtom`). Absent → the pill is inserted as is. */
     argumentText?: string;
-    /** A part of `argumentText` selected once it is placed, so typing replaces it. */
-    selectText?: string;
     /** Actions whose pills this one replaces: every pill of each is removed,
      *  with its text, before this pill is placed. */
     replaceActionIds?: string[];
+    /** Actions whose pills this one takes the place of, keeping the text
+     *  around them: the first such pill becomes this one and the others go.
+     *  With none of them in the editor, the pill is inserted as usual. */
+    swapActionIds?: string[];
 }
 
 /**
@@ -276,6 +291,21 @@ export interface PendingPillInsert {
  * which the user has already seen take effect on their attachments.
  */
 export const pendingPillInsertsAtom = atom<PendingPillInsert[]>([]);
+
+/** Keys of the attachments one /command added to the chat input. */
+export interface StagedCommandAttachments {
+    items: string[];
+    collections: string[];
+    views: string[];
+}
+
+/**
+ * What each /command staged in the chat input added to its attachments, by
+ * action id: only what the input did not carry yet. When a pick takes the
+ * place of earlier commands, what they added and it does not use is removed
+ * (see `attachCommandTargetsAtom`). Cleared with the composer.
+ */
+export const stagedCommandAttachmentsAtom = atom<Record<string, StagedCommandAttachments>>({});
 
 /**
  * The /command pills currently in the message, in document order — the shared
@@ -305,6 +335,7 @@ export function readComposerDraft(get: Getter) {
         content: get(currentMessageContentAtom),
         pills: get(currentMessagePillsAtom),
         readerAction: get(readerActionContextAtom),
+        quotes: get(currentMessageQuotesAtom),
         items: get(currentMessageItemsAtom),
         collections: get(currentMessageCollectionsAtom),
         views: get(currentMessageViewsAtom),
@@ -319,33 +350,25 @@ export function readComposerDraft(get: Getter) {
 
 export const composerDraftAtom = atom(readComposerDraft);
 
+function hasPendingWork(draft: ReturnType<typeof readComposerDraft>) {
+    return draft.pendingPills.length > 0 || draft.pendingAttachments.includes(draft.resetToken);
+}
+
+/** Unfinished attachments and insertions cannot yet be saved in a draft. */
+export function canLeaveComposer(get: Getter, win: Window | null | undefined = tryGetWindowRuntime()?.hostWindow): boolean {
+    if (!hasPendingWork(get(composerDraftAtom))) return true;
+    win?.focus();
+    win?.alert('Wait for the attachment or insertion to finish, then try again.');
+    return false;
+}
+
 export const hasComposerDraftAtom = atom(get => {
     const draft = readComposerDraft(get);
-    return !!(draft.content.trim() || draft.pills.length || draft.pendingPills.length ||
-        draft.pendingAttachments.includes(draft.resetToken) ||
+    return !!(draft.content.trim() || draft.pills.length || hasPendingWork(draft) ||
         draft.items.some(item => !draft.automaticItemKeys.has(messageItemKey(item))) ||
         (draft.collections.length && draft.collections !== draft.automaticCollections) || draft.views.length ||
-        draft.files.length);
+        draft.quotes.length || draft.files.length);
 });
-
-/** Restore rejected input without overwriting edits made while the request was pending. */
-export function restoreMissingComposerDraft(get: Getter, set: Setter, draft: ReturnType<typeof readComposerDraft>): void {
-    if (!get(currentMessageContentAtom) && !get(currentMessagePillsAtom).length) {
-        set(currentMessageContentAtom, draft.content);
-        set(currentMessagePillsAtom, draft.pills);
-        set(readerActionContextAtom, draft.readerAction);
-    }
-    if (!get(currentMessageItemsAtom).length) {
-        set(currentMessageItemsAtom, draft.items);
-        set(automaticMessageItemKeysAtom, draft.automaticItemKeys);
-    }
-    if (!get(currentMessageCollectionsAtom).length) {
-        set(currentMessageCollectionsAtom, draft.collections);
-        set(automaticMessageCollectionsAtom, draft.automaticCollections);
-    }
-    if (!get(currentMessageViewsAtom).length) set(currentMessageViewsAtom, draft.views);
-    if (!get(currentMessageExternalFilesAtom).length) set(currentMessageExternalFilesAtom, draft.files);
-}
 
 /**
  * Clear the composer's text and pills programmatically (new thread, thread
@@ -358,7 +381,9 @@ export function restoreMissingComposerDraft(get: Getter, set: Setter, draft: Ret
 export const clearComposerAtom = atom(
     null,
     (get, set) => {
+        set(removePopupMessageAtom, 'draft-sources');
         set(currentMessageContentAtom, '');
+        set(currentMessageQuotesAtom, []);
         set(readerActionContextAtom, null);
         set(currentMessagePillsAtom, []);
         // Pills staged but not yet inserted belong to the draft being
@@ -369,6 +394,7 @@ export const clearComposerAtom = atom(
         if (get(pendingPillInsertsAtom).length > 0) {
             set(pendingPillInsertsAtom, []);
         }
+        set(stagedCommandAttachmentsAtom, {});
         set(composerResetTokenAtom, get(composerResetTokenAtom) + 1);
     }
 );
@@ -377,6 +403,25 @@ export const clearComposerAtom = atom(
 * Current reader attachment
 */
 export const currentReaderAttachmentAtom = atom<Zotero.Item | null>(null);
+
+/**
+ * Check the staged items and the open reader file again. Turning OCR on or
+ * off changes whether a scan is readable or pages only, and a chip shows the
+ * stored result until it is checked again.
+ */
+export const revalidateStagedItemsAtom = atom(null, async (get, set) => {
+    const reader = get(currentReaderAttachmentAtom);
+    const items = get(currentMessageItemsAtom);
+    const all = reader && !items.some((item) => item.id === reader.id) ? [...items, reader] : items;
+    await Promise.all(all.map((item) => (item.isRegularItem()
+        ? set(validateRegularItemAtom, item)
+        : set(validateItemsAtom, { items: [item] })
+    ).catch((error: any) => logger(`revalidateStagedItems: ${item.key}: ${error?.message ?? error}`, 2))));
+    // The open file's "File Removed" notice does not expire; drop it once the file is usable.
+    if (reader && !isRejectedItemValidation(reader, get(getItemValidationAtom)(reader))) {
+        set(removePopupMessageAtom, reader.key);
+    }
+});
 
 /*
 * Current reader attachment key
@@ -394,31 +439,73 @@ export const currentNoteTabItemKeyAtom = atom<string | null>((get) => {
     return item?.key || null;
 });
 
-/**
- * Current reader text selection
-*/
-export const readerTextSelectionAtom = atom<TextSelection | null>(null);
-/** Explicit reader action context belongs to the draft, not the destination tab. */
-export const readerActionContextAtom = atom<{ item: Zotero.Item; selection: TextSelection | null; location?: ReaderActionLocation } | null>(null);
+export const currentMessageQuotesAtom = atom<QuoteAttachment[]>([]);
+export const readerTextSelectionAtom = atom<QuoteAttachment | null>(null);
+const dismissedQuoteAtom = atom<QuoteAttachment | null>(null);
+
+/** A routed action must not pick up a different window's existing tab context. */
+export const readerActionContextAtom = atom<{
+    item: Zotero.Item;
+    location?: ReaderActionLocation;
+    quoteId?: string;
+} | null>(null);
 
 export const stagedReaderActionContextAtom = atom((get) => {
     const context = get(readerActionContextAtom);
-    return context && get(currentMessageItemsAtom).some(item => item.id === context.item.id)
-        ? context : null;
+    if (!context) return null;
+    if (context.quoteId) return get(currentMessageQuotesAtom).some(q => q.quote_id === context.quoteId) ? context : null;
+    return get(currentMessageItemsAtom).some(item => item.id === context.item.id) ? context : null;
 });
 
-/** The editable selection displayed in the composer and sent with this draft. */
-export const effectiveReaderTextSelectionAtom = atom(
-    (get) => {
-        const staged = get(stagedReaderActionContextAtom);
-        return staged ? staged.selection : get(readerTextSelectionAtom);
-    },
-    (get, set, selection: TextSelection | null) => {
-        const staged = get(stagedReaderActionContextAtom);
-        if (staged) set(readerActionContextAtom, { ...staged, selection });
-        else set(readerTextSelectionAtom, selection);
-    },
-);
+/** The same passage can have different whitespace in the popup, drag payload and live reader. */
+export function samePassage(a: QuoteAttachment, b: QuoteAttachment): boolean {
+    if (a.source.library_ref !== b.source.library_ref || a.source.zotero_key !== b.source.zotero_key
+        || (a.page ?? null) !== (b.page ?? null) || a.text.trim().replace(/\s+/g, ' ') !== b.text.trim().replace(/\s+/g, ' ')) return false;
+    // History may reorder JSON object keys. Compare the normalized native fields.
+    return !a.position || !b.position || JSON.stringify(quotePosition(a.position)) === JSON.stringify(quotePosition(b.position));
+}
+
+export const liveQuoteAtom = atom(get => {
+    const live = get(readerTextSelectionAtom);
+    if (!live || get(stagedReaderActionContextAtom)) return null;
+    const dismissed = get(dismissedQuoteAtom);
+    if (dismissed && samePassage(live, dismissed)) return null;
+    if (get(currentMessageQuotesAtom).some(q => samePassage(q, live))) return null;
+    for (const run of get(allRunsAtom)) {
+        // A failed or stopped local shell without model history may never
+        // have reached the server. Offer the selection again in that case.
+        if ((run.status === 'error' || run.status === 'canceled') && !run.model_messages?.length) continue;
+        if (run.user_prompt.attachments?.some(att => att.type === 'quote' && samePassage(att, live))) return null;
+    }
+    return live;
+});
+
+export const dismissLiveQuoteAtom = atom(null, (get, set) => {
+    set(dismissedQuoteAtom, get(readerTextSelectionAtom));
+});
+
+export const updateLiveQuoteAtom = atom(null, (get, set, quote: QuoteAttachment | null) => {
+    const previous = get(readerTextSelectionAtom);
+    if (previous && quote && samePassage(previous, quote)) return;
+    set(dismissedQuoteAtom, null);
+    set(readerTextSelectionAtom, quote);
+});
+
+export const attachQuoteAtom = atom(null, (get, set, quote: QuoteAttachment) => {
+    const quotes = get(currentMessageQuotesAtom);
+    const existing = quotes.find(q => samePassage(q, quote));
+    if (existing) return existing;
+    const attached = { ...quote, origin: 'manual' as const };
+    set(currentMessageQuotesAtom, [...quotes, attached]);
+    return attached;
+});
+
+export const removeQuoteAtom = atom(null, (get, set, quote: QuoteAttachment) => {
+    const live = get(readerTextSelectionAtom);
+    if (live && samePassage(quote, live)) set(dismissLiveQuoteAtom);
+    set(currentMessageQuotesAtom, quotes => quotes.filter(q => q.quote_id !== quote.quote_id));
+    if (get(readerActionContextAtom)?.quoteId === quote.quote_id) set(readerActionContextAtom, null);
+});
 
 /**
 * Remove a library from the current selection
@@ -487,7 +574,8 @@ export const removeItemFromMessageAtom = atom(
     null,
     (get, set, item: Zotero.Item) => {
         const key = messageItemKey(item);
-        if (get(readerActionContextAtom)?.item.id === item.id) set(readerActionContextAtom, null);
+        const context = get(readerActionContextAtom);
+        if (context && context.item.id === item.id && !context.quoteId) set(readerActionContextAtom, null);
         set(currentMessageItemsAtom, (prevItems) =>
             prevItems.filter((i) => messageItemKey(i) !== key)
         );
@@ -534,7 +622,8 @@ export const clearMessageContextAtom = atom(
         set(currentMessageViewsAtom, []);
         set(currentMessageExternalFilesAtom, []);
         set(currentMessageFiltersAtom, createDefaultMessageFilters());
-        set(readerTextSelectionAtom, null);
+        set(currentMessageQuotesAtom, []);
+        set(dismissLiveQuoteAtom);
         set(readerActionContextAtom, null);
     }
 );
@@ -547,6 +636,7 @@ export const addItemToCurrentMessageItemsAtom = atom(
     null,
     async (get, set, item: Zotero.Item) => {
         set(automaticMessageItemKeysAtom, prev => new Set([...prev].filter(key => key !== messageItemKey(item))));
+        disownCommandItems(get, set, new Set([messageItemKey(item)]));
         const currentItems = get(currentMessageItemsAtom);
         if(currentItems.some((i) => messageItemKey(i) === messageItemKey(item))) return;
         
@@ -568,7 +658,11 @@ export const addItemsToCurrentMessageItemsAtom = atom(
         const items = Array.isArray(input) ? input : input.items;
         const automatic = !Array.isArray(input);
         const keys = new Set(items.map(messageItemKey));
-        if (!automatic) set(automaticMessageItemKeysAtom, previous => new Set([...previous].filter(key => !keys.has(key))));
+        // An item the user attaches is theirs, even one already in the input.
+        if (!automatic) {
+            set(automaticMessageItemKeysAtom, previous => new Set([...previous].filter(key => !keys.has(key))));
+            disownCommandItems(get, set, keys);
+        }
         // Filter out already added items
         const currentItems = get(currentMessageItemsAtom);
         const currentKeys = new Set(currentItems.map(messageItemKey));
@@ -592,6 +686,112 @@ export const addItemsToCurrentMessageItemsAtom = atom(
 );
 
 /**
+ * Attach the targets an action was staged with, and record what the chat input
+ * did not carry yet as that action's (see `stagedCommandAttachmentsAtom`).
+ *
+ * With `replaces`, the action takes the place of those actions' commands: it
+ * takes over what they added and it binds as well, and what they added that it
+ * does not bind is removed, unless it now comes from the Zotero selection.
+ * Anything else the user attached themselves stays.
+ */
+export const attachCommandTargetsAtom = atom(
+    null,
+    (get, set, payload: {
+        actionId: string;
+        items: Zotero.Item[];
+        collections: CollectionReference[];
+        views: ViewAttachment[];
+        /** Attached items the action runs on without attaching them again. */
+        using?: Zotero.Item[];
+        replaces?: string[];
+    }) => {
+        const { actionId, items, collections, views, using = [], replaces = [] } = payload;
+        const had = {
+            items: new Set(get(currentMessageItemsAtom).map(messageItemKey)),
+            collections: new Set(get(currentMessageCollectionsAtom).map(collectionReferenceKey)),
+            views: new Set(get(currentMessageViewsAtom).map(messageAttachmentKey)),
+        };
+        const bound = {
+            items: new Set([...items, ...using].map(messageItemKey)),
+            collections: new Set(collections.map(collectionReferenceKey)),
+            views: new Set(views.map(messageAttachmentKey)),
+        };
+
+        // Goes through the shared add path, so the targets are validated in
+        // the background like any other attachment the user adds. Only new
+        // items: that path makes the items it is given the user's.
+        const newItems = items.filter(item => !had.items.has(messageItemKey(item)));
+        if (newItems.length > 0) void set(addItemsToCurrentMessageItemsAtom, newItems);
+        // Merged rather than replaced: the composer may already carry
+        // collections the user attached.
+        if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
+        if (views.length > 0) set(addViewsToCurrentMessageAtom, views);
+
+        const staged = { ...get(stagedCommandAttachmentsAtom) };
+        const replacedEntries = replaces.map(id => staged[id]).filter((entry): entry is StagedCommandAttachments => !!entry);
+        for (const id of replaces) delete staged[id];
+        // A second pill of the same action keeps what the first one added,
+        // while that pill is still in the input: a deleted pill's record no
+        // longer claims what it added.
+        const staysStaged = get(currentMessagePillsAtom).some(pill => pill.actionId === actionId)
+            || get(pendingPillInsertsAtom).some(insert => insert.descriptor.actionId === actionId);
+        const kept = staysStaged ? staged[actionId] : undefined;
+        const replaced = (kind: keyof StagedCommandAttachments) => new Set(replacedEntries.flatMap(entry => entry[kind]));
+        const owned = (kind: keyof StagedCommandAttachments) => [...new Set([
+            ...(kept?.[kind] ?? []),
+            ...[...bound[kind]].filter(key => !had[kind].has(key)),
+            ...[...replaced(kind)].filter(key => bound[kind].has(key)),
+        ])];
+        staged[actionId] = { items: owned('items'), collections: owned('collections'), views: owned('views') };
+        set(stagedCommandAttachmentsAtom, staged);
+
+        const dropped = (kind: keyof StagedCommandAttachments) =>
+            [...replaced(kind)].filter(key => !bound[kind].has(key));
+        set(removeCommandAttachmentsAtom, { items: dropped('items'), collections: dropped('collections'), views: dropped('views') });
+    },
+);
+
+/**
+ * Remove attachments a /command added (see `StagedCommandAttachments`), except
+ * those that now come from the Zotero selection.
+ */
+const removeCommandAttachmentsAtom = atom(null, (get, set, keys: StagedCommandAttachments) => {
+    const automatic = get(automaticMessageItemKeysAtom);
+    const removedItems = new Set(keys.items.filter(key => !automatic.has(key)));
+    if (removedItems.size > 0) {
+        for (const item of get(currentMessageItemsAtom)) {
+            if (removedItems.has(messageItemKey(item))) set(removeItemFromMessageAtom, item);
+        }
+    }
+    const droppedCollections = new Set(keys.collections);
+    if (droppedCollections.size > 0) {
+        const automaticCollections = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
+        set(currentMessageCollectionsAtom, current => current.filter(collection => {
+            const key = collectionReferenceKey(collection);
+            return !droppedCollections.has(key) || automaticCollections.has(key);
+        }));
+    }
+    const droppedViews = new Set(keys.views);
+    if (droppedViews.size > 0) {
+        set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
+    }
+});
+
+/**
+ * Take back what an action's /command added to the chat input's attachments,
+ * for a command the user backs out of. Attachments the user added stay.
+ */
+export const detachCommandTargetsAtom = atom(null, (get, set, actionId: string) => {
+    const staged = get(stagedCommandAttachmentsAtom);
+    const entry = staged[actionId];
+    if (!entry) return;
+    const rest = { ...staged };
+    delete rest[actionId];
+    set(stagedCommandAttachmentsAtom, rest);
+    set(removeCommandAttachmentsAtom, entry);
+});
+
+/**
  * Whether to warn that a freshly added regular item has unreadable attachments.
  *
  * The item itself remains usable when at least one attachment is readable, but
@@ -604,7 +804,10 @@ function shouldShowRegularItemAddedPopup(
     const attachments = safeChildAttachments(item);
     if (attachments.length === 0) return false;
 
-    const infos = attachments.map((attachment) => toReadabilityInfo(getValidation(attachment)));
+    // A scan whose pages can still be viewed is not an issue worth a toast; its chip says why.
+    const infos = attachments
+        .map((attachment) => toReadabilityInfo(getValidation(attachment)))
+        .filter((info) => !isPagesOnlyScan(info));
     const summary = summarizeRegularItemReadability(infos);
     return Boolean(summary.label);
 }
@@ -736,7 +939,7 @@ async function validateItemsInBackground(
             const validItems = currentItems.filter((item: Zotero.Item) => !invalidKeys.has(item.key));
             set(currentMessageItemsAtom, validItems);
             const context = get(readerActionContextAtom);
-            if (context && !validItems.some((item: Zotero.Item) => item.id === context.item.id)) set(readerActionContextAtom, null);
+            if (context && !context.quoteId && !validItems.some((item: Zotero.Item) => item.id === context.item.id)) set(readerActionContextAtom, null);
 
             // Show error message with custom content
             let title = `${rejectedItems.length} Items Removed`;
@@ -984,6 +1187,15 @@ export const updateTableTabContextAtom = atom(
     async (get, set, itemID: number) => {
         const generation = ++readerAttachmentGeneration;
         set(removePopupMessageAtom, EXCLUDED_LIBRARY_READER_POPUP_ID);
+        // A table already loaded in a searchable library becomes the context
+        // at once, in the same update as the previous tab's context is
+        // cleared, so switching to it swaps the composer's chip instead of
+        // emptying it while the checks below run. They take it back if the
+        // table cannot be sent.
+        const loaded = Zotero.Items.get(itemID) as Zotero.Item | false;
+        if (loaded && get(searchableLibraryIdsAtom).includes(loaded.libraryID) && isTableAttachment(loaded)) {
+            set(currentReaderAttachmentAtom, loaded);
+        }
         const item = await Zotero.Items.getAsync(itemID);
         if (generation !== readerAttachmentGeneration) return;
         if (!item || !get(searchableLibraryIdsAtom).includes(item.libraryID)) {

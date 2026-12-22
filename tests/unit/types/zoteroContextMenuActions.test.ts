@@ -36,4 +36,20 @@ describe('zoteroContextMenu action merge', () => {
             locked: true,
         });
     });
+
+    it('shows an old prompt for a now-locked built-in as the user\'s own action, as the sidebar does', () => {
+        const id = 'builtin-collection-literature-review';
+        prefStore.set('extensions.zotero.beaver.actions', JSON.stringify({
+            version: 1, overrides: { [id]: { text: 'My own review prompt' } }, custom: [],
+        }));
+        const kept = getMergedActions().find(action => action.id === `custom-${id}`);
+        expect(kept).toMatchObject({ text: 'My own review prompt', name: 'literature-review-custom', multipleItems: true });
+    });
+
+    it('applies a multipleItems override to an editable built-in', () => {
+        prefStore.set('extensions.zotero.beaver.actions', JSON.stringify({
+            version: 1, overrides: { 'builtin-summarize': { multipleItems: true } }, custom: [],
+        }));
+        expect(getMergedActions().find(action => action.id === 'builtin-summarize')?.multipleItems).toBe(true);
+    });
 });
