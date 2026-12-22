@@ -264,71 +264,62 @@ describe('AgentService reconnect handling', () => {
                 retry_trigger: options.retry_trigger,
             } as AgentRunRequest;
             const outcome = service.connect(request, callbacks, '99.0', options.clientType ?? 'word-addin',
-                options.features ?? ['word_context_v2']).catch(error => error);
+                options.features ?? []).catch(error => error);
             await flushMicrotasks();
             const socket = MockWebSocket.instances.at(-1)!;
             socket.emitOpen();
             await vi.advanceTimersByTimeAsync(50);
-            socket.emitMessage({ event: 'ready', ...(options.ready ?? { supports_word_context: true, supports_prompt_context: true }) });
+            socket.emitMessage({ event: 'ready', ...(options.ready ?? { supports_prompt_context: true }) });
             return { socket, callbacks, result: await outcome };
         }
 
-        const features = ['word_context_v2', 'word_citation_catalogue_v1'];
-        const ready = { supports_word_context: true, supports_prompt_context: true, supports_word_citation_catalogue: true };
         const entries = [{ uris: ['http://zotero.org/users/123456/items/LARK2222'], itemData: { title: 'private record' } }];
-        const base = { id: 'c1', start: 0, label: '(Lark)' };
-        const plain = [{ id: 'p1', text: base.label, citations: [base] }];
-        const enriched = {
-            paragraphs: [{ ...plain[0], citations: [{ ...base, items: [{ record: 0, locator: '47' }] }] }],
-            citation_records: entries,
-        };
-        const withCitations = { ...prompt, document: { ...document, citation_count: 1, ...enriched } };
-        const page = { ...data, ...enriched, incomplete_fields: true };
+        const paragraphs = [
+            { id: 'p1', text: 'Claim', structure: { spans: [{ kind: 'footnote' as const, start: 5, to: 'pn' }] } },
+            { id: 'pn', note: { kind: 'footnote' as const, anchor: 'p1', first: 'pn' }, text: '(Lark)', citations: [{
+                id: 'c1', start: 0, label: '(Lark)', items: [{ record: 0, prefix: 'private prefix', suffix: 'private suffix' }],
+            }] },
+        ];
+        const withCitations = { ...prompt, document: {
+            ...document, paragraph_count: 2, citation_count: 1, paragraphs, citation_records: entries,
+        } };
+        const page = { ...data, paragraphs: paragraphs.slice(1), citation_records: entries, incomplete_fields: true };
 
-        it.each([
-            { declared: features, ack: true, enabled: true },
-            { declared: features, ack: false, enabled: false },
-            { declared: features, ack: 'true', enabled: false },
-            { declared: ['word_context_v2'], ack: true, enabled: false },
-        ])('negotiates one catalogue policy for Send, reads and searches (case %#)', async ({ declared, ack, enabled }) => {
+        it.each([true, false])('sends notes and records on the owning Word socket (outline=%s)', async outline => {
             const handle = vi.fn(async ({ request_id, op }) => ({ ...success, request_id, op, data: page }));
             const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const before = JSON.stringify([withCitations, page]);
-            const { socket, callbacks } = await startWord({ service, user_prompt: withCitations, features: declared,
-                ready: { ...ready, supports_word_citation_catalogue: ack } });
-            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({ supports_word_citation_catalogue: enabled }));
-            expect(sent(socket)[0].client_features).toEqual(declared);
-            expect(sent(socket)[1].user_prompt.document).toEqual(enabled ? withCitations.document
-                : { ...document, citation_count: 1, paragraphs: plain });
-            expect(handle).not.toHaveBeenCalled();
-            socket.emitMessage({ event: 'ready', ...ready, supports_word_citation_catalogue: !enabled });
+            const user_prompt = outline ? { ...prompt, document: { ...document, paragraphs: undefined } } : withCitations;
+            const { socket } = await startWord({ service, user_prompt, features: ['portable_ids'] });
+            expect(sent(socket)[0].client_features).toEqual(['portable_ids']);
+            expect(sent(socket)[1].user_prompt).toEqual(user_prompt);
             socket.emitMessage(read);
             socket.emitMessage({ ...read, request_id: 'search', op: 'word_search', params: { session_id, run_id: 'run', query: 'Lark' } });
             await flushMicrotasks(30);
-            expect(handle).toHaveBeenCalledTimes(2);
-            expect(handle).toHaveBeenCalledWith(read, expect.objectContaining({ wordCitationCatalogue: enabled }));
-            expect(sent(socket).slice(2).map(reply => reply.data)).toEqual(Array(2).fill(enabled ? page : { ...data, paragraphs: plain }));
-            expect(JSON.stringify([withCitations, page])).toBe(before);
-            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toMatch(/private|zotero\.org/);
+            expect(sent(socket).slice(2).map(reply => reply.data)).toEqual([page, page]);
+            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toMatch(/private|zotero\.org|paragraphs|citation_records/);
         });
 
-        it('requires Word v2 even if the server acknowledges the extension', async () => {
-            for (const options of [{ features: [features[1]] }, { clientType: 'zotero-plugin', features }]) {
-                const { socket, result } = await startWord({ ...options, user_prompt: withCitations, ready });
-                expect(result).toBeInstanceOf(Error);
-                expect(sent(socket)).toMatchObject([{ type: 'auth', client_features: [] }]);
-            }
+        it('denies document operations on a plugin chat even with a registered Word handler', async () => {
+            const handle = vi.fn();
+            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await startWord({ service, clientType: 'zotero-plugin', user_prompt: { content: 'Hello' } });
+            socket.emitMessage(read);
+            socket.emitMessage({ ...read, request_id: 'search', op: 'word_search', params: { session_id, run_id: 'run', query: 'private' } });
+            await flushMicrotasks();
+            expect(sent(socket).slice(2).map(reply => reply.error_code)).toEqual(['access_denied', 'access_denied']);
+            expect(handle).not.toHaveBeenCalled();
+            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
         });
 
-        it('rejects invalid local data before downgrade and never echoes it', async () => {
+        it('rejects invalid local data and never echoes it', async () => {
             const citation_records = [{ ...entries[0], native: 'private native ID' }];
             const user_prompt = { ...withCitations, document: { ...withCitations.document, citation_records } };
-            const failed = await startWord({ user_prompt, features });
+            const failed = await startWord({ user_prompt });
             expect(failed.result).toBeInstanceOf(Error);
             expect(sent(failed.socket)).toHaveLength(1);
             const handle = vi.fn(async () => ({ ...success, data: { ...page, citation_records } }));
             const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service, features });
+            const { socket } = await startWord({ service });
             socket.emitMessage(read);
             await flushMicrotasks();
             const reply = sent(socket)[2];
@@ -340,9 +331,9 @@ describe('AgentService reconnect handling', () => {
             const handle = vi.fn(async ({ request_id, op }) => ({ ...success, request_id, op }));
             const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
             const { socket, callbacks } = await startWord({ service });
-            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({ supports_word_context: true }));
+            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({ supportsPromptContext: true }));
             expect(sent(socket)).toMatchObject([
-                { type: 'auth', client_type: 'word-addin', client_features: ['word_context_v2'] },
+                { type: 'auth', client_type: 'word-addin', client_features: [] },
                 { type: 'chat', user_prompt: prompt },
             ]);
             socket.emitMessage(read);
@@ -361,8 +352,8 @@ describe('AgentService reconnect handling', () => {
         });
 
         it.each([
-            { retry_trigger: 'user' }, { ready: {} }, { ready: { supports_word_context: 'true', supports_prompt_context: true } },
-            { ready: { supports_word_context: true } }, { features: [] }, { features: ['word_context_v1'] },
+            { retry_trigger: 'user' as const }, { ready: {} }, { ready: { supports_prompt_context: 'true' } },
+            { ready: { supports_prompt_context: false } },
             { clientType: 'zotero-plugin' }, { user_prompt: { ...prompt, is_resume: true } },
             { user_prompt: { ...prompt, resumes_run_id: 'parent' } },
             { user_prompt: { ...prompt, deferred_results: {} } },
@@ -370,9 +361,9 @@ describe('AgentService reconnect handling', () => {
             { user_prompt: { ...prompt, application_state: undefined } },
             { user_prompt: { ...prompt, document: { ...document, revision: 'native-id' } } },
             { user_prompt: { ...prompt, library_context: { libraries: [] } } },
-            { user_prompt: { ...prompt, attachments: [{ type: 'word_selection', text: '💡'.repeat(2001) }] } },
+            { user_prompt: { ...prompt, attachments: [{ type: 'word_selection' as const, text: '💡'.repeat(2001) }] } },
             { user_prompt: { ...prompt, application_state: { ...prompt.application_state, path: 'private' } } },
-        ])('withholds an unnegotiated, resumed or invalid snapshot (case %#)', async options => {
+        ])('withholds an unsupported, resumed or invalid snapshot (case %#)', async options => {
             const { socket, callbacks, result } = await startWord(options);
             expect(result).toBeInstanceOf(Error);
             expect(callbacks.onReady).not.toHaveBeenCalled();
@@ -393,11 +384,6 @@ describe('AgentService reconnect handling', () => {
             ]);
             expect(handle).not.toHaveBeenCalled();
             expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
-        });
-
-        it('requires both negotiated flags and an explicit Word feature declaration', async () => {
-            const { callbacks } = await startWord({ user_prompt: { content: 'Hello' }, features: [] });
-            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({ supports_word_context: false }));
         });
 
         it('allows context-free chat but refuses requests with no consent, a stale owner or unsupported params', async () => {

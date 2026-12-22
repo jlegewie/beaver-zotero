@@ -1,10 +1,10 @@
-import { jsonBytes, utf8Length } from '../layouts/table';
+import { jsonBytes } from '../layouts/table';
+import { citationText, hasLoneSurrogate } from './wordText';
 import type { BeaverAgentPrompt } from '../agents/types';
 import type { WSBaseEvent } from './agentProtocol';
 
 export const WORD_REQUEST_EVENT = 'word_request';
 export const WORD_RESPONSE_TYPE = 'word_response';
-export const WORD_CITATION_CATALOGUE_FEATURE = 'word_citation_catalogue_v1';
 
 /** Text limits are UTF-16 code units. Byte limits apply to compact UTF-8 JSON. */
 export const WORD_CONTEXT_LIMITS = {
@@ -67,6 +67,9 @@ export type WordCitationItem =
         label?: string;
         'suppress-author'?: boolean;
         'author-only'?: boolean;
+        prefix?: string;
+        suffix?: string;
+        incomplete?: true;
         reason?: never;
     };
 
@@ -80,11 +83,53 @@ export interface WordCitation {
     reason?: 'invalid' | 'display_unverified' | 'too_large';
 }
 
+/** One-based coordinates in a synthetic document-local table. */
+export interface WordCell {
+    table: string;
+    row: number;
+    column: number;
+    colspan?: number;
+    rowspan?: number;
+    continued?: true;
+}
+
+/** Notes are ordinary paragraphs grouped by their first handle after the body. */
+export interface WordNote {
+    kind: 'footnote' | 'endnote';
+    anchor: string;
+    first: string;
+}
+
+type WordRange = { start: number; end: number; incomplete?: true } & (
+    | { kind: 'i' | 'b' | 'sup' | 'sub' | 'locked' | 'other-citation' | 'field' }
+    | { kind: 'ref'; to?: string }
+    | { kind: 'number'; sequence?: string }
+);
+
+/** UTF-16 offsets in the returned text. Ranges exclude end, points consume no text. */
+export type WordSpan =
+    | WordRange
+    | { kind: 'eq'; start: number; latex?: string; text?: string; display?: true; incomplete?: true }
+    | { kind: 'figure'; start: number; alt?: string; incomplete?: true }
+    | { kind: 'footnote' | 'endnote'; start: number; to?: string; incomplete?: true }
+    | { kind: 'unknown'; start: number; incomplete: true };
+
+export interface WordStructure {
+    incomplete?: true;
+    style?: 'title' | 'caption' | 'bibliography' | 'contents';
+    list?: { mark: string; level: number };
+    /** Outermost to innermost cell, even on a partial page. */
+    cells?: WordCell[];
+    spans?: WordSpan[];
+}
+
 export interface WordParagraph {
     id: string;
     text: string;
     level?: number;
     citations?: WordCitation[];
+    structure?: WordStructure;
+    note?: WordNote;
     /** Only tool results can contain fragments of a paragraph. */
     partial?: boolean;
     offset?: number;
@@ -224,10 +269,13 @@ function level(value: unknown): boolean {
     return count(value) && value >= 1 && value <= 9;
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** Never forward host-only fields such as native IDs and citation codes. */
 function onlyKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-        Object.keys(value).every(key => keys.includes(key));
+    return isObject(value) && Object.keys(value).every(key => keys.includes(key));
 }
 
 export function isWordState(value: unknown): value is WordState {
@@ -242,11 +290,6 @@ export function isWordState(value: unknown): value is WordState {
 }
 
 const ITEM_URI = /^http:\/\/zotero\.org\/(?:users\/local\/[A-Za-z0-9]{8}|(?:users|groups)\/[1-9][0-9]{0,14})\/items\/[A-Z0-9]{8}$/;
-
-function citationText(value: unknown, maxBytes: number): boolean {
-    return typeof value === 'string' && value.length <= maxBytes && !!value.trim() &&
-        !/[\p{Cc}\p{Cs}]/u.test(value) && utf8Length(value) <= maxBytes;
-}
 
 function boundedList(value: unknown, max: number, valid: (part: unknown) => boolean): boolean {
     if (!Array.isArray(value) || !value.length || value.length > max) return false;
@@ -287,10 +330,15 @@ export function isWordCitationRecord(value: unknown): value is WordCitationRecor
     return boundedList(value.uris, 8, uri => matches(uri, ITEM_URI));
 }
 
+const itemKeys = ['record', 'locator', 'label', 'suppress-author', 'author-only', 'prefix', 'suffix', 'incomplete'];
+
 /** A record position is checked against the enclosing payload separately. */
 export function isWordCitationItem(value: unknown): value is WordCitationItem {
     if (onlyKeys(value, ['reason'])) return value.reason === 'invalid';
-    return onlyKeys(value, ['record', 'locator', 'label', 'suppress-author', 'author-only']) &&
+    return onlyKeys(value, itemKeys) &&
+        (!('prefix' in value) || citationText(value.prefix, 512)) &&
+        (!('suffix' in value) || citationText(value.suffix, 512)) &&
+        (!('incomplete' in value) || value.incomplete === true) &&
         count(value.record) && (!('locator' in value) || citationText(value.locator, 256)) &&
         (!('label' in value) || citationText(value.label, 64)) &&
         (!('suppress-author' in value) || typeof value['suppress-author'] === 'boolean') &&
@@ -314,6 +362,88 @@ function validMarkerDetails(marker: Record<string, unknown>, recordCount: number
     });
 }
 
+function cellCoordinate(value: unknown): boolean {
+    return count(value) && value >= 1 && value <= 65_535;
+}
+
+function validCell(value: unknown): boolean {
+    return onlyKeys(value, ['table', 'row', 'column', 'colspan', 'rowspan', 'continued']) &&
+        matches(value.table, /^t[1-9][0-9]{0,5}$/) && cellCoordinate(value.row) && cellCoordinate(value.column) &&
+        (!('colspan' in value) || cellCoordinate(value.colspan)) &&
+        (!('rowspan' in value) || cellCoordinate(value.rowspan)) &&
+        (!('continued' in value) || value.continued === true);
+}
+
+function scalarBoundary(text: string, index: unknown): index is number {
+    return count(index) && index <= text.length && !/[\uDC00-\uDFFF]/.test(text.charAt(index));
+}
+
+function pointText(value: unknown): boolean {
+    return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !hasLoneSurrogate(value);
+}
+
+const rangeKeys = ['kind', 'start', 'end', 'incomplete'];
+
+function validRange(span: Record<string, unknown>, text: string, start: number): boolean {
+    if (!scalarBoundary(text, span.end) || span.end <= start) return false;
+    switch (span.kind) {
+        case 'ref':
+            return onlyKeys(span, [...rangeKeys, 'to']) && (!('to' in span) || matches(span.to, PARAGRAPH));
+        case 'number':
+            return onlyKeys(span, [...rangeKeys, 'sequence']) && (!('sequence' in span) ||
+                (typeof span.sequence === 'string' && span.sequence.length <= 128 && !!span.sequence.trim() &&
+                    !hasLoneSurrogate(span.sequence) && !/\p{Cc}/u.test(span.sequence)));
+        case 'i': case 'b': case 'sup': case 'sub': case 'locked': case 'other-citation': case 'field':
+            return onlyKeys(span, rangeKeys);
+        default:
+            return false;
+    }
+}
+
+function validSpans(value: unknown, text: string): boolean {
+    let previous = 0;
+    return boundedList(value, 512, span => {
+        if (!isObject(span) || !scalarBoundary(text, span.start) || span.start < previous ||
+            ('incomplete' in span && span.incomplete !== true)) return false;
+        previous = span.start;
+        switch (span.kind) {
+            case 'eq':
+                return onlyKeys(span, ['kind', 'start', 'latex', 'text', 'display', 'incomplete']) &&
+                    (!('display' in span) || span.display === true) &&
+                    ('latex' in span
+                        ? pointText(span.latex) && !('text' in span)
+                        : span.incomplete === true && (!('text' in span) || pointText(span.text)));
+            case 'figure':
+                return onlyKeys(span, ['kind', 'start', 'alt', 'incomplete']) &&
+                    ('alt' in span ? pointText(span.alt) : span.incomplete === true);
+            case 'footnote': case 'endnote':
+                return onlyKeys(span, ['kind', 'start', 'to', 'incomplete']) &&
+                    ('to' in span ? matches(span.to, PARAGRAPH) : span.incomplete === true);
+            case 'unknown':
+                return onlyKeys(span, ['kind', 'start', 'incomplete']) && span.incomplete === true;
+            default:
+                return validRange(span, text, span.start);
+        }
+    });
+}
+
+function validStructure(value: unknown, text: string): value is WordStructure {
+    if (!onlyKeys(value, ['incomplete', 'style', 'list', 'cells', 'spans']) || !Object.keys(value).length) return false;
+    const { list, style } = value;
+    return (!('incomplete' in value) || value.incomplete === true) &&
+        (!('style' in value) || style === 'title' || style === 'caption' || style === 'bibliography' || style === 'contents') &&
+        (!('list' in value) || (onlyKeys(list, ['mark', 'level']) && level(list.level) &&
+            typeof list.mark === 'string' && list.mark.length <= 128 && /[^\s\u0085]/.test(list.mark) && !hasLoneSurrogate(list.mark))) &&
+        (!('cells' in value) || boundedList(value.cells, 4, validCell)) &&
+        (!('spans' in value) || validSpans(value.spans, text));
+}
+
+function validNote(value: unknown): value is WordNote {
+    return onlyKeys(value, ['kind', 'anchor', 'first']) &&
+        (value.kind === 'footnote' || value.kind === 'endnote') &&
+        matches(value.anchor, PARAGRAPH) && matches(value.first, PARAGRAPH);
+}
+
 function validParagraphs(value: unknown, tools: boolean, records: unknown): value is WordParagraph[] {
     if (!Array.isArray(value)) return false;
     if (records !== undefined) {
@@ -321,14 +451,33 @@ function validParagraphs(value: unknown, tools: boolean, records: unknown): valu
         for (const record of records) if (!isWordCitationRecord(record)) return false;
     }
     const used = new Set<number>();
-    const keys = ['id', 'text', 'level', 'citations'];
+    const keys = ['id', 'text', 'level', 'citations', 'structure', 'note'];
     if (tools) keys.push('partial', 'offset');
+    let previousNote: WordNote | undefined;
+    const body = new Set<string>();
     const handles = new Set<string>();
     for (const p of value) {
         if (!onlyKeys(p, keys) || !matches(p.id, PARAGRAPH) || handles.has(p.id) ||
             typeof p.text !== 'string' || (p.level !== undefined && !level(p.level)) ||
             (p.partial !== undefined && typeof p.partial !== 'boolean') ||
             (p.offset !== undefined && !count(p.offset))) return false;
+        if (hasLoneSurrogate(p.text)) return false;
+        if ('structure' in p) {
+            if (!validStructure(p.structure, p.text)) return false;
+            if ('note' in p && p.structure.spans?.some(span => span.kind === 'footnote' || span.kind === 'endnote')) return false;
+        }
+        if ('note' in p) {
+            const note = p.note;
+            if (!validNote(note) || note.anchor === p.id || note.anchor === note.first) return false;
+            // A tool page can start mid-note and omit its anchor or first paragraph.
+            if (!tools && (!body.has(note.anchor) || (note.first !== p.id &&
+                (previousNote?.first !== note.first || previousNote.kind !== note.kind ||
+                    previousNote.anchor !== note.anchor)))) return false;
+            previousNote = note;
+        } else {
+            if (!tools && previousNote) return false;
+            body.add(p.id);
+        }
         handles.add(p.id);
         if (p.citations === undefined) continue;
         if (!Array.isArray(p.citations) || (records && !p.citations.length)) return false;
@@ -339,20 +488,21 @@ function validParagraphs(value: unknown, tools: boolean, records: unknown): valu
                 !c.label || !p.text.startsWith(c.label, c.start)) return false;
             handles.add(c.id);
             end = c.start + c.label.length;
+            if (!scalarBoundary(p.text, c.start) || !scalarBoundary(p.text, end)) return false;
             if (records && !validMarkerDetails(c, records.length, used)) return false;
         }
     }
     return !records || used.size === records.length;
 }
 
-/** Keep the same visible spans and handles when measuring or sending v2. */
+/** Structure is charged to the base budget. Only catalogue details get a separate allowance. */
 function plainParagraphs(paragraphs: WordParagraph[]): WordParagraph[] {
     return paragraphs.map(p => p.citations
         ? { ...p, citations: p.citations.map(({ id, start, label }) => ({ id, start, label })) }
         : p);
 }
 
-export function isWordDocument(value: unknown, catalogue = true): value is WordDocument {
+export function isWordDocument(value: unknown): value is WordDocument {
     if (!onlyKeys(value, ['kind', 'session_id', 'revision', 'paragraph_count', 'word_count',
         'citation_count', 'incomplete_fields', 'first_paragraph_id', 'headings', 'headings_partial', 'paragraphs', 'citation_records']) ||
         value.kind !== 'word' || !matches(value.session_id, UUID) || !matches(value.revision, UUID) ||
@@ -369,7 +519,7 @@ export function isWordDocument(value: unknown, catalogue = true): value is WordD
     }
     const { paragraphs, citation_records } = value;
     if (paragraphs === undefined) return citation_records === undefined;
-    if ((!catalogue && citation_records !== undefined) || value.paragraph_count > WORD_CONTEXT_LIMITS.paragraphs ||
+    if (value.paragraph_count > WORD_CONTEXT_LIMITS.paragraphs ||
         !validParagraphs(paragraphs, false, citation_records) || paragraphs.length !== value.paragraph_count ||
         paragraphs[0].id !== value.first_paragraph_id) return false;
     const plain = citation_records === undefined ? paragraphs : plainParagraphs(paragraphs);
@@ -386,23 +536,13 @@ export function hasWordContext(prompt: BeaverAgentPrompt): boolean {
 }
 
 /** A quote alone grants no document access. Library context comes from the live provider. */
-export function validWordContext(prompt: BeaverAgentPrompt, catalogue = true): boolean {
+export function validWordContext(prompt: BeaverAgentPrompt): boolean {
     if (prompt.library_context != null) return false;
     if (prompt.document != null || prompt.application_state != null) {
-        if (!isWordDocument(prompt.document, catalogue) || !isWordState(prompt.application_state)) return false;
+        if (!isWordDocument(prompt.document) || !isWordState(prompt.application_state)) return false;
     }
     return !prompt.attachments || prompt.attachments.every(a => a.type !== 'word_selection' ||
         (onlyKeys(a, ['type', 'text']) && typeof a.text === 'string' && a.text.length > 0 && a.text.length <= WORD_CONTEXT_LIMITS.quote));
-}
-
-/** Validate the local snapshot before dropping any data for an older peer. */
-export function wordPromptForServer(prompt: BeaverAgentPrompt, catalogue: boolean): BeaverAgentPrompt | null {
-    if (!validWordContext(prompt)) return null;
-    if (catalogue || !prompt.document?.citation_records) return prompt;
-    const { citation_records, paragraphs, ...document } = prompt.document;
-    if (!paragraphs) return null;
-    const plain = { ...prompt, document: { ...document, paragraphs: plainParagraphs(paragraphs) } };
-    return validWordContext(plain, false) ? plain : null;
 }
 
 export function validWordParams(request: WSWordRequest): boolean {
@@ -439,29 +579,25 @@ export function wordError(request: WSWordRequest, code: WordOpErrorCode): WSWord
     };
 }
 
-function checkedPage(page: WordContextData | null | undefined, session: string, catalogue: boolean): WordContextData | null {
+function checkedPage(page: WordContextData | null | undefined, session: string): WordContextData | null {
     if (!onlyKeys(page, ['session_id', 'paragraphs', 'next', 'remaining', 'citation_records', 'incomplete_fields']) ||
         page.session_id !== session || !count(page.remaining) ||
         (page.next !== undefined && !matches(page.next, NEXT)) ||
         (page.incomplete_fields !== undefined && typeof page.incomplete_fields !== 'boolean') ||
         !validParagraphs(page.paragraphs, true, page.citation_records)) return null;
     const extended = page.citation_records !== undefined || page.incomplete_fields !== undefined;
-    if ((extended || catalogue) && page.paragraphs.reduce((sum, p) => sum + p.text.length, 0) > WORD_CONTEXT_LIMITS.toolText) {
+    if (page.paragraphs.reduce((sum, p) => sum + p.text.length, 0) > WORD_CONTEXT_LIMITS.toolText) {
         return null;
     }
-    if (!extended) {
-        return jsonBytes(page) <= WORD_CONTEXT_LIMITS.toolBytes ? page : null;
-    }
     const { citation_records, incomplete_fields, paragraphs, ...rest } = page;
-    const plain = { ...rest, paragraphs: plainParagraphs(paragraphs) };
+    const plain = extended ? { ...rest, paragraphs: plainParagraphs(paragraphs) } : page;
     const base = jsonBytes(plain);
-    if (base > WORD_CONTEXT_LIMITS.toolBytes || jsonBytes(page) - base > WORD_CONTEXT_LIMITS.toolCitationBytes) return null;
-    if (catalogue) return page;
-    return validParagraphs(plain.paragraphs, true, undefined) ? plain : null;
+    if (base > WORD_CONTEXT_LIMITS.toolBytes || (extended && jsonBytes(page) - base > WORD_CONTEXT_LIMITS.toolCitationBytes)) return null;
+    return page;
 }
 
 /** Accept only the requested session and operation, with no host diagnostics. */
-export function checkedWordResponse(request: WSWordRequest, result: unknown, catalogue = false): WSWordResponseFor<WordOp> | WSWordErrorResponse {
+export function checkedWordResponse(request: WSWordRequest, result: unknown): WSWordResponseFor<WordOp> | WSWordErrorResponse {
     const reply = result as Partial<WSWordResponseFor<WordOp>> | null;
     if (reply?.type !== WORD_RESPONSE_TYPE || reply.request_id !== request.request_id || reply.op !== request.op) {
         return wordError(request, 'operation_failed');
@@ -471,7 +607,7 @@ export function checkedWordResponse(request: WSWordRequest, result: unknown, cat
         return wordError(request, error_code);
     }
     if (reply.error != null || error_code != null) return wordError(request, 'operation_failed');
-    const data = checkedPage(reply.data, request.params.session_id, catalogue);
+    const data = checkedPage(reply.data, request.params.session_id);
     if (!data) return wordError(request, 'operation_failed');
     return { type: WORD_RESPONSE_TYPE, request_id: request.request_id, op: request.op, data };
 }
