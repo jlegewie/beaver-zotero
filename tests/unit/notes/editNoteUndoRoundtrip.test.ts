@@ -2358,7 +2358,7 @@ describe('external-file citations through React apply and undo', () => {
     it('applies a filename link and can undo without stored undo HTML', async () => {
         const { item, action } = await applyEdit({ noteHtml: wrap('<p>Anchor</p>'), oldString: 'Anchor', newString: tag });
         expect(item._getHtml()).toContain('href="file:///stored/Report.pdf"');
-        expect(item._getHtml()).toContain('Report.pdf</a>, PDF p.6');
+        expect(item._getHtml()).toContain('Report.pdf</a>, PDF p. 6');
         delete (action.result_data as any).undo_new_html;
         delete (action.result_data as any).undo_old_html;
         const restored = await undoEdit(item, action);

@@ -4,14 +4,6 @@ vi.mock('../../../react/host/zotero/itemData', () => ({
     getPageLabelsForItem: vi.fn(() => null),
 }));
 
-vi.mock('../../../react/utils/pageLabels', () => ({
-    translatePageNumberToLabelFromLabels: vi.fn((_labels, page: string) => page),
-}));
-
-vi.mock('@beaver/agent-ui/utils/pageLabels', () => ({
-    resolvePageLabelFromLabels: vi.fn((_labels, page: number) => String(page)),
-}));
-
 vi.mock('../../../src/utils/zoteroLinkCitation', () => ({
     isLinkCitationItem: vi.fn(() => true),
     buildZoteroCitationLinkHTML: vi.fn(() => '<a href="https://example.com">Example</a>'),
@@ -63,15 +55,15 @@ describe('zoteroDocumentExport.renderCitation', () => {
     });
 
     it.each([
-        { stored: { 1: 'iv' }, printed: null, display: 'PDF p.2' },
-        { stored: { 1: 'iv' }, printed: { 1: '102' }, display: 'p.102' },
-        { stored: {}, printed: { 1: '2' }, display: 'p.2' },
-    ])('uses only preloaded printed labels on standalone PDF links ($display)', ({ stored, printed, display }) => {
+        { stored: { 1: 'iv' }, printed: null, kind: 'physical', text: '2' },
+        { stored: { 1: 'iv' }, printed: { 1: '102' }, kind: 'printed', text: '102' },
+        { stored: {}, printed: { 1: '2' }, kind: 'printed', text: '2' },
+    ])('uses only preloaded printed labels on standalone PDF links ($kind $text)', ({ stored, printed, kind, text }) => {
         const pdf = { ...item, isPDFAttachment: () => true };
         vi.mocked(Zotero.Items.getByLibraryAndKey).mockReturnValueOnce(pdf as any);
         vi.mocked(getPageLabelsForItem).mockReturnValueOnce(printed);
         zoteroDocumentExport.renderCitation(citationRequest({ pages: [2], metadata: { page_labels: stored } }));
-        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(pdf, expect.anything(), 2, '2', display);
+        expect(buildZoteroCitationLinkHTML).toHaveBeenCalledWith(pdf, expect.anything(), 2, '2', [{ kind, text, start: 2, end: 2 }]);
     });
 
     it.each<{ printed: Record<number, string> | null; available: boolean; suffix: string }>([
@@ -116,6 +108,9 @@ describe('zoteroDocumentExport.renderCitation', () => {
         }
         expect(render('2')).toMatchObject({
             html: `${prefix}${available ? '?page=2' : '#beaver-pages=2'}" rel="noopener noreferrer nofollow">Report.pdf</a>)`,
+        });
+        expect(render('5-7')).toMatchObject({
+            html: `${prefix}${available ? '?page=5' : ''}#beaver-pages=5-7" rel="noopener noreferrer nofollow">Report.pdf</a>)`,
         });
         expect(render('5')).toMatchObject({
             html: `${prefix}${available ? '?page=5' : ''}#beaver-pages=5" rel="noopener noreferrer nofollow">Report.pdf</a>, p. A-3)`,

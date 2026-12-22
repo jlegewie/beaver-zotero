@@ -20,8 +20,8 @@ import {
     LocatorKind,
     requestedCitationKey,
 } from '@beaver/agent-core/citations/citationGrammar';
-import { formatPageRangesWithLabels } from '../utils/pageRanges';
-import { formatCitedPages, hasPageLabels, type PageLabelMap } from '../utils/pageLabels';
+import { formatNumberRanges } from '../utils/pageRanges';
+import { formatCitedPages, formatEpubPages, hasPageLabels } from '../utils/pageLabels';
 import { explicitPageLabel } from '../utils/locationDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { getHost } from '../host';
@@ -198,7 +198,7 @@ export interface CitationViewModel {
     /** Explicit page labels, empty for unlabelled PDF pages. */
     pageLabels: string[];
     /**
-     * Inline page locator with its prefix ("p.12", "PDF p.5"); "" when the
+     * Inline page locator with its prefix ("p. 12", "PDF p. 5"); "" when the
      * citation shows no page.
      */
     locatorDisplay: string;
@@ -219,7 +219,7 @@ export interface CitationViewModel {
  * host-specific dependency is the optional page-label fallback, delegated to
  * the citation host.
  *
- * Note: display config (`citationFormat`, `usePageLabels`) is read from host
+ * Note: display config (`citationFormat`) is read from host
  * prefs for now. A future change can inject this so the hook is fully
  * host-agnostic.
  */
@@ -236,10 +236,6 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
     const citationDataByCitationKey = useAtomValue(citationByKeyAtom);
     const externalReferenceToZoteroItem = useAtomValue(externalReferenceItemMappingAtom);
     const labelsByAttachmentId = useAtomValue(pageLabelsByAttachmentIdAtom);
-
-    // Whether page locators should render using the PDF's page labels (e.g.,
-    // Roman numerals for front matter) instead of raw page numbers.
-    const usePageLabels = getHost().config?.usePageLabels() ?? true;
 
     // =========================================================================
     // IDENTITY RESOLUTION - Using normalized citation keys for lookup and markers
@@ -420,7 +416,6 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
     // it resolves correctly under the isolated store used for note export, and
     // so the recompute fires once the async page-label preload populates it.
     const { pageLabels, locatorDisplay, pageReference, pages } = useMemo(() => {
-        let pageLabels: string[] = rawPages.map((p) => String(p));
         const contentKind = getContentKind(metadata);
         const noPages = { locatorDisplay: '', pageReference: '' };
 
@@ -432,49 +427,44 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
             // Synthetic page numbers are a logical coordinate only; the snapshot
             // reader is a continuous scroll view, so a "page N" badge would
             // mislead. Keep the raw pages for navigation but show no page label.
-            return { pageLabels, ...noPages, pages: rawPages };
+            return { pageLabels: rawPages.map(String), ...noPages, pages: rawPages };
         }
 
         if (contentKind === 'epub') {
-            const backendLabels = metadata?.page_labels;
-            pageLabels = rawPages.map((p) => explicitPageLabel(backendLabels, p));
-            const labelledPages = rawPages.filter((page) => explicitPageLabel(backendLabels, page));
-            const labelledPageLabels = labelledPages.map((page) => explicitPageLabel(backendLabels, page));
-            const display = labelledPages.length > 0
-                ? formatPageRangesWithLabels(labelledPages, labelledPageLabels)
-                : '';
+            const display = formatEpubPages(rawPages, metadata?.page_labels);
             return {
-                pageLabels,
-                locatorDisplay: display ? `p.${display}` : '',
-                pageReference: display ? `page ${display}` : '',
+                pageLabels: display.pageLabels,
+                locatorDisplay: display.locator,
+                pageReference: display.reference,
                 pages: rawPages,
             };
         }
 
-        // Printed labels: the ones persisted with the citation win, so history
-        // keeps the labels it was created with; the host's preloaded labels
-        // cover history that has none.
-        let labels: PageLabelMap | null = null;
-        if (usePageLabels && rawPages.length > 0) {
-            const backendLabels = metadata?.page_labels;
-            if (hasPageLabels(backendLabels)) {
-                labels = backendLabels;
-            } else if (resolvedRef) {
-                labels = getHost().itemData?.resolvePageLabels(resolvedRef, labelsByAttachmentId) ?? null;
-            }
-        }
-        if (contentKind === 'pdf') {
-            pageLabels = rawPages.map((page) => explicitPageLabel(labels, page));
+        if (contentKind !== 'pdf') {
+            const ranges = formatNumberRanges(rawPages);
+            return {
+                pageLabels: rawPages.map(String),
+                locatorDisplay: ranges ? `p.${ranges}` : '',
+                pageReference: ranges ? `page ${ranges}` : '',
+                pages: rawPages,
+            };
         }
 
-        const display = formatCitedPages(rawPages, labels, usePageLabels, contentKind === 'pdf');
+        // Persisted labels keep history stable. Only consult the host for older
+        // citations with no usable map.
+        const stored = metadata?.page_labels;
+        const labels = hasPageLabels(stored) ? stored
+            : resolvedRef && rawPages.length ? getHost().itemData?.resolvePageLabels(resolvedRef, labelsByAttachmentId)
+            : null;
+        const pageLabels = rawPages.map(page => explicitPageLabel(labels, page));
+        const display = formatCitedPages(rawPages, labels);
         return {
             pageLabels,
             locatorDisplay: display.locator,
             pageReference: display.reference,
             pages: rawPages,
         };
-    }, [rawPages, usePageLabels, resolvedRef, labelsByAttachmentId, metadata, table]);
+    }, [rawPages, resolvedRef, labelsByAttachmentId, metadata, table]);
 
     return {
         metadata,

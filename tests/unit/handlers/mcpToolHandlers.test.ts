@@ -240,6 +240,8 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(readAttachmentTool?.description).toContain('PDF or EPUB');
             expect(readAttachmentTool?.description).toContain('EPUB sections');
+            expect(readAttachmentTool?.description).toContain('“p. N” is the printed label');
+            expect(readAttachmentTool?.description).toContain('“PDF p. N”, page arguments and <pageN> tags use 1-based physical pages');
             expect(readAttachmentTool?.description).not.toContain('Only PDF attachments');
             expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('section ordinal');
             expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('section ordinal');
@@ -930,15 +932,15 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             } });
             const response = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
             const text = response.content[0].text;
-            expect(text).toContain('<page1>\nPDF p.1\nText');
-            expect(text).toContain('<page2>\nPrinted p.2\nText');
-            expect(text).toContain('<page3>\nPrinted p.105\nText');
+            expect(text).toContain('<page1>\nPDF p. 1\nText');
+            expect(text).toContain('<page2>\np. 2\nText');
+            expect(text).toContain('<page3>\np. 105\nText');
             expect(text).not.toContain('declared');
             expect(getMetadata).toHaveBeenCalledWith({ libraryId: 1, zoteroKey: 'ATTACH01' }, '/mock/paper.pdf', { keepOtherSource: true });
             expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledOnce();
             getMetadata.mockResolvedValue(null);
             const miss = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
-            expect(miss.content[0].text).toContain('<page2>\nPDF p.2\nText');
+            expect(miss.content[0].text).toContain('<page2>\nPDF p. 2\nText');
             expect(miss.content[0].text).not.toContain('Printed');
             expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledTimes(2);
         });

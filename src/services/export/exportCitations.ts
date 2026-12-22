@@ -36,7 +36,8 @@ import type {
 } from '@beaver/agent-export/types';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
-import { formatCitationPages, formatPdfPageDisplay } from '../../utils/pageLabelTranslation';
+import { formatPdfPages } from '@beaver/agent-core/citations/pageDisplay';
+import { formatCitationPages } from '../../utils/pageLabelTranslation';
 import { getBestPDFAttachmentAsync } from '../../utils/zoteroItemHelpers';
 import type { CitationService, SequenceCitationItem } from '../CitationService';
 
@@ -75,7 +76,7 @@ function fallbackText(name: string, spec?: LocatorSpec | null): string {
     if (!spec) return `(${name})`;
     const pages = spec.written ?? formatCitationPages(spec.pages, null, spec);
     const label = spec.labelsOnly ? formatLocator(spec) : undefined;
-    const display = spec.labelsOnly ? label && `p. ${label}` : pages && formatPdfPageDisplay(pages, spec.labels);
+    const display = spec.labelsOnly ? label && `p. ${label}` : pages && formatPdfPages(pages, spec.labels);
     return display ? `(${name}, ${display})` : `(${name})`;
 }
 

@@ -61,7 +61,7 @@ export interface ItemRowView {
      * readable {@link ContentKind} (item lists can hold word/spreadsheet/audio/…).
      */
     content_kind?: string | null;
-    /** Right-aligned locator badge: "Page 1-3", "Lines 10-20" — LOCATION only (no status). */
+    /** Right-aligned locator badge: "PDF p. 1-3", "Lines 10-20" — LOCATION only (no status). */
     location_label?: string | null;
     /** Row outcome; the frontend maps it to styling (e.g. dim / error icon). */
     status?: "ok" | "error";
@@ -160,6 +160,7 @@ export interface TagRowView {
 export interface AttachmentMatchView {
     snippet: string;
     page_number?: number | null;
+    /** Printed label for PDF matches, explicit marker for EPUB matches. */
     page_label?: string | null;
     /** Same compact shape Citation.locations uses. */
     target?: PartLocation | null;

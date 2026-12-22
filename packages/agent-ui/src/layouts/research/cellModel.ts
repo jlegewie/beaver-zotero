@@ -19,6 +19,8 @@ import {
     type Row,
     type TableSpec,
 } from "@beaver/agent-core/layouts/table";
+import { formatPdfPages } from "@beaver/agent-core/citations/pageDisplay";
+import { evidencePdfPages, hasPdfPages } from "@beaver/agent-core/layouts/tableCitations";
 import { cellsToFill } from "@beaver/agent-core/layouts/tableFill";
 import type { TableFillCells } from "@beaver/agent-core/protocol/tableFillProtocol";
 
@@ -169,21 +171,19 @@ export function tagDefinition(
  * reader would recognise.
  */
 export function evidenceTagLabel(
-    evidence: Pick<Evidence, "page" | "cited_pages">,
+    evidence: Partial<Pick<Evidence, "page" | "cited_pages" | "locator">>,
     index: number,
     count: number,
-    options: { pageLabel?: string; pageNumber?: number; kind?: string; useLabels?: boolean } = {},
+    options: { kind?: string; display?: string; style?: "compact" | "prose" } = {},
 ): string {
-    const paged = options.kind === undefined || options.kind === "pdf";
-    // A page locator (`page12`, `s12.2`) gives the citation its page when the
-    // entry names none; the caller passes that page's label.
-    const physical = options.pageNumber ?? (evidence.page != null ? evidence.page + 1 : null);
-    if (paged && options.useLabels !== false) {
-        const label = options.pageLabel?.trim() || evidence.cited_pages
-            ?.find(page => page.page_number === physical)?.page_label?.trim();
-        if (label) return `p. ${label}`;
+    if (options.kind === "pdf" || (options.kind == null && hasPdfPages(evidence))) {
+        // The citation view includes any host-resolved labels. Rows without
+        // a citation can still display the passage's stored PDF metadata.
+        if (options.display) return options.display;
+        const { pages, labels } = evidencePdfPages(evidence);
+        const display = formatPdfPages(pages, labels, options.style);
+        if (display) return display;
     }
-    if (paged && physical) return `PDF p.${physical}`;
     return count > 1 ? `Passage ${index + 1}` : "Passage";
 }
 

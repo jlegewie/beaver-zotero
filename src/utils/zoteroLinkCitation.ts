@@ -1,3 +1,4 @@
+import { formatPdfPage, printedLabel, type PdfPagePart } from '@beaver/agent-core/citations/pageDisplay';
 import { normalizeCitationTag, parseRawCitationAttributes, type Locator } from '@beaver/agent-core/citations/citationGrammar';
 import { annotationPageNumber } from '../runtime/readerActionLocation';
 import { getParentItemAsync } from './zoteroDataLoading';
@@ -168,10 +169,10 @@ export function buildZoteroCitationLinkLabel(item: any, annotationLabels?: Recor
         const sourceLabel = getCompactItemDisplayName(getAnnotationSourceItem(item));
         const physical = annotationPageNumber(safeGetProperty(item, 'annotationPosition'));
         const pdf = physical != null || safeGetProperty(item, 'parentItem')?.isPDFAttachment?.();
-        const label = pdf
-            ? physical && annotationLabels?.[physical - 1]?.trim()
-            : String(safeGetProperty(item, 'annotationPageLabel') ?? '').trim();
-        const page = label && label !== '-' ? `, page ${label}` : physical ? `, PDF p.${physical}` : '';
+        const location = pdf
+            ? formatPdfPage(physical, physical ? annotationLabels?.[physical - 1] : undefined, 'prose')
+            : printedLabel(safeGetProperty(item, 'annotationPageLabel'));
+        const page = location ? `, ${pdf ? '' : 'page '}${location}` : '';
         return sourceLabel
             ? `Annotation in ${sourceLabel}${page}`
             : `Annotation${page}`;
@@ -226,12 +227,17 @@ export function parseZoteroCitationLinkPages(href: string): string | null {
 /**
  * Older note readers recognize an empty suffix or a single ", p." prefix.
  * Only emit the latter when every part of the PDF display is a printed
- * label or range. The URL always carries the physical pages.
+ * label or range. A numbering break inside a written range makes that
+ * range ambiguous. Separate list entries may use different numberings.
  */
-function pdfNoteSuffix(display: string): string {
-    const parts = display.split(', ');
-    if (!parts.every(part => /^p\.[^\s,()]+$/.test(part))) return '';
-    return `, p. ${parts.map(part => part.slice(2)).join(', ')}`;
+function printedNoteSuffix(parts: readonly PdfPagePart[], physicalPages: string): string {
+    if (!parts.length) return '';
+    const starts = new Set(physicalPages.split(', ').map(entry => Number(entry.split('-')[0])));
+    for (const [i, part] of parts.entries()) {
+        if (part.kind !== 'printed' || /[\s,()]/.test(part.text)) return '';
+        if (i > 0 && parts[i - 1].end + 1 === part.start && !starts.has(part.start)) return '';
+    }
+    return `, p. ${parts.map(part => part.text).join(', ')}`;
 }
 
 /**
@@ -248,22 +254,24 @@ export function buildZoteroCitationLinkHTML(
     locator?: Locator,
     navPage?: number,
     physicalPages?: string,
-    display?: string,
+    pdfParts?: readonly PdfPagePart[],
 ): string {
     const standalone = isStandaloneAttachment(item);
     // Both writers supply the original locator here. A numeric prefix alone
     // cannot establish a destination for a mixed or malformed page list.
-    const literal = standalone && item.isPDFAttachment?.() && physicalPages && normalizePhysicalPages(physicalPages) === null
-        ? physicalPages : undefined;
+    const normalized = physicalPages && normalizePhysicalPages(physicalPages);
+    const literal = standalone && item.isPDFAttachment?.() && normalized === null ? physicalPages : undefined;
     // A single label such as A-3 looks like a range to older readers. Record
     // the page explicitly so they never have to reverse the printed label.
-    const ambiguous = locator?.kind === 'page' && /[-–,]/.test(display ?? locator.value);
+    const ambiguous = pdfParts
+        ? pdfParts.some(part => /[-–,]/.test(part.text))
+        : locator?.kind === 'page' && /[-–,]/.test(locator.value);
     const uri = literal
         ? buildZoteroCitationLinkURI(item)
         : buildZoteroCitationLinkURI(item, navPage, physicalPages, ambiguous);
     const suffix = !standalone ? ''
         : literal ? `, p. ${unescapeAttr(literal)}`
-        : display !== undefined ? pdfNoteSuffix(display)
+        : pdfParts ? printedNoteSuffix(pdfParts, normalized ?? '')
         : externalFileLocatorSuffix(locator);
     return linkHtml(item, uri, suffix);
 }

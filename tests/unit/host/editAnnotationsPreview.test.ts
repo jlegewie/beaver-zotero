@@ -45,9 +45,9 @@ describe('EditAnnotationsPreview', () => {
             actionData: { edits: [{ annotation_refs: [preview], relocation }], annotation_previews: [preview] },
             status: 'pending',
         }));
-        expect(html).toContain(`Move → PDF p.${page}`);
-        expect(html).toContain(`title="PDF p.${page}"`);
-        expect(html).toContain(`>PDF p.${page}<`);
+        expect(html).toContain(`Move → PDF p. ${page}`);
+        expect(html).toContain(`title="PDF p. ${page}"`);
+        expect(html).toContain(`>PDF p. ${page}<`);
         expect(html).not.toMatch(/Page (?:-|old|PDF)/);
     });
 
@@ -70,9 +70,9 @@ describe('EditAnnotationsPreview', () => {
         const html = renderToStaticMarkup(React.createElement(EditAnnotationsPreview, {
             actionData: action.proposed_data, resultData: action.result_data, status: action.status,
         }));
-        expect(html).toContain('Move → page A-3');
-        expect(html).toContain('title="Page A-3"');
-        expect(html).not.toMatch(/Page (?:iv|native)|PDF p.7/);
+        expect(html).toContain('Move → p. A-3');
+        expect(html).toContain('title="p. A-3"');
+        expect(html).not.toMatch(/Page (?:iv|native)|PDF p. 7/);
     });
 
     it.each(['rejected', 'undone', 'applied'])('keeps normalized delete labels when %s', status => {
@@ -87,7 +87,7 @@ describe('EditAnnotationsPreview', () => {
             const html = renderToStaticMarkup(React.createElement(DeleteAnnotationsPreview, {
                 actionData: action.proposed_data, resultData: action.result_data, status: action.status,
             }));
-            expect(html).toContain(printed ? 'Page v' : 'PDF p.3');
+            expect(html).toContain(printed ? 'p. v' : 'PDF p. 3');
             expect(html).not.toContain('native');
         }
     });

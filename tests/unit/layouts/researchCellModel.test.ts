@@ -89,22 +89,43 @@ describe('cell tags', () => {
         expect(tagDefinition({ kind: 'stale', reason: 'question' }, { outcome: 'answered', provenance: 'user' } as Cell)).toBe('The question changed after your edit.');
     });
 
-    it('uses only matching stored labels when the host has none and labels are enabled', () => {
+    it('uses only matching stored labels when the host has none', () => {
         const evidence = { page: 1, cited_pages: [{ page_number: 2, page_label: 'ii' }] };
         expect(evidenceTagLabel(evidence, 0, 1)).toBe('p. ii');
-        expect(evidenceTagLabel(evidence, 0, 1, { pageLabel: '102' })).toBe('p. 102');
-        expect(evidenceTagLabel(evidence, 0, 1, { useLabels: false })).toBe('PDF p.2');
-        expect(evidenceTagLabel(evidence, 0, 1, { pageNumber: 3 })).toBe('PDF p.3');
+        expect(evidenceTagLabel(evidence, 0, 1, { display: 'p. 102' })).toBe('p. 102');
+        expect(evidenceTagLabel(evidence, 0, 1, { style: 'prose' })).toBe('page ii');
+        expect(evidenceTagLabel({ page: 2, cited_pages: [{ page_number: 3, page_label: null }] }, 0, 1)).toBe('PDF p. 3');
         expect(evidenceTagLabel(evidence, 0, 1, { kind: 'epub' })).toBe('Passage');
     });
 
+    it('displays the resolved pages for single targets and spans', () => {
+        const evidence = { page: 0, locator: 's1-s3', cited_pages: [
+            { page_number: 2, page_label: 'S50' }, { page_number: 1, page_label: null },
+        ] };
+        expect(evidenceTagLabel(evidence, 0, 1)).toBe('PDF p. 1, p. S50');
+        expect(evidenceTagLabel(evidence, 0, 1, { style: 'prose' })).toBe('PDF page 1, page S50');
+        for (const locator of ['s1', 's1.2-s1.3', 'page1']) {
+            expect(evidenceTagLabel({ page: 0, locator, cited_pages: [{ page_number: 1, page_label: null }] }, 0, 1)).toBe('PDF p. 1');
+        }
+        expect(evidenceTagLabel(evidence, 0, 1, { kind: 'epub' })).toBe('Passage');
+        expect(evidenceTagLabel(evidence, 0, 1, { kind: 'snapshot' })).toBe('Passage');
+    });
+
+    it.each(['s1,s3', 's3,s1'])('keeps gaps in the resolved pages of %s', locator => {
+        const evidence = { locator, page: locator === 's1,s3' ? 0 : 2, cited_pages: [
+            { page_number: 3, page_label: 'ii' }, { page_number: 1, page_label: 'i' },
+        ] };
+        expect(evidenceTagLabel(evidence, 0, 1)).toBe('p. i, p. ii');
+        expect(evidenceTagLabel(evidence, 0, 1, { style: 'prose' })).toBe('page i, page ii');
+    });
+
     it('labels a passage by its page, and passages without pages generically', () => {
-        expect(evidenceTagLabel({ page: 13 }, 0, 1)).toBe('PDF p.14');
-        expect(evidenceTagLabel({ page: 13 }, 0, 1, { pageLabel: 'xiv' })).toBe('p. xiv');
+        expect(evidenceTagLabel({ page: 13 }, 0, 1)).toBe('PDF p. 14');
+        expect(evidenceTagLabel({ page: 13 }, 0, 1, { display: 'p. xiv' })).toBe('p. xiv');
         expect(evidenceTagLabel({}, 0, 1, { kind: 'snapshot' })).toBe('Passage');
         expect(evidenceTagLabel({ page: 2 }, 1, 3, { kind: 'epub' })).toBe('Passage 2');
         // A page locator without `page`: the citation's page label.
-        expect(evidenceTagLabel({}, 0, 1, { pageLabel: '12' })).toBe('p. 12');
+        expect(evidenceTagLabel({ locator: 'page12' }, 0, 1, { kind: 'pdf', display: 'p. 12' })).toBe('p. 12');
     });
 });
 

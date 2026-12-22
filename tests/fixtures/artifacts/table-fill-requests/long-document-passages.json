@@ -3060,6 +3060,12 @@
                         "locator": "s41",
                         "quote": "We analysed 96 pupils.",
                         "page": 40,
+                        "cited_pages": [
+                            {
+                                "page_number": 41,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,
@@ -3089,6 +3095,12 @@
                         "locator": "s42",
                         "quote": "Schools were randomised.",
                         "page": 41,
+                        "cited_pages": [
+                            {
+                                "page_number": 42,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,
@@ -3118,6 +3130,12 @@
                         "locator": "s42",
                         "quote": "Schools were randomised.",
                         "page": 41,
+                        "cited_pages": [
+                            {
+                                "page_number": 42,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,

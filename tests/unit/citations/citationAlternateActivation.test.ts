@@ -180,7 +180,7 @@ describe('citation hover preview', () => {
 
         expect(tooltipText()).toContain('Beavers build dams.');
         expect(tooltipText()).toContain('PDF page 12');
-        expect(tooltipText()).toContain('Opens PDF on page 12');
+        expect(tooltipText()).toContain('Opens at PDF page 12');
     });
 
     it('swaps to the full reference while the modifier is held', () => {

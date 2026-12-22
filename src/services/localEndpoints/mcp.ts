@@ -1,3 +1,4 @@
+import { formatPdfPage } from '@beaver/agent-core/citations/pageDisplay';
 import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
 import { annotationPageLabels } from '../documentExtraction/pageLabels';
 import { captureInstanceOperation } from './operation';
@@ -319,7 +320,8 @@ const READ_ATTACHMENT_TOOL = {
         'Extracts and returns text from specified PDF pages or EPUB sections (or the first 30 if no range is given). ' +
         'The `attachment_id` must be obtained from another tool: use `search_by_topic` or `search_by_metadata` ' +
         '(which include attachment IDs in results), or call `get_item_details` with `include_attachments: true`. ' +
-        'PDF page arguments and <pageN> tags use 1-based physical pages. Use printed labels for citations when supplied, otherwise identify the PDF page. ' +
+        'For PDFs, “p. N” is the printed label. “PDF p. N”, page arguments and <pageN> tags use 1-based physical pages. ' +
+        'Cite the printed label when supplied, otherwise identify the PDF page. ' +
         'For long documents, read progressively by specifying page ranges. For EPUBs, page numbers mean 1-based section ordinals. ' +
         'Only PDF and EPUB attachments with `status: "available"` are supported.',
     inputSchema: {
@@ -1038,7 +1040,7 @@ export async function handleReadAttachment(args: any): Promise<any> {
         : startPage;
     const header = `Attachment: ${attachmentId} | Total pages: ${document.pageCount ?? 'unknown'} | Showing pages ${startPage}-${actualEnd}`;
     const pageTexts = requestedPages.map(p => {
-        const locator = isDom ? '' : p.printedLabel ? `Printed p.${p.printedLabel}\n` : `PDF p.${p.pageNumber}\n`;
+        const locator = isDom ? '' : `${formatPdfPage(p.pageNumber, p.printedLabel)}\n`;
         return `<page${p.pageNumber}>\n${locator}${p.markdown}\n</page${p.pageNumber}>`;
     });
 

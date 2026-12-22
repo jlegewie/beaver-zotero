@@ -521,8 +521,6 @@ export interface NoteWriterHost {
 export interface ConfigHost {
     /** Citation display format. */
     citationFormat(): 'author-year' | 'numeric';
-    /** Whether to render printed page labels instead of raw page numbers. */
-    usePageLabels(): boolean;
     /** Whether to expose development-only UI affordances. */
     isDevelopment(): boolean;
     /**

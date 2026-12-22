@@ -277,7 +277,7 @@ describe('formatted citations', () => {
             '(Ho et al. 2020)',
             '[Obesity and overweight]',
             '(Smith et al. 2021)',
-            '(interview.pdf, PDF p.2)',
+            '(interview.pdf, PDF p. 2)',
             '(Reading notes)',
         ]);
         expect(citations.webPages?.map(page => page.id)).toEqual(['web-BBBBBBBBBB']);

@@ -5,7 +5,6 @@ import {
     rowReference,
 } from "@beaver/agent-core/layouts/tableCitations";
 import type { ContentKind } from "@beaver/agent-core/types/citations";
-import { getHost } from "../../host";
 import { useCitationActivation } from "../../chat/Citation";
 import {
     AlertCircleIcon,
@@ -146,7 +145,7 @@ export function EvidenceTag({
     if (!citation)
         return (
             <span className="rt-tag rt-tag-page">
-                {evidenceTagLabel(evidence, index, count, { kind, useLabels: getHost().config?.usePageLabels() })}
+                {evidenceTagLabel(evidence, index, count, { kind })}
             </span>
         );
     return (
@@ -177,12 +176,7 @@ function CitedEvidenceTag({
     citation: NonNullable<ReturnType<typeof citationForEvidence>>;
 }): React.ReactElement {
     const { vm, activate } = useCitationActivation(citation);
-    const label = evidenceTagLabel(evidence, index, count, {
-        kind,
-        pageLabel: vm.pageLabels[0],
-        pageNumber: vm.pages[0],
-        useLabels: getHost().config?.usePageLabels(),
-    });
+    const label = evidenceTagLabel(evidence, index, count, { kind, display: vm.locatorDisplay });
     const hover = useHoverAnchor({
         slot: "card",
         variant: "card",
@@ -191,7 +185,7 @@ function CitedEvidenceTag({
             <EvidenceCard
                 row={row}
                 evidence={evidence}
-                label={label}
+                label={evidenceTagLabel(evidence, index, count, { kind, display: vm.pageReference, style: "prose" })}
                 kind={kind}
                 onOpen={activate}
             />
@@ -233,9 +227,6 @@ function EvidenceCard({
     onOpen(source: { ownerDocument: Document }): void;
 }): React.ReactElement {
     const work = rowReference(row)?.display_name;
-    const where = label.startsWith("p. ")
-        ? `Page ${label.slice(3)}`
-        : label;
     const quote = evidence.quote.replace(/\s+/g, " ").trim();
     const quoteRef = useRef<HTMLParagraphElement | null>(null);
     const [expanded, setExpanded] = useState(false);
@@ -251,7 +242,7 @@ function EvidenceCard({
         <div className="rt-card rt-evidence-card">
             <div className="rt-card-meta">
                 <Icon icon={FileIcon} size={12} />
-                <span>{[where, work].filter(Boolean).join(" · ")}</span>
+                <span>{[label, work].filter(Boolean).join(" · ")}</span>
             </div>
             {evidence.context ? (
                 <div className="rt-evidence-context">{evidence.context}</div>
@@ -317,7 +308,7 @@ export function EvidencePassage({
         </>
     );
     if (!citation)
-        return <div className="rt-passage">{body(evidenceTagLabel(evidence, index, count, { kind, useLabels: getHost().config?.usePageLabels() }))}</div>;
+        return <div className="rt-passage">{body(evidenceTagLabel(evidence, index, count, { kind }))}</div>;
     return (
         <CitedPassage citation={citation} evidence={evidence} index={index} count={count} kind={kind} body={body} />
     );
@@ -339,12 +330,7 @@ function CitedPassage({
     body(label: string): React.ReactNode;
 }): React.ReactElement {
     const { vm, activate } = useCitationActivation(citation);
-    const label = evidenceTagLabel(evidence, index, count, {
-        kind,
-        pageLabel: vm.pageLabels[0],
-        pageNumber: vm.pages[0],
-        useLabels: getHost().config?.usePageLabels(),
-    });
+    const label = evidenceTagLabel(evidence, index, count, { kind, display: vm.locatorDisplay });
     // Not a <button>, whose text cannot be selected: a click opens the
     // passage unless it ended selecting the quote.
     return (

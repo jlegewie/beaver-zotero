@@ -6,7 +6,7 @@ import {
     resolvePrintedPageLabels,
     resolveZoteroLocatorPageLabels,
 } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
-import { formatAnnotationPage, formatCitedPages, formatPrintedPage } from '@beaver/agent-ui/utils/pageLabels';
+import { formatAnnotationPage, formatCitedPages } from '@beaver/agent-ui/utils/pageLabels';
 import { formatPageRangesWithLabels } from '@beaver/agent-ui/utils/pageRanges';
 
 describe('labelsSpanPages and labelsBreakNumbering', () => {
@@ -107,30 +107,13 @@ describe('resolvePrintedPageLabels', () => {
     });
 });
 
-describe('formatPrintedPage', () => {
-    it('shows the printed label when the page has one', () => {
-        expect(formatPrintedPage(1, { 1: '1202' }))
-            .toEqual({ label: '1202', physical: 2, documentHasLabels: true });
-    });
-
-    it('marks a page without a label in a labelled document', () => {
-        expect(formatPrintedPage(0, { 1: '1202' }))
-            .toEqual({ label: null, physical: 1, documentHasLabels: true });
-    });
-
-    it('reports a document without labels as such', () => {
-        expect(formatPrintedPage(0, null)).toEqual({ label: null, physical: 1, documentHasLabels: false });
-        expect(formatPrintedPage(0, {})).toEqual({ label: null, physical: 1, documentHasLabels: false });
-    });
-});
-
 describe('formatAnnotationPage', () => {
     it('uses only printed labels for physical pages and supports older rows', () => {
         const row = { page_number: 2, page_label: 'iv' };
-        expect(formatAnnotationPage({ ...row, printed_page_label: '2' })).toBe('Page 2');
-        expect(formatAnnotationPage(row)).toBe('PDF p.2');
-        expect(formatAnnotationPage({ ...row, printed_page_label: '-' })).toBe('PDF p.2');
-        expect(formatAnnotationPage({ page_number: 2, page_label: '2' })).toBe('PDF p.2');
+        expect(formatAnnotationPage({ ...row, printed_page_label: '2' })).toBe('p. 2');
+        expect(formatAnnotationPage(row)).toBe('PDF p. 2');
+        expect(formatAnnotationPage({ ...row, printed_page_label: '-' })).toBe('PDF p. 2');
+        expect(formatAnnotationPage({ page_number: 2, page_label: '2' })).toBe('PDF p. 2');
         expect(formatAnnotationPage({ page_label: 'iv' })).toBe('Page iv');
         expect(formatAnnotationPage({})).toBe('');
     });
@@ -139,26 +122,22 @@ describe('formatAnnotationPage', () => {
 describe('formatCitedPages', () => {
     it('shows printed labels', () => {
         expect(formatCitedPages([3, 4], { 2: '1203', 3: '1204' })).toEqual({
-            locator: 'p.1203-1204',
+            locator: 'p. 1203-1204',
             reference: 'page 1203-1204',
         });
     });
 
     it('uses the distinct PDF form for an unlabelled page of a labelled document', () => {
         expect(formatCitedPages([1], { 1: '1202' })).toEqual({
-            locator: 'PDF p.1',
+            locator: 'PDF p. 1',
             reference: 'PDF page 1',
         });
-        expect(formatCitedPages([1, 2], { 1: '1202' }).locator).toBe('p.1202, PDF p.1');
+        expect(formatCitedPages([1, 2], { 1: '1202' }).locator).toBe('PDF p. 1, p. 1202');
     });
 
-    it('identifies physical numbers without labels or with labels turned off', () => {
-        expect(formatCitedPages([5, 6], null).locator).toBe('PDF p.5-6');
-        expect(formatCitedPages([2], { 1: '2' }).locator).toBe('p.2');
-        expect(formatCitedPages([5], { 4: '1205' }, false)).toEqual({
-            locator: 'PDF p.5',
-            reference: 'PDF page 5',
-        });
+    it('identifies physical numbers without labels and preserves equal labels', () => {
+        expect(formatCitedPages([5, 6], null).locator).toBe('PDF p. 5-6');
+        expect(formatCitedPages([2], { 1: '2' }).locator).toBe('p. 2');
     });
 
     it('returns empty strings without pages', () => {
@@ -176,7 +155,7 @@ describe('formatPageRangesWithLabels', () => {
         ['iv', 'v', 'iv-v'],
         ['S9', 'S10', 'S9-S10'],
     ])('checks printed numbering on adjacent pages (%s, %s)', (a, b, expected) => {
-        expect(formatCitedPages([3, 4], { 2: a, 3: b }).locator).toBe(`p.${expected}`);
+        expect(formatCitedPages([3, 4], { 2: a, 3: b }).locator).toBe(`p. ${expected.split(', ').join(', p. ')}`);
     });
 
     it('splits a range when a shared Roman and alphabetic label changes schemes', () => {

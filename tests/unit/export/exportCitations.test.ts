@@ -70,7 +70,7 @@ describe('formatExportCitations', () => {
             { id: 1, uris: ['http://zotero.org/users/1/items/AAAAAAAA'], itemData: { id: 1, title: 'Lib' }, locator: 'xii', label: 'page' },
             { id: 'beaver-external-W1', uris: ['https://openalex.org/W1'], itemData: { id: 'beaver-external-W1' } },
         ]);
-        expect(first.fallbackTexts).toEqual(['(ext-FILE0001, PDF p.2)']);
+        expect(first.fallbackTexts).toEqual(['(ext-FILE0001, PDF p. 2)']);
         expect(missing).toMatchObject({ html: '', items: [], fallbackTexts: [] });
         expect(note.fallbackTexts).toEqual(['(My note)']);
         expect(result.warnings).toEqual([expect.objectContaining({ code: 'unresolved_citations', count: 1 })]);

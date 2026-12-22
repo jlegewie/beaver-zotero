@@ -367,9 +367,8 @@ function tableSheet(columns: ExportColumn[], rows: Row[]): SheetSpec {
 function passageText(detail: ExportCellDetail): string {
     return detail.passages
         .map((p) => {
-            const page = p.pageLabel ? `p. ${p.pageLabel}: ` : p.page ? `PDF p.${p.page}: ` : "";
             const context = p.context ? `\n(${p.context})` : "";
-            return `${page}“${p.quote}”${context}`;
+            return `${p.locator ? p.locator + ": " : ""}“${p.quote}”${context}`;
         })
         .join("\n\n");
 }

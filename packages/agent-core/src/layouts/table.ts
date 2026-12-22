@@ -330,7 +330,7 @@ export interface Evidence {
     quote: string;
     /** 0-based page index for PDF boxes. */
     page?: number;
-    /** Optional printed labels keyed by 1-based physical PDF page. */
+    /** Cited physical PDF pages (1-based). A null label means the print is unknown. */
     cited_pages?: Array<{ page_number: number; page_label: string | null }>;
     /** `[left, top, right, bottom]` in PDF points, top-left origin. */
     boxes?: number[][];

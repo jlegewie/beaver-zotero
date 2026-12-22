@@ -80,8 +80,8 @@ it.each(['highlight', 'note'] as const)('displays only the printed label for a %
     const html = renderToStaticMarkup(React.createElement(CreateAnnotationsPreview, {
         kind, status: 'pending', actionData: action.proposed_data as any,
     }));
-    expect(html).toContain('Page A-3');
-    expect(html).not.toMatch(/native|declared|PDF p.3/);
+    expect(html).toContain('p. A-3');
+    expect(html).not.toMatch(/native|declared|PDF p. 3/);
 });
 
 it.each(['highlight', 'note'] as const)('shows the PDF page for a placeholder %s label', kind => {
@@ -92,7 +92,7 @@ it.each(['highlight', 'note'] as const)('shows the PDF page for a placeholder %s
             page_locations: [{ page_idx: 2, page_label: ' - ', boxes: [] }],
         }] } as any,
     }));
-    expect(html).toContain('PDF p.3');
+    expect(html).toContain('PDF p. 3');
     expect(html).not.toContain('Page -');
 });
 

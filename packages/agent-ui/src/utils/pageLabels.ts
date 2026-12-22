@@ -12,8 +12,10 @@
  * state and static rendering under an isolated store behaves identically.
  */
 
+import { explicitPageLabel, isSyntheticEpubSectionLabel } from './locationDisplay';
+import { formatPageRangesWithLabels } from './pageRanges';
 import type { AnnotationRowView } from '@beaver/agent-core/run-state/toolResultViews';
-import { formatNumberRanges, formatPageRangesWithLabels } from './pageRanges';
+import { formatPdfPage, formatPdfPageParts, pdfPageParts, printedLabel } from '@beaver/agent-core/citations/pageDisplay';
 
 /**
  * Sparse 0-based page index -> printed page label.
@@ -30,7 +32,7 @@ export type PageLabelMap = Record<number, string>;
  * about the document and must not stand in for real labels.
  */
 export function hasPageLabels(labels: PageLabelMap | null | undefined): labels is PageLabelMap {
-    return !!labels && Object.values(labels).some(label => typeof label === 'string' && label.trim() !== '');
+    return !!labels && Object.values(labels).some(label => printedLabel(label));
 }
 
 /**
@@ -41,93 +43,34 @@ export function resolvePageLabelFromLabels(
     pageLabels: PageLabelMap | null | undefined,
     pageNumber: number,
 ): string {
-    if (!hasPageLabels(pageLabels)) return String(pageNumber);
-    const pageIndex = pageNumber - 1;
-    const label = pageLabels[pageIndex];
-    if (label == null || label.trim() === '') return String(pageNumber);
-    return label;
+    return printedLabel(pageLabels?.[pageNumber - 1]) ?? String(pageNumber);
 }
 
-/** How one page displays: its printed label, or its physical position. */
-export interface PrintedPage {
-    /** Printed label, or null when the page has none. */
-    label: string | null;
-    /** 1-based physical page number. */
-    physical: number;
-    /** Whether any page of the document has a printed label. */
-    documentHasLabels: boolean;
+/** Render both chat styles from the same ordered runs. */
+export function formatCitedPages(pageNumbers: number[], labels: PageLabelMap | null | undefined) {
+    const parts = pdfPageParts(pageNumbers, labels);
+    return { locator: formatPdfPageParts(parts), reference: formatPdfPageParts(parts, 'prose') };
 }
 
-/** Describe a 0-based page against a document's printed labels. */
-export function formatPrintedPage(pageIndex: number, labels: PageLabelMap | null | undefined): PrintedPage {
-    const documentHasLabels = hasPageLabels(labels);
-    const raw = documentHasLabels ? labels[pageIndex] : undefined;
-    const label = typeof raw === 'string' && raw.trim() || null;
-    return { label, physical: pageIndex + 1, documentHasLabels };
+/** EPUB ordinals are navigation coordinates. Only explicit page markers display. */
+export function formatEpubPages(pages: number[], labels?: PageLabelMap | null) {
+    const pageLabels = pages.map(page => {
+        const label = explicitPageLabel(labels, page);
+        return isSyntheticEpubSectionLabel(label) ? '' : label;
+    });
+    const display = formatPageRangesWithLabels(pages.filter((_, i) => pageLabels[i]), pageLabels.filter(Boolean));
+    return {
+        pageLabels,
+        locator: display ? `p.${display}` : '',
+        reference: display ? `page ${display}` : '',
+    };
 }
 
-/** Display strings for the pages a citation cites. Empty strings when there are none. */
-export interface CitedPagesDisplay {
-    /** Inline locator, prefix included: "p.12", "p.12-14", "PDF p.5", "p.12, PDF p.5". */
-    locator: string;
-    /** Same pages for prose: "page 12", "PDF page 5", "page 12, PDF page 5". */
-    reference: string;
-}
-
-/**
- * Format the cited 1-based pages with printed labels.
- *
- * Every physical fallback is explicit, including when labels are turned off.
- */
-export function formatCitedPages(
-    pageNumbers: number[],
-    labels: PageLabelMap | null | undefined,
-    useLabels = true,
-    isPdf = true,
-): CitedPagesDisplay {
-    const pages = [...new Set(pageNumbers.filter(page => Number.isInteger(page) && page > 0))].sort((a, b) => a - b);
-    if (pages.length === 0) return { locator: '', reference: '' };
-    const physicalAll = formatNumberRanges(pages);
-    if (!useLabels || !hasPageLabels(labels)) {
-        const prefix = isPdf ? 'PDF ' : '';
-        return { locator: `${prefix}p.${physicalAll}`, reference: `${prefix}page ${physicalAll}` };
-    }
-
-    const labelled: number[] = [];
-    const labelledText: string[] = [];
-    const unlabelled: number[] = [];
-    for (const page of pages) {
-        const label = labels[page - 1];
-        if (typeof label !== 'string' || !label.trim()) {
-            unlabelled.push(page);
-        } else {
-            labelled.push(page);
-            labelledText.push(label.trim());
-        }
-    }
-
-    const labelledPart = formatPageRangesWithLabels(labelled, labelledText);
-    const unlabelledPart = formatNumberRanges(unlabelled);
-    const locator = [
-        labelledPart ? `p.${labelledPart}` : '',
-        unlabelledPart ? `PDF p.${unlabelledPart}` : '',
-    ].filter(Boolean).join(', ');
-    const reference = [
-        labelledPart ? `page ${labelledPart}` : '',
-        unlabelledPart ? `PDF page ${unlabelledPart}` : '',
-    ].filter(Boolean).join(', ');
-    return { locator, reference };
-}
-
-/** Older annotation rows only carried a display label. */
+/** Older annotation rows and EPUB markers may carry just a display label. */
 export function formatAnnotationPage(row: Pick<AnnotationRowView,
     'page_number' | 'printed_page_label' | 'page_label'
->): string {
-    const printed = typeof row.printed_page_label === 'string' && row.printed_page_label.trim();
-    if (printed && printed !== '-') return `Page ${printed}`;
-    if (row.page_number != null) {
-        return Number.isSafeInteger(row.page_number) && row.page_number > 0 ? `PDF p.${row.page_number}` : '';
-    }
-    const legacy = typeof row.page_label === 'string' && row.page_label.trim();
-    return legacy && legacy !== '-' ? `Page ${legacy}` : '';
+>, inline = false): string {
+    if (row.page_number != null) return formatPdfPage(row.page_number, row.printed_page_label);
+    const label = printedLabel(row.printed_page_label) ?? printedLabel(row.page_label);
+    return label ? `${inline ? 'page' : 'Page'} ${label}` : '';
 }

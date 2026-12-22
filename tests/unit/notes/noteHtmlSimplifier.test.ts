@@ -1235,6 +1235,9 @@ describe('expandToRawHtml', () => {
     });
 
     it.each<{ pages: string; labels: Record<number, string>; suffix: string }>([
+        { pages: '3, 4', labels: { 2: '12', 3: '20' }, suffix: ', p. 12, 20' },
+        { pages: '3-4', labels: { 2: '12', 3: '20' }, suffix: '' },
+        { pages: '3-4, 5', labels: { 2: '12', 3: '20', 4: '21' }, suffix: '' },
         { pages: '2, 4', labels: { 1: 'ii' }, suffix: '' },
         { pages: '2, 4', labels: { 3: 'iv' }, suffix: '' },
         { pages: '2-4', labels: { 1: 'ii', 3: 'iv' }, suffix: '' },
@@ -4351,6 +4354,16 @@ describe('translateLinkPageLabelToNumber', () => {
         expect(html).toContain('Report.pdf</a>)');
         const { simplified } = simplifyNoteHtml(wrap(`<p>${html}</p>`), 1, { 'u-ATTACH12': labels });
         expect(simplified).toContain('loc="page1-4"');
+    });
+
+    it('keeps the URL page for a repeated whole label that looks like a range', () => {
+        const maps = { 1: 'A-3', 2: 'A-3' };
+        const html = '(<a href="zotero://open/library/items/ATTACH11?page=3">Demo</a>, p. A-3)';
+        const { simplified, metadata } = simplifyNoteHtml(wrap(`<p>Before ${html}</p>`), 1, { 'u-ATTACH11': maps });
+        expect(simplified).toContain('loc="page3"');
+        const expected = html.replace('">Demo', '" rel="noopener noreferrer nofollow">Demo');
+        expect(expandToRawHtml(simplified.replace('Before', 'After'), metadata, 'new')).toContain(`After ${expected}`);
+        expect(translateLinkPageLabelToNumber({ locator: maps, declared: null }, 'A-3', 3)).toBe('3');
     });
 
     it('keeps a suffix that already names the page the link opens', () => {

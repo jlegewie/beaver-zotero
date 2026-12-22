@@ -25,12 +25,12 @@ function renderRow(variant: AnnotationRowVariant, legacyLabel?: string, printedL
 it.each(['compact', 'with-parent'] as const)('keeps the physical page visible in the %s row', variant => {
     const hint = 'Supporting information supplemental appendix';
     const html = renderRow(variant, hint);
-    expect(html).toContain('title="PDF p.4"');
+    expect(html).toContain('title="PDF p. 4"');
     const text = html.replace(/<[^>]+>/g, '');
     expect(text).not.toContain(hint);
-    expect(text).toMatch(/PDF p\.4$/);
-    expect(renderRow(variant, 'iv').replace(/<[^>]+>/g, '')).toMatch(/PDF p\.4$/);
-    expect(renderRow(variant, hint, '4').replace(/<[^>]+>/g, '')).toMatch(/Page 4$/);
+    expect(text).toMatch(/PDF p\. 4$/);
+    expect(renderRow(variant, 'iv').replace(/<[^>]+>/g, '')).toMatch(/PDF p\. 4$/);
+    expect(renderRow(variant, hint, '4').replace(/<[^>]+>/g, '')).toMatch(/p\. 4$/);
 });
 
 it.each(['compact', 'with-parent'] as const)('bounds a legacy %s badge and keeps the full tooltip', variant => {

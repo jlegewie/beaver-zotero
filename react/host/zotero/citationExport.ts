@@ -1,8 +1,8 @@
+import { pdfPageParts } from '@beaver/agent-core/citations/pageDisplay';
 import {
     citationPageLocator,
     firstPageNumber,
     formatCitationPages,
-    formatPdfPageDisplay,
     normalizePageRange,
     translatePageNumberToLabel,
 } from '../../../src/utils/pageLabelTranslation';
@@ -75,12 +75,12 @@ function renderCitation(request: CitationExportRequest): CitationExportRender | 
                 ? firstPageNumber(requestedPage)
                 : (pages.length > 0 ? Math.min(...pages) : undefined);
             const physicalPages = requestedPage ?? formatCitationPages(pages, null, { inclusiveRange });
-            const display = physicalPages && item.isPDFAttachment?.()
-                ? formatPdfPageDisplay(physicalPages, labels)
+            const pdfParts = physicalPages && item.isPDFAttachment?.()
+                ? pdfPageParts(physicalPages, labels)
                 : undefined;
             return { kind: 'html', html: buildZoteroCitationLinkHTML(item, page
                 ? { kind: 'page', value: page, raw: `page${page}` }
-                : undefined, navPage, physicalPages, display) };
+                : undefined, navPage, physicalPages, pdfParts) };
         }
         // The same rule note writes use: a page range or list the model wrote
         // is kept, translated to labels; a structural locator (a sentence,

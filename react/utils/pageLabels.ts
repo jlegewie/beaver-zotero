@@ -5,24 +5,13 @@
  * render-time maps so React/static rendering does not need to read mutable
  * cache state directly.
  *
- * Two conventions coexist in the codebase:
- * - Citation tag `page` attribute / model-provided page numbers: 1-based page numbers
- * - `getCitationPages()` return values: 1-based page numbers (page_idx + 1)
- *
- * The resolver functions translate physical page numbers to visible page
- * labels for display and Zotero note export.
- *
- * All callers resolve labels up-front (via the `preload*` functions) and pass
- * an explicit `PageLabelsByAttachmentId` map into the `*FromLabels` resolvers,
- * so no rendering path reads mutable cache state synchronously.
- *
  * Each preload names its label namespace (`documentExtraction/pageLabels`):
  * the chat shows printed labels; a Zotero note export writes locator labels.
  */
 
 import { makeRemoteFilePath } from '../../src/services/documentFileIdentity';
 import { getAttachmentFileStatus, isRemoteAccessAvailable } from '../../src/services/agentDataProvider/utils';
-import type { DocumentCacheMetadata, PageLabels } from '../../src/services/documentCache';
+import type { DocumentCacheMetadata } from '../../src/services/documentCache';
 import { loadPageLabelsForMetadata, printedPageLabelsFromMetadata, type PageLabelNamespace } from '../../src/services/documentExtraction/pageLabels';
 import type { Citation } from '@beaver/agent-core/types/citations';
 import { getBestPDFAttachmentAsync } from '../../src/utils/zoteroItemHelpers';
@@ -78,30 +67,6 @@ export async function getCitationPreloadFilePath(item: Zotero.Item): Promise<Pre
     }
 
     return null;
-}
-
-/**
- * Translate a page number string against an explicit page-label map.
- *
- * Only translates strings that are purely numeric page references (digits with
- * optional whitespace/range separators like "-", "–", ","). Non-page locators
- * such as "§3.2", "fn. 5", or "xii" are returned unchanged.
- */
-export function translatePageNumberToLabelFromLabels(
-    pageLabels: PageLabels | null | undefined,
-    pageStr: string,
-): string {
-    if (!hasPageLabels(pageLabels)) return pageStr;
-
-    if (!/^\s*\d[\d\s,\-–]*$/.test(pageStr)) return pageStr;
-
-    return pageStr.replace(/\d+/g, (numStr) => {
-        const pageIndex = parseInt(numStr, 10) - 1;
-        if (isNaN(pageIndex) || pageIndex < 0) return numStr;
-        const label = pageLabels[pageIndex];
-        if (label == null || label.trim() === '') return numStr;
-        return label;
-    });
 }
 
 /**

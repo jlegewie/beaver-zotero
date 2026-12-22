@@ -13,6 +13,7 @@
  * exclusively during expansion.
  */
 
+import { formatPdfPageParts, formatPdfPages, pdfPageParts, type PdfPagePart } from '@beaver/agent-core/citations/pageDisplay';
 import { noteCitationTagPattern } from './noteCitationTags';
 import {
     formatExternalFileCitationHTML,
@@ -89,7 +90,6 @@ import { isCurrentExtractionSchemaVersion, producibleExtractionSchemaVersions } 
 import {
     firstPageNumber,
     formatCitationPages,
-    formatPdfPageDisplay,
     normalizePageRange,
     citationPageLocator,
     translatePageNumberToLabel,
@@ -112,8 +112,8 @@ export { translatePageNumberToLabel } from './pageLabelTranslation';
 export interface ResolvedLocatorPage {
     /** Display page label stored as the citation's locator; may be a range. */
     label: string;
-    /** Full display locator for a plain PDF link. */
-    display?: string;
+    /** Printed and physical runs for a PDF link. */
+    pdfParts?: PdfPagePart[];
     /** First physical 1-based page, for links that navigate the reader. */
     page?: number;
     /** The physical pages behind `label` ("4", "4-7", "2, 9"), recorded in links. */
@@ -521,7 +521,7 @@ function resolvePageFromStructuredResult(
     return {
         label,
         ...(labelNamespace === 'printed' && {
-            display: formatPdfPageDisplay(physical, resolvePrintedPageLabels({
+            pdfParts: pdfPageParts(physical, resolvePrintedPageLabels({
                 pageCount: result.document.pageCount, derived: result.document.derivedPageLabels,
             })),
         }),
@@ -789,7 +789,7 @@ interface SimplifiedCitationAttrs {
     navPage?: number;
     /** All physical pages behind a resolved label, recorded in link citations. */
     navPages?: string;
-    linkDisplay?: string;
+    linkParts?: PdfPagePart[];
     /**
      * Locator a native citation stores for a resolved structural locator
      * (`ResolvedLocatorPage.locator`); absent when it cites no labelled page.
@@ -809,7 +809,7 @@ interface SimplifiedCitationAttrs {
 function resolveLocatorPageAttr(
     ref: CitationRef,
     resolvedLocatorPages?: ResolvedLocatorPages,
-): { page?: string; pageIsResolvedLabel?: boolean; navPage?: number; navPages?: string; linkDisplay?: string; citationPage?: string } {
+): { page?: string; pageIsResolvedLabel?: boolean; navPage?: number; navPages?: string; linkParts?: PdfPagePart[]; citationPage?: string } {
     const page = getPageLocator(ref);
     if (page) return { page };
 
@@ -821,7 +821,7 @@ function resolveLocatorPageAttr(
                 pageIsResolvedLabel: true,
                 navPage: resolved.page,
                 navPages: resolved.pages,
-                linkDisplay: resolved.display,
+                linkParts: resolved.pdfParts,
                 citationPage: resolved.locator,
             };
         }
@@ -920,7 +920,7 @@ function buildCitation({
     pageIsResolvedLabel,
     navPage,
     navPages,
-    linkDisplay,
+    linkParts,
     citationPage,
     loc,
     attrName = 'item_id',
@@ -968,8 +968,8 @@ function buildCitation({
         const linkPage = navPage ?? firstPageNumber(physicalPages);
         return buildZoteroCitationLinkHTML(item, displayPage
             ? { kind: 'page', value: displayPage, raw: `page${displayPage}` }
-            : undefined, linkPage, physicalPages, linkDisplay ?? (
-                physicalPages && item.isPDFAttachment?.() ? formatPdfPageDisplay(physicalPages, labels) : undefined
+            : undefined, linkPage, physicalPages, linkParts ?? (
+                physicalPages && item.isPDFAttachment?.() ? pdfPageParts(physicalPages, labels) : undefined
             ));
     }
     // Only a PDF page is a printed page. For other attachments a page locator
@@ -1210,9 +1210,11 @@ export function expandNoteCitationTags(
                     throw new Error(`External file ext-${fileRef.ext_key} was not preloaded for note expansion.`);
                 }
                 const resolved = resolvedLocatorPages?.[requestedCitationKey(fileRef)];
-                const display = resolved?.display ?? (file.isPdf && fileRef.loc?.kind === 'page'
-                    ? formatPdfPageDisplay(unescapeAttr(fileRef.loc.value), file.printedLabels)
-                    : undefined);
+                const display = resolved?.pdfParts
+                    ? formatPdfPageParts(resolved.pdfParts)
+                    : file.isPdf && fileRef.loc?.kind === 'page'
+                        ? formatPdfPages(unescapeAttr(fileRef.loc.value), file.printedLabels)
+                        : undefined;
                 return formatExternalFileCitationHTML(
                     file.filename,
                     display ? `, ${display}` : resolved ? `, p. ${resolved.label}` : externalFileLocatorSuffix(fileRef.loc),

@@ -1,6 +1,6 @@
 import type { PageLabels } from '../services/documentCache';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { labelsBreakNumbering, labelsSpanPages } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
+import { labelsBreakNumbering } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
 
 /**
  * Translate a page number string (1-based, as humans see it) to its display
@@ -255,6 +255,8 @@ export function translateLinkPageLabelToNumber(
     const declared = declaredReadbackLabels(pageLabels);
     const locator = locatorReadbackLabels(pageLabels);
     if (linkPage) {
+        // A repeated whole label such as A-3 is ambiguous without the URL.
+        if (locator?.[linkPage - 1] === locStr || declared?.[linkPage - 1] === locStr) return String(linkPage);
         for (const physicalFallback of [false, true]) {
             for (const labels of [locator, declared]) {
                 const translated = tryTranslatePageLabelToNumber(labels, locStr, { physicalFallback });
@@ -277,29 +279,6 @@ export function normalizePageRange(page: string): string {
 }
 
 /**
- * Page suffix for plain-text PDF references. A written range can be arbitrarily
- * large. Stop at the first missing or discontinuous label, so the work is
- * bounded by the available labels, even for an untrusted range.
- */
-export function formatPdfPageDisplay(pages: string, printed?: PageLabels | null): string {
-    const normalized = normalizePageRange(pages);
-    if (!/^\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*$/.test(normalized)) return `p. ${pages}`;
-    return normalized.split(/\s*,\s*/).map(part => {
-        const [first, last = first] = part.split(/\s*-\s*/).map(Number);
-        const start = printed?.[first - 1]?.trim();
-        const end = printed?.[last - 1]?.trim();
-        if (start && first === last) return `p.${start}`;
-        if (start && end && Number.isSafeInteger(last) && last > first && labelsSpanPages(start, end, last - first)) {
-            for (let page = first + 1; page < last; page++) {
-                if (!labelsSpanPages(start, printed?.[page - 1], page - first)) return `PDF p.${part}`;
-            }
-            return `p.${start}-${end}`;
-        }
-        return `PDF p.${part}`;
-    }).join(', ');
-}
-
-/**
  * First physical 1-based page in a page locator ("12", "12-15", "3, 7"), or
  * undefined when the locator is not a physical page number ("xii", "§3.2").
  *
@@ -310,7 +289,7 @@ export function firstPageNumber(pageStr: string | null | undefined): number | un
     const match = pageStr?.match(/^\s*(\d+)/);
     if (!match) return undefined;
     const page = parseInt(match[1], 10);
-    return page > 0 ? page : undefined;
+    return Number.isSafeInteger(page) && page > 0 ? page : undefined;
 }
 
 /** Format distinct physical pages as compact ranges, using display labels when available. */

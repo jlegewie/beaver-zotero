@@ -221,14 +221,14 @@ describe('locator resolution by id scheme', () => {
         getResult.mockResolvedValue(printed());
         attachment.fileExistsCached = () => true;
         const opens = await preloadStructuralLocatorPages('<citation id="1-ATTACH12" loc="s1.2"/>');
-        expect(opens.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', display: 'p.3', page: 1, pages: '1', locator: '3' });
+        expect(opens.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', pdfParts: [{ kind: 'printed', text: '3', start: 1, end: 1 }], page: 1, pages: '1', locator: '3' });
 
         // A select link records physical pages in its fragment.
         getResult.mockResolvedValue(printed());
         attachment.fileExistsCached = () => false;
         const select = await preloadStructuralLocatorPages('<citation id="1-ATTACH12" loc="s1.2"/>');
         // A native citation of the same passage would still cite the printed page.
-        expect(select.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', display: 'p.3', page: 1, pages: '1', locator: '3' });
+        expect(select.pages['zotero:1-ATTACH12:s1.2']).toEqual({ label: '3', pdfParts: [{ kind: 'printed', text: '3', start: 1, end: 1 }], page: 1, pages: '1', locator: '3' });
     });
 
     it('resolves a remote-only attachment\'s current-version locator from the remote cache key', async () => {

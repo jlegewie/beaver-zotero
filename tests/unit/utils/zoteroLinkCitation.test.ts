@@ -120,7 +120,7 @@ describe('zoteroLinkCitation', () => {
 
         expect(buildZoteroCitationLinkLabel(annotation)).toBe('Annotation in Standalone PDF, page 3');
         const pdf = { ...annotation, parentID: 42, annotationPosition: JSON.stringify({ pageIndex: 4 }) } as any;
-        expect(buildAnnotationLinkHTML(pdf)).toContain('Annotation in Standalone PDF, PDF p.5');
+        expect(buildAnnotationLinkHTML(pdf)).toContain('Annotation in Standalone PDF, PDF page 5');
         expect(buildAnnotationLinkHTML(pdf, { 42: { 4: 'v' } })).toContain('Annotation in Standalone PDF, page v');
         expect(buildAnnotationLinkHTML(pdf)).toContain('ATTACH12?annotation=ANNOT123');
         annotation.annotationPageLabel = ' - ';

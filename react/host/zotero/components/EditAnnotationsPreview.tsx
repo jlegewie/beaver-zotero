@@ -119,8 +119,8 @@ function relocationPageDisplay(
             page_number: index == null ? null : index + 1,
             printed_page_label: snapshot?.destination_printed_page_label,
         })
-        : formatAnnotationPage({ page_label: relocation.page_label ?? undefined });
-    return (inline ? page.replace(/^Page /, 'page ') : page) || null;
+        : formatAnnotationPage({ page_label: relocation.page_label ?? undefined }, inline);
+    return page || null;
 }
 
 /**

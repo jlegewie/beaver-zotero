@@ -22,6 +22,7 @@ import { attachmentDocumentType } from "../../src/utils/attachmentFiles";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
 import { safeAttachmentFilename } from "../../src/utils/attachmentFiles";
 import { truncateText } from "@beaver/agent-ui/utils/stringUtils";
+import { formatPdfPages } from "@beaver/agent-core/citations/pageDisplay";
 import { formatNumberRanges } from "@beaver/agent-ui/utils/pageRanges";
 import { EXTERNAL_LIBRARY_ID } from "../../src/services/externalFiles";
 import {
@@ -258,6 +259,8 @@ export interface RowSpec {
      */
     headline: "self" | "parent";
     locationLabel?: string | null;
+    /** Physical pages, formatted after hydration identifies the document kind. */
+    pages?: number[];
     status?: "ok" | "error";
     /** Explicit parent reference (read_note carries it in the summary). */
     parentRefOverride?: ZoteroItemReference | null;
@@ -311,7 +314,8 @@ function selfRow(base: RowBase, item: Zotero.Item, parent: Zotero.Item | null): 
  * rather than being dropped.
  */
 async function hydrateRow(spec: RowSpec): Promise<ItemListRow> {
-    const { ref, headline, locationLabel = null, status = "ok" } = spec;
+    const { ref, headline, pages, status = "ok" } = spec;
+    const locationLabel = pages?.length ? `Page ${formatNumberRanges(pages)}` : spec.locationLabel ?? null;
     const item = await loadItem(ref);
 
     if (!item) {
@@ -337,7 +341,7 @@ async function hydrateRow(spec: RowSpec): Promise<ItemListRow> {
         library_id: ref.library_id,
         zotero_key: ref.zotero_key,
         library_ref: ref.library_ref,
-        location_label: locationLabel,
+        location_label: pages?.length && deriveContentKind(item) === "pdf" ? formatPdfPages(pages) : locationLabel,
         status,
     };
 
@@ -387,16 +391,7 @@ async function hydrateRows(specs: RowSpec[]): Promise<ItemListRow[]> {
 // Per-attachment aggregation (pure — mirrors the legacy *ResultView grouping)
 // ===========================================================================
 
-/** Right-aligned page locator label ("Page 1-3, 5"); undefined when no pages. */
-function pageLabel(pages: number[]): string | undefined {
-    if (pages.length === 0) return undefined;
-    return `Page ${formatNumberRanges(pages, ", ")}`;
-}
-
-/**
- * Group page-bearing references by attachment, preserving first-seen order, and
- * build a parent-centric (P) row spec per attachment with a "Page …" label.
- */
+/** Group page references by attachment, preserving first-seen order. */
 function pageRowSpecs(
     refs: ZoteroItemReference[],
     pageOf: (ref: any) => number | undefined,
@@ -421,7 +416,7 @@ function pageRowSpecs(
     }
     return order.map((key) => {
         const { ref, pages } = grouped.get(key)!;
-        return { ref, headline: "parent" as const, locationLabel: pageLabel(pages) ?? null };
+        return { ref, headline: "parent" as const, pages };
     });
 }
 

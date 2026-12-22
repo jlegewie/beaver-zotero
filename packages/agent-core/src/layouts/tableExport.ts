@@ -10,8 +10,9 @@
  * them for a writer that has room for them (the workbook's Evidence sheet).
  */
 
+import { formatPdfPages } from "../citations/pageDisplay";
 import { itemLinkExportHref } from "../identity/itemLinks";
-import { citationForEvidence, rowReference } from "./tableCitations";
+import { evidencePdfPages, hasPdfPages, rowReference } from "./tableCitations";
 import {
     cellValueText,
     IDENTIFIER_COLUMN_ID,
@@ -183,10 +184,8 @@ export function exportValueText(value: ExportValue): string {
 /** One cited passage, ready to print. */
 export interface ExportPassage {
     quote: string;
-    /** 1-based page, when the passage names one. */
-    page?: number;
-    /** Printed label for that physical PDF page, when known. */
-    pageLabel?: string;
+    /** Compact PDF locator for the cited passage. */
+    locator?: string;
     /** The caption and header rows of the table the quote sits in. */
     context?: string;
 }
@@ -216,16 +215,11 @@ export function exportCellDetails(
             if (cell?.outcome !== "answered" && cell?.outcome !== "not_reported") continue;
             const reasoning = cell.reasoning?.trim() || undefined;
             const passages = (cell.evidence ?? []).map((evidence) => {
-                // A locator alone can also name an EPUB section. Only infer
-                // its PDF page when the evidence includes PDF page metadata.
-                const page = evidence.page != null
-                    ? evidence.page + 1
-                    : evidence.cited_pages && citationForEvidence(row, evidence, { omitId: true })?.pages?.[0];
-                const pageLabel = evidence.cited_pages?.find(p => p.page_number === page)?.page_label?.trim();
+                const pdf = hasPdfPages(evidence) ? evidencePdfPages(evidence) : undefined;
+                const locator = pdf && formatPdfPages(pdf.pages, pdf.labels);
                 return {
                     quote: evidence.quote,
-                    ...(page && { page }),
-                    ...(pageLabel && { pageLabel }),
+                    ...(locator && { locator }),
                     ...(evidence.context && { context: evidence.context }),
                 };
             });

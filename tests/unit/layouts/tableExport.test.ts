@@ -135,10 +135,10 @@ describe("toCsv", () => {
 });
 
 describe("exportCellDetails", () => {
-    it("lists question cells with reasoning or passages, with 1-based pages", () => {
+    it("lists question cells with reasoning or passages and their PDF locators", () => {
         const details = exportCellDetails(spec);
         expect(details.map((d) => [d.row.id, d.column.id, d.reasoning, d.passages])).toEqual([
-            ["a", "design", "Randomised assignment.", [{ quote: "We randomised schools.", page: 3 }]],
+            ["a", "design", "Randomised assignment.", [{ quote: "We randomised schools.", locator: "PDF p. 3" }]],
             ["b", "design", "No design is described.", []],
         ]);
     });
@@ -190,7 +190,7 @@ describe("writeXlsx", () => {
         expect(strings).toContain("=Finding");
         expect(strings).toContain("Stops rise, &quot;sharply&quot;");
         expect(strings).not.toContain("citation");
-        expect(strings).toContain("PDF p.3: “We randomised schools.”");
+        expect(strings).toContain("PDF p. 3: “We randomised schools.”");
         expect(strings).toContain("RCT: Randomised.");
         expect(strings).toContain("2026-11-05");
     });
@@ -199,19 +199,26 @@ describe("writeXlsx", () => {
         const table = structuredClone(spec);
         const design = table.rows[0].cells.design;
         if (design.outcome !== "answered") throw new Error("Expected an answered cell");
-        const cited_pages = [{ page_number: 2, page_label: "2" }, { page_number: 3, page_label: " iv " }];
         design.evidence = [
-            { document: "u-DOC00001", locator: "s3.1", page: 2, quote: "Printed", cited_pages },
-            { document: "u-DOC00001", locator: "s4.1", page: 3, quote: "Missing", cited_pages },
-            { document: "u-DOC00001", locator: "s2.1", quote: "Equal", cited_pages },
+            { document: "u-DOC00001", locator: "s3.1", page: 2, quote: "Printed", cited_pages: [{ page_number: 3, page_label: " iv " }] },
+            { document: "u-DOC00001", locator: "s4.1", page: 3, quote: "Missing", cited_pages: [{ page_number: 4, page_label: null }] },
+            { document: "u-DOC00001", locator: "s2.1", quote: "Equal", cited_pages: [{ page_number: 2, page_label: "2" }] },
+            { document: "u-DOC00001", locator: "s3,s1", page: 2, quote: "List", cited_pages: [
+                { page_number: 3, page_label: "S51" }, { page_number: 1, page_label: null },
+            ] },
             { document: "u-DOC00002", locator: "s5.1", quote: "Section" },
+            { document: "u-DOC00001", locator: "s1-s3", page: 0, quote: "Span", cited_pages: [
+                { page_number: 1, page_label: null }, { page_number: 2, page_label: "S50" },
+            ] },
         ];
         const { read } = await open((await writeXlsx({ spec: table })).bytes);
         const strings = await read("xl/sharedStrings.xml");
+        expect(strings).toContain("PDF p. 1, p. S50: “Span”");
+        expect(strings).toContain("PDF p. 1, p. S51: “List”");
         expect(strings).toContain("p. iv: “Printed”");
-        expect(strings).toContain("PDF p.4: “Missing”");
+        expect(strings).toContain("PDF p. 4: “Missing”");
         expect(strings).toContain("p. 2: “Equal”");
-        expect(strings).not.toContain("PDF p.5: “Section”");
+        expect(strings).not.toContain("PDF p. 5: “Section”");
     });
 
     it("colours a category cell by its option and omits the evidence sheet when nothing is cited", async () => {
