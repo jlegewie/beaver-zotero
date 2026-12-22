@@ -1,4 +1,5 @@
 vi.mock('../../src/services/instanceLocalEndpoints', () => ({ InstanceLocalEndpoints: class { start() {} dispose() {} } }));
+import { JSDOM } from 'jsdom';
 import { BeaverInstance } from '../../src/runtime/instance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,7 +29,6 @@ const {
 
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: mockRegisterChatPanel,
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: mockRegisterShortcuts,
@@ -167,10 +167,6 @@ function setupGlobals() {
             addObserver: vi.fn(),
             removeObserver: vi.fn(),
         },
-        wm: {
-            addListener: vi.fn(),
-            removeListener: vi.fn(),
-        },
     };
 
     (globalThis as any).Cc = {
@@ -218,6 +214,7 @@ function setupGlobals() {
     };
 
     Object.assign(globalThis.Zotero, {
+        platformMajorVersion: 153,
         getMainWindows: vi.fn(() => []),
         getMainWindow: vi.fn(() => null),
         logError: vi.fn(),
@@ -302,11 +299,15 @@ describe('hooks auth lock shutdown cleanup', () => {
         vi.useRealTimers();
     });
 
-    it('completes essential startup', async () => {
+    function prepareStartup(testConnection = vi.fn().mockResolvedValue(undefined)) {
         (globalThis as any).Services.startup.shuttingDown = false;
-        const testConnection = vi.fn().mockResolvedValue(undefined);
         (Zotero as any).DBConnection = vi.fn(function () { return { test: testConnection }; });
         (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
+        return testConnection;
+    }
+
+    it('completes essential startup', async () => {
+        const testConnection = prepareStartup();
         const hooks = await loadHooks();
         await hooks.onStartup();
         expect(testConnection).toHaveBeenCalledOnce();
@@ -318,71 +319,94 @@ describe('hooks auth lock shutdown cleanup', () => {
         expect(prefs.clearPref).toHaveBeenCalledWith('backgroundProcessingContinuous');
     });
 
-    describe('main windows opened after startup', () => {
-        async function startWatching() {
-            (globalThis as any).Services.startup.shuttingDown = false;
-            (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
-            (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
-            const hooks = await loadHooks();
-            await hooks.onStartup();
-            const listener = vi.mocked((globalThis as any).Services.wm.addListener).mock.calls[0]?.[0];
-            expect(listener).toBeDefined();
-            return { hooks, listener };
-        }
+    function startupWindow(readyState: DocumentReadyState = 'complete') {
+        const win = new JSDOM().window;
+        Object.defineProperty(win.document, 'readyState', { value: readyState, configurable: true });
+        const ZoteroPane = Zotero.platformMajorVersion >= 153 ? { libraryViews: [] } : {};
+        return Object.assign(win, { ZoteroPane }) as unknown as _ZoteroTypes.MainWindow;
+    }
 
-        function openWindow(listener: any, pane: Record<string, unknown>) {
-            let onLoad: (() => void) | undefined;
-            const win: any = {
-                EventTarget,
-                closed: false,
-                location: { href: 'chrome://zotero/content/zoteroPane.xhtml' },
-                document: { getElementById: vi.fn(() => null), querySelector: vi.fn(() => null) },
-                ZoteroPane: pane,
-                addEventListener: vi.fn((type: string, handler: () => void) => { if (type === 'load') onLoad = handler; }),
-                removeEventListener: vi.fn(),
-            };
-            listener.onOpenWindow({ docShell: { domWindow: win } });
-            return { win, load: () => onLoad?.() };
-        }
+    function finishWindowLoad(win: Window) {
+        Object.defineProperty(win.document, 'readyState', { value: 'complete' });
+        win.dispatchEvent(new win.document.defaultView!.Event('load'));
+    }
 
-        it('attaches a Zotero 11 window that opens without a library view, once Zotero has set it up', async () => {
-            const { listener } = await startWatching();
-            let paneLoaded!: () => void;
-            const { win, load } = openWindow(listener, {
-                libraryViews: [],
-                loadedPromise: new Promise<void>(resolve => { paneLoaded = resolve; }),
-            });
-            load();
-            await Promise.resolve();
-            expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
-            paneLoaded();
-            await vi.waitFor(() => expect((globalThis as any).addon.runtime.getWindow(win)).toBeDefined());
-        });
+    it('picks up a reader-only window opened during startup once services are ready', async () => {
+        const hooks = await loadHooks();
+        const win = startupWindow();
+        prepareStartup(vi.fn(async () => {
+            vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+            await hooks.onMainWindowLoad(win);
+            expect(mockRegisterChatPanel).not.toHaveBeenCalled();
+        }));
 
-        it('leaves Zotero 7–10 windows to Zotero\'s own load notification', async () => {
-            const { listener } = await startWatching();
-            const { win, load } = openWindow(listener, { loadedPromise: Promise.resolve() });
-            load();
-            await new Promise(resolve => setTimeout(resolve, 0));
-            expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
-        });
+        await hooks.onStartup();
 
-        it('stops attaching windows once Beaver shuts down', async () => {
-            const { hooks, listener } = await startWatching();
-            const { win, load } = openWindow(listener, { libraryViews: [], loadedPromise: Promise.resolve() });
-            (globalThis as any).Services.startup.shuttingDown = true;
-            await hooks.onShutdown();
-            expect((globalThis as any).Services.wm.removeListener).toHaveBeenCalledWith(listener);
-            load();
-            await new Promise(resolve => setTimeout(resolve, 0));
-            expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
-        });
+        expect(mockRegisterChatPanel).toHaveBeenCalledOnce();
+    });
+
+    it('mounts a Zotero 10 window that finishes loading without a plugin hook during startup', async () => {
+        prepareStartup();
+        Object.assign(Zotero, { platformMajorVersion: 140 });
+        const hooks = await loadHooks();
+        const win = startupWindow('interactive');
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+        await hooks.onStartup();
+        expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
+
+        finishWindowLoad(win);
+        await vi.waitFor(() => expect(mockRegisterChatPanel).toHaveBeenCalledOnce());
+    });
+
+    it('waits for the Zotero 11 hook after window load and mounts once on overlapping hooks', async () => {
+        prepareStartup();
+        const hooks = await loadHooks();
+        const win = startupWindow('loading');
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+        await hooks.onStartup();
+        expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
+
+        finishWindowLoad(win);
+        expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
+        await Promise.all([hooks.onMainWindowLoad(win), hooks.onMainWindowLoad(win)]);
+
+        expect(mockRegisterChatPanel).toHaveBeenCalledOnce();
+    });
+
+    it('does not mount a window that unloads while its load hook is waiting for the UI', async () => {
+        prepareStartup();
+        const hooks = await loadHooks();
+        await hooks.onStartup();
+        const win = startupWindow();
+
+        const loading = hooks.onMainWindowLoad(win);
+        await hooks.onMainWindowUnload(win);
+        await loading;
+
+        expect(mockRegisterChatPanel).not.toHaveBeenCalled();
+        expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
+    });
+
+    it('ignores windows opening as the plugin shuts down', async () => {
+        prepareStartup();
+        Object.assign(Zotero, { platformMajorVersion: 140 });
+        const hooks = await loadHooks();
+        const pending = startupWindow('interactive');
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([pending]);
+        await hooks.onStartup();
+        const win = startupWindow();
+
+        const shutdown = hooks.onShutdown();
+        finishWindowLoad(pending);
+        await hooks.onMainWindowLoad(win);
+        await shutdown;
+
+        expect((globalThis as any).addon.runtime.getWindow(pending)).toBeUndefined();
+        expect(mockRegisterChatPanel).not.toHaveBeenCalled();
     });
 
     it('holds the quit until running table fills have flushed, and disposes the account after', async () => {
-        (globalThis as any).Services.startup.shuttingDown = false;
-        (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
-        (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
+        prepareStartup();
         const addBlocker = vi.fn();
         (globalThis as any).ChromeUtils = {
             importESModule: vi.fn(() => ({ AsyncShutdown: { appShutdownConfirmed: { addBlocker, removeBlocker: vi.fn() } } })),

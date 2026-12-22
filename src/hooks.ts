@@ -122,7 +122,10 @@ function disposePdfRecovery(): void {
     try { recovery?.dispose(); } catch (error) { ztoolkit.log(`disposePdfRecovery: ${error}`); }
 }
 
+let acceptingMainWindows = false;
+
 function stopLocalIngress(): void {
+    acceptingMainWindows = false;
     const endpoints = addon.localEndpoints;
     addon.localEndpoints = undefined;
     try { endpoints?.dispose(); } catch (error) { ztoolkit.log(`disposeLocalEndpoints: ${error}`); }
@@ -525,14 +528,22 @@ async function onStartup() {
             image: rootURI + 'content/icons/beaver@0.5x.png',
         });
 
-        // -------- Load UI for all windows --------
-        watchMainWindows();
-        const mainWindows = Zotero.getMainWindows();
-        if (mainWindows.length > 0) {
-            await Promise.all(
-                mainWindows.map((win) => onMainWindowLoad(win)),
-            );
-        }
+        // Pick up windows that opened while the database and services started.
+        if (Zotero.__beaverShuttingDown || instanceDisposal) return;
+        acceptingMainWindows = true;
+        await Promise.all(Zotero.getMainWindows().map(win => {
+            if (win.closed) return;
+            if (win.document.readyState === "complete") return onMainWindowLoad(win);
+
+            // Zotero 7–10 start watching for new windows only after plugin
+            // startup, so these windows can miss their hook. Zotero 11 calls
+            // it when the pane is ready, after the window's load event.
+            if (Zotero.platformMajorVersion < 153) {
+                win.addEventListener("load", () => {
+                    void onMainWindowLoad(win).catch(Zotero.logError);
+                }, { once: true });
+            }
+        }));
     } catch (error) {
         await disposeAccountServices();
         // If startup fails after opening the DB, close it immediately
@@ -590,21 +601,9 @@ function onStandaloneWindowUnload(win: Window): void {
 }
 
 async function onMainWindowLoad(win: Window): Promise<void> {
-    // Zotero 11 calls this again for a window Beaver attached at startup
-    // without a library view, once its first one loads. The renderer adds the
-    // library sidebar itself when that view's tab is selected.
-    if (win.closed || addon.runtime.getWindow(win)) return;
+    // Zotero 11 calls this before it creates any library views.
+    if (!acceptingMainWindows || win.closed || addon.runtime.getWindow(win)) return;
     const runtime = addon.runtime.attachWindow(win);
-
-    // Zotero 11 reports main windows to plugins by their library views: a
-    // window without a loaded one never reports its unload. Follow the
-    // window's own unload as well; the second call is a no-op. Earlier
-    // versions report every main window's close themselves.
-    if (Array.isArray((win as any).ZoteroPane?.libraryViews)) {
-        const onWindowUnload = () => { void onMainWindowUnload(win, { windowUnloading: true }); };
-        win.addEventListener("unload", onWindowUnload);
-        addon.runtime.addWindowCleanup(runtime, () => win.removeEventListener("unload", onWindowUnload));
-    }
 
     // Create ztoolkit for every window
     addon.data.ztoolkit = createZToolkit();
@@ -625,7 +624,7 @@ async function onMainWindowLoad(win: Window): Promise<void> {
         Zotero.uiReadyPromise,
     ]);
 
-    if (runtime.status === 'closing' || addon.runtime.getWindow(win) !== runtime) return;
+    if (!acceptingMainWindows || runtime.status === 'closing' || addon.runtime.getWindow(win) !== runtime) return;
     if (win.closed) {
         addon.runtime.detachWindow(win);
         return;
@@ -655,81 +654,11 @@ async function onMainWindowLoad(win: Window): Promise<void> {
     ztoolkit.log("Styles loaded for window");
 }
 
-const MAIN_WINDOW_URL = "chrome://zotero/content/zoteroPane.xhtml";
-type WindowMediatorListener = { onOpenWindow(xulWindow: any): void; onCloseWindow(xulWindow: any): void };
-let mainWindowListener: WindowMediatorListener | null = null;
-
 /**
- * Attach to main windows as they open. Zotero 11 reports a main window to
- * plugins only once a library view in it has loaded, so a window opened on a
- * reader (a tab moved to a new window) would otherwise have no Beaver until
- * its library tab is shown. Zotero 7–10 report every main window themselves.
+ * Tear down the renderer when its main window closes. On macOS the app can
+ * keep running with no windows, so only dispose shared services on quit.
  */
-function watchMainWindows(): void {
-    if (mainWindowListener) return;
-    const listener: WindowMediatorListener = {
-        onOpenWindow(xulWindow: any) {
-            const win = xulWindow?.docShell?.domWindow as Window | undefined;
-            win?.addEventListener("load", () => {
-                const pane = (win as any).ZoteroPane;
-                if (win.location?.href !== MAIN_WINDOW_URL || !Array.isArray(pane?.libraryViews)) return;
-                // Resolves once the window has its tabs, context pane and the
-                // tab it was opened for.
-                Promise.resolve(pane.loadedPromise)
-                    .then(() => {
-                        if (mainWindowListener !== listener || win.closed || !addon.data.alive) return;
-                        return onMainWindowLoad(win);
-                    })
-                    .catch((error: unknown) => Zotero.logError(error as Error));
-            }, { once: true });
-        },
-        onCloseWindow() {},
-    };
-    mainWindowListener = listener;
-    Services.wm.addListener(listener as any);
-}
-
-function unwatchMainWindows(): void {
-    if (!mainWindowListener) return;
-    Services.wm.removeListener(mainWindowListener as any);
-    mainWindowListener = null;
-}
-
-/**
- * Whether Zotero reported a window unloaded only because its last library
- * view closed. Zotero 11 does that while the window and its reader tabs stay
- * open; Beaver keeps serving them and cleans up on the window's own unload.
- * When the window itself closes, its library views are still registered.
- */
-function onlyLibraryViewsClosed(win: Window): boolean {
-    if (win.closed || isAppQuitting || (Services?.startup?.shuttingDown ?? false)) return false;
-    const views = (win as any).ZoteroPane?.libraryViews;
-    return Array.isArray(views) && views.length === 0;
-}
-
-/**
- * Cleanup handler for main window unload.
- *
- * IMPORTANT: This is where ALL cleanup must happen because:
- * 1. onShutdown() is called AFTER Zotero's internal shutdown begins
- * 2. By the time onShutdown() runs, the crash has already occurred
- * 3. Cleanup must happen during window unload, before Zotero's internal cleanup
- *
- * The cleanup order matters to prevent SIGSEGV crashes:
- * 1. Dispose native resources (MuPDF WASM, database)
- * 2. Unregister Zotero.Reader event listeners
- * 3. Restore Zotero.Reader.onChangeSidebarWidth
- * 4. Unmount React components
- * 5. Unload stylesheets
- */
-async function onMainWindowUnload(
-    win: Window,
-    { windowUnloading = false }: { windowUnloading?: boolean } = {},
-): Promise<void> {
-    if (!windowUnloading && onlyLibraryViewsClosed(win)) {
-        ztoolkit.log("onMainWindowUnload: last library view closed, keeping the open window");
-        return;
-    }
+async function onMainWindowUnload(win: Window): Promise<void> {
     const runtime = addon.runtime.getWindow(win);
     if (!addon.runtime.markClosing(win)) return;
     if (runtime) {
@@ -742,25 +671,13 @@ async function onMainWindowUnload(
     ztoolkit.log("onMainWindowUnload: Starting cleanup");
 
     try {
-        // Close first: later steps can await, and the window may be gone when
-        // this handler returns. Read quitting and the window count here — the
-        // later scope check runs after those awaits.
+        // Capture the reason before any awaits. The window may already be
+        // gone when the rest of cleanup runs.
         const appGoingAway = isAppQuitting || (Services?.startup?.shuttingDown ?? false);
         if (appGoingAway) {
             if (tableFillsPending()) await disposeTableFills();
             await addon.mutations.dispose();
         }
-        const isLastMainWindow = Zotero.getMainWindows()
-            .filter(w => w !== win && !w.closed).length === 0;
-        // Record only when Beaver itself is going away. Closing one of several
-        // windows also abandons the run, but Beaver keeps running, so a
-        // "Beaver closed mid-response" offer would be false — in the surviving
-        // window (which runs its own bundle) it would even appear mid-session.
-        // That thread is still in the chat history to reopen.
-        //
-        // On a quit every window is going away, and the one holding the socket
-        // is not necessarily the last to unload — the later ones have nothing
-        // left to close, so gating on "last window" alone would record nothing.
         closeAgentConnection(
             win,
             appGoingAway ? "Zotero quitting" : "Main window closed",
@@ -913,9 +830,8 @@ async function onMainWindowUnload(
         BeaverUIFactory.closeBeaverWindow();
         BeaverUIFactory.closePreferencesWindow();
 
-        // 10. Unregister quit observer and the main window watcher
+        // 10. Unregister quit observer
         unregisterQuitObserver();
-        unwatchMainWindows();
 
         // 11. Unregister context menus
         cleanupContextMenus();
@@ -1134,7 +1050,6 @@ function onShutdown(): Promise<void> {
 
 async function disposePlugin(): Promise<void> {
     stopLocalIngress();
-    unwatchMainWindows();
     addon.itemImport.dispose();
     addon.images.dispose();
     disposePdfRecovery();
