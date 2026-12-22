@@ -60,7 +60,7 @@ import { upgradeToolReturn } from "../compat/legacyToolResults";
 import { loadItemDataForAgentActions } from "../utils/agentActionUtils";
 import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
-import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
+import { isSharedAttachment, zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
 import { createdItemRef, itemActionExternalId } from "@beaver/agent-core/agents/agentActionTypes";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
@@ -808,7 +808,8 @@ export const loadThreadAtom = atom(
                 for (const run of processedRuns) {
                     const attachments = run.user_prompt.attachments || [];
                     attachments
-                        .filter(att => att.type !== 'word_selection' && att.type !== 'quote' && att.type !== 'external_file' && att.type !== 'table'
+                        .filter(isSharedAttachment)
+                        .filter(att => att.type !== 'quote' && att.type !== 'external_file' && att.type !== 'table'
                             && att.type !== 'saved_search' && att.type !== 'special_collection')
                         .filter(att => !!att.zotero_key)
                         .forEach(att => allItemReferences.set(zoteroReferenceKey(att), {

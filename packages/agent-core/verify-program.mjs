@@ -38,6 +38,7 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { clientCodeErrors } from "../verify-client-code.mjs";
 
 const pkgDir = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(pkgDir, "src");
@@ -68,7 +69,7 @@ const declaredDeps = new Set([
 ]);
 const nodeBuiltins = new Set(builtinModules);
 
-const setupErrors = [];
+const setupErrors = clientCodeErrors(srcDir);
 
 // The package is never installed on its own: the repo has no workspaces, so
 // this manifest is documentation for external consumers while the typecheck

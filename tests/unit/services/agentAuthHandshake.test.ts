@@ -176,18 +176,18 @@ describe('AgentService auth handshake envelope', () => {
         expect(auth.zotero_instance).toEqual(instance);
     });
 
-    it('a Word-style client reuses connect() with its own client_type', async () => {
+    it('another client reuses connect() with its own client_type', async () => {
         const service = new AgentService('https://api.example.com');
         const auth = await captureAuthMessage(service, () =>
             service.connect(
                 { type: 'chat' } as AgentRunRequest,
                 createCallbacks(),
                 undefined,
-                'word-addin',
+                'editor-client',
                 ['library_management'],
             ),
         );
-        expect(auth.client_type).toBe('word-addin');
+        expect(auth.client_type).toBe('editor-client');
         expect(auth.client_features).toEqual(['library_management']);
         // no zotero_instance for a non-Zotero client
         expect('zotero_instance' in auth).toBe(false);

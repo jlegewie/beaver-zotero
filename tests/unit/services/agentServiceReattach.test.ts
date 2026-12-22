@@ -233,37 +233,30 @@ describe('AgentService run reattach', () => {
         vi.useRealTimers();
     });
 
-    it('does not transfer Word document access or cached passages to a reattached socket', async () => {
-        const session_id = 'ba5adc23-71ef-42f0-ba34-adbc4c70c988';
-        const read = {
-            event: 'word_request', request_id: 'read', op: 'word_read',
-            params: { session_id, run_id: RUN_ID, handle: 'p1' },
-        };
+    it('never restores document access or cached replies on a reattached socket', async () => {
+        const read = { event: 'editor_request', request_id: 'id', op: 'read' };
         const handle = vi.fn().mockResolvedValue({
-            type: 'word_response', request_id: 'read', op: 'word_read',
-            data: { session_id, paragraphs: [{ id: 'p1', text: 'private' }], remaining: 0 },
+            type: 'editor_response', request_id: 'id', op: 'read', data: 'private',
         });
-        const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+        const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+        const checkPrompt = vi.fn(() => ({ sessionId: 'snapshot' }));
+        service.setDocumentClient({
+            clientType: 'editor', requestEvent: read.event,
+            unavailable: { type: 'invalid_context', message: 'Unavailable' },
+            checkPrompt, checkRequest: () => ({ runId: RUN_ID, sessionId: 'snapshot' }),
+        });
         const features = ['run_reattach'];
-        setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures: features }));
+        setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'editor', clientFeatures: features }));
         const ready = { ...READY_WITH_REATTACH, supports_prompt_context: true };
         const connecting = service.connect({
-            ...CHAT_REQUEST,
-            user_prompt: {
-                content: 'Question', application_state: { kind: 'word', change_tracking_mode: 'Off' },
-                document: {
-                    kind: 'word', session_id, revision: '795d5df4-68f3-4c0c-bc35-581f753ce512',
-                    first_paragraph_id: 'p1', paragraph_count: 1, word_count: 1, citation_count: 0,
-                    incomplete_fields: false, headings: [],
-                },
-            },
-        }, createCallbacks(), '1', 'word-addin', features);
+            ...CHAT_REQUEST, user_prompt: { content: 'Question', document: { text: 'private' } },
+        } as unknown as AgentRunRequest, createCallbacks(), '1', 'editor', features);
         const first = await acceptNextSocket(ready);
         await connecting;
         first.emitMessage({ event: 'request_ack', run_id: RUN_ID, reattach_token: TOKEN, seq: 1 });
         first.emitMessage(read);
         await flush();
-        expect(first.sentOfType('word_response')[0].data.paragraphs[0].text).toBe('private');
+        expect(first.sentOfType('editor_response')[0].data).toBe('private');
         first.emitClose(1006);
 
         const { socket: second, loop } = await reattach(service, ready);
@@ -271,7 +264,8 @@ describe('AgentService run reattach', () => {
         second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
         second.emitMessage(read);
         await flush();
-        expect(second.sentOfType('word_response')).toMatchObject([{ error_code: 'access_denied' }]);
+        expect(checkPrompt).toHaveBeenCalledOnce();
+        expect(second.sentOfType('editor_response')).toMatchObject([{ error_code: 'access_denied' }]);
         expect(JSON.stringify(second.sent())).not.toContain('private');
         expect(handle).toHaveBeenCalledOnce();
         service.close();

@@ -105,6 +105,7 @@ import {
     wsReconnectingAtom,
     wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
+import { requiresDocumentClient } from '@beaver/agent-core/protocol/promptContext';
 import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { addExternalReferencesToMappingAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { externalReferencesOfToolReturn } from './toolReturnReferences';
@@ -787,8 +788,8 @@ async function startAutoRetryRunOwned(
         // Walk back to the original user message — resume runs carry an empty
         // user_prompt.content, so we need the root to preserve the question.
         const rootRun = findResumeChainRoot(failedRun, threadRuns);
-        // Keep the failed turn intact if a scheduled retry outlived library access.
-        if (!canRetryQuotes(session, set, rootRun.user_prompt)) return;
+        // Keep the failed turn intact if the original context is unavailable.
+        if (!canRetryPrompt(session, set, rootRun.user_prompt)) return;
         const chainRootIndex = threadRuns.findIndex(r => r.id === rootRun.id);
         const truncateFromIndex = chainRootIndex >= 0 ? chainRootIndex : threadRuns.length;
         const runIdsToRemove = threadRuns.slice(truncateFromIndex).map(r => r.id);
@@ -841,7 +842,7 @@ async function startAutoRetryRunOwned(
                     .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
                 const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
                 const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
-                if (!canRetryQuotes(session, set, rootRun.user_prompt)) {
+                if (!canRetryPrompt(session, set, rootRun.user_prompt)) {
                     set(retryPendingRunIdAtom, null);
                     set(isWSChatPendingAtom, false);
                     return;
@@ -1461,7 +1462,7 @@ export function createWSCallbacks(
                 logger(`WS onPart (${event.part.part_kind}):`, {
                     runId: event.run_id,
                     messageIndex: event.message_index,
-                    part: event.part,
+                    toolCallId: event.part.tool_call_id,
                 });
                 // Awaited only when there is item data to load, so a call with
                 // none is applied in the same task.
@@ -1573,7 +1574,7 @@ export function createWSCallbacks(
 
         onToolCallProgress: (event: WSToolCallProgressEvent) => {
             session.streamActivity.noteActivity(event.run_id);
-            logger(`WS onToolCallProgress: ${event.run_id} - ${event.tool_call_id} - ${event.progress}`, 1);
+            logger(`WS onToolCallProgress: ${event.run_id} - ${event.tool_call_id}`, 1);
             set(activeRunAtom, (prev) => prev ? updateRunWithToolCallProgress(prev, event) : prev);
         },
 
@@ -1685,7 +1686,7 @@ export function createWSCallbacks(
         },
 
         onThreadName: (event: WSThreadNameEvent) => {
-            logger('WS onThreadName:', { threadId: event.thread_id, name: event.name }, 1);
+            logger('WS onThreadName:', { threadId: event.thread_id }, 1);
             set(currentThreadNameAtom, event.name);
             Zotero.Beaver?.threads?.patchThread(event.thread_id, { name: event.name });
         },
@@ -1736,7 +1737,7 @@ export function createWSCallbacks(
         },
 
         onError: (event: WSErrorEvent) => {
-            logger('WS onError:', event, 1);
+            logger('WS onError', 1);
             const chatGone = isThreadNotFound(event);
             if (chatGone) {
                 // The chat was deleted elsewhere: record it and fail the run.
@@ -1870,7 +1871,7 @@ export function createWSCallbacks(
         },
 
         onWarning: (event: WSWarningEvent) => {
-            logger('WS onWarning:', event, 1);
+            logger('WS onWarning', 1);
             set(wsWarningAtom, event);
             // Add to dismissable warnings
             session.host.addWarning(set, {
@@ -1882,7 +1883,7 @@ export function createWSCallbacks(
         },
 
         onRetry: (event: WSRetryEvent) => {
-            logger('WS onRetry:', event, 1);
+            logger('WS onRetry', 1);
             // A reset clears what streamed before the retry shows, so the
             // window never shows the retry over the discarded response.
             if (event.reset) {
@@ -1939,7 +1940,6 @@ export function createWSCallbacks(
             logger('WS onMissingZoteroData:', {
                 runId: event.run_id,
                 itemCount: event.items.length,
-                items: event.items,
             }, 1);
             // Works out why each item is missing and adds a warning.
             session.host.reportMissingZoteroData(set, event);
@@ -2099,7 +2099,7 @@ export function createWSCallbacks(
         },
 
         onClose: (code: number, reason: string, wasClean: boolean, transportEvidence) => {
-            logger(`WS onClose: code=${code}, reason=${reason}, clean=${wasClean}`, 1);
+            logger(`WS onClose: code=${code}, clean=${wasClean}`, 1);
             // Whether this connection had received the `ready` event, read
             // before the flag is cleared. Distinguishes a connect-phase
             // failure (reported once by executeWSRequest's catch) from a
@@ -2242,7 +2242,14 @@ export function createWSCallbacks(
     return guarded as unknown as WSCallbacks;
 }
 
-function canRetryQuotes(session: RunSession, set: Setter, prompt: BeaverAgentPrompt, windowId?: string): boolean {
+function canRetryPrompt(session: RunSession, set: Setter, prompt: BeaverAgentPrompt, windowId?: string): boolean {
+    if (requiresDocumentClient(prompt)) {
+        session.host.notify(set, {
+            type: 'warning', title: 'Cannot retry this message',
+            text: 'This message uses context from another app. Retry it there or send a new message here.', expire: true,
+        }, windowId);
+        return false;
+    }
     if (!hasUnavailableQuote(prompt)) return true;
     session.host.notify(set, {
         type: 'warning', title: 'Quote unavailable',
@@ -2663,6 +2670,13 @@ async function startRegenerateRunOwned(
             return;
         }
 
+        // Check locally before stopping a live response. Recheck after
+        // synchronization below in case the saved prompt changed.
+        if (activeRun) {
+            const localStart = regenerationStart(targetRun, appendRunIfMissing(threadRuns, activeRun), options);
+            if (!localStart || !canRetryPrompt(session, set, editedPrompt ?? localStart.user_prompt, options.retriedBy ?? undefined)) return;
+        }
+
         set(retryPendingRunIdAtom, runId);
         if (activeRun) {
             // A live follow-up belongs to the suffix being replaced too.
@@ -2832,9 +2846,8 @@ async function startRegenerateRunOwned(
             runIndex = answerIndex;
         }
 
-        // Refuse before truncating history if this retry would send a quote
-        // whose source library is no longer accessible on this device.
-        if (!canRetryQuotes(session, set, editedPrompt ?? targetRun.user_prompt, options.retriedBy ?? undefined)) return;
+        // Check the replacement before undoing actions or truncating history.
+        if (!canRetryPrompt(session, set, editedPrompt ?? targetRun.user_prompt, options.retriedBy ?? undefined)) return;
 
         // Get thread ID from the target run (may not be set in currentThreadIdAtom yet).
         // Deliberately read after the cancel above: a first run's `thread` event

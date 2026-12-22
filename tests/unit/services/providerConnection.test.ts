@@ -163,6 +163,17 @@ describe('ProviderConnection', () => {
         });
     });
 
+    it('keeps shared artifact operations on the provider and omits payloads from logs', async () => {
+        const reply = { type: 'artifact_response', request_id: 'id', op: 'read', data: 'private result' };
+        const handle = vi.fn().mockResolvedValue(reply);
+        const conn = new ProviderConnection(undefined, { artifact_request: { handle, errorResponse: vi.fn() } });
+        const sent = installFakeSocket(conn);
+        await dispatchProviderMessage(conn, { event: 'artifact_request', request_id: 'id', op: 'read', key: 'private' });
+        expect(handle).toHaveBeenCalledOnce();
+        expect(JSON.parse(sent[0])).toMatchObject(reply);
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+    });
+
     it('sends prepared citations only to the requesting socket and never logs the payload', async () => {
         const reply = { type: 'prepare_citation', request_id: 'id', data: { field_code: 'private' } };
         const handle = vi.fn().mockResolvedValue(reply);
@@ -218,17 +229,18 @@ describe('ProviderConnection', () => {
             conn.close();
         });
 
-        it.each(['word_read', 'word_search'])('never dispatches %s on a provider socket', async op => {
+        it.each(['read', 'search'])('never dispatches %s on a provider socket', async op => {
             const clientFeatures = ['portable_ids'];
-            setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'word-addin', clientFeatures }));
+            setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'editor', clientFeatures }));
             const handle = vi.fn();
-            const conn = new ProviderConnection('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
+            const conn = new ProviderConnection('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
             const auth = await captureAuthMessage(() => conn.connect());
             expect(auth.client_features).toEqual(['portable_ids']);
-            await dispatchProviderMessage(conn, { event: 'word_request', request_id: 'req', op });
+            await dispatchProviderMessage(conn, { event: 'editor_request', request_id: 'req', op });
             expect(handle).not.toHaveBeenCalled();
             expect(JSON.parse(TestWebSocket.instances[0].send.mock.calls.at(-1)![0])).toMatchObject({
-                type: 'word_response', request_id: 'req', op, error_code: 'access_denied',
+                type: 'editor_response', request_id: 'req', op, error_code: 'access_denied',
+                error: 'Document access is unavailable for this run.',
             });
         });
 

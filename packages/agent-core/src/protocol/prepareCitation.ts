@@ -1,5 +1,5 @@
 import { LIBRARY_REF_PATTERN } from '../identity/libraryRef';
-import { citationText } from './wordText';
+import { citationText } from './citationText';
 
 export const PREPARE_CITATION_FEATURE = 'prepare_citation_v1';
 const PREFIX = ' ADDIN ZOTERO_ITEM CSL_CITATION ';

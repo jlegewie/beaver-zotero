@@ -22,13 +22,13 @@ describe('action client seam', () => {
     });
 
     it('reports the client a host registers', () => {
-        setActionClient('word-addin');
-        expect(getActionClient()).toBe('word-addin');
+        setActionClient('editor-client');
+        expect(getActionClient()).toBe('editor-client');
     });
 
     it('stamps the registered client on an exported action', () => {
-        setActionClient('word-addin');
-        expect(toShareableActionFile(minimal).action.client).toEqual(['word-addin']);
+        setActionClient('editor-client');
+        expect(toShareableActionFile(minimal).action.client).toEqual(['editor-client']);
     });
 
     it('gates an imported action on the registered client', () => {
@@ -38,7 +38,7 @@ describe('action client seam', () => {
             action: { title: 'T', text: 'P', targets: ['global'], client: ['zotero-plugin'] },
         });
         expect(parseShareableAction(json).ok).toBe(true);
-        setActionClient('word-addin');
+        setActionClient('editor-client');
         expect(parseShareableAction(json).ok).toBe(false);
     });
 });

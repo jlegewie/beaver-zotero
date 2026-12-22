@@ -31,7 +31,7 @@ export function parseArgs(part: ToolCallPart): Record<string, unknown> {
 
 function zoteroReferenceFromCompoundId(id: string): ZoteroItemReference | null {
     // Portable ("u-KEY" / "g<groupID>-KEY") or legacy numeric compound id.
-    return resolveObjectIdReference(id);
+    return typeof id === 'string' ? resolveObjectIdReference(id) : null;
 }
 
 /**
@@ -146,10 +146,6 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     view_page_images: 'Viewing pages',
     view: 'Viewing',
 
-    // Word document tools (served by the Word add-in)
-    word_read: 'Reading Word document',
-    word_search: 'Searching Word document',
-
     // Extract tool
     extract: 'Extracting',
 
@@ -194,13 +190,21 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     search_tools: 'Finding tools',
 };
 
+let clientToolLabels = new Map<string, string>();
+
+/** Register display names at host startup. Never interpolate tool arguments into a label. */
+export function setClientToolLabels(labels: Record<string, string>): void {
+    clientToolLabels = new Map(Object.entries(labels));
+}
+
 /**
  * Base label for a tool call. Tools without an entry in TOOL_BASE_LABELS (e.g.
  * tools the backend added after this client shipped) get a humanized tool name
  * ("find_book_chapters" → "Find book chapters").
  */
 export function getToolBaseLabel(toolName: string): string {
-    const known = TOOL_BASE_LABELS[toolName];
+    const known = Object.prototype.hasOwnProperty.call(TOOL_BASE_LABELS, toolName)
+        ? TOOL_BASE_LABELS[toolName] : clientToolLabels.get(toolName);
     if (known) return known;
     const spaced = toolName.replace(/[_-]+/g, ' ').trim();
     return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : 'Calling function';

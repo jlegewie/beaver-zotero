@@ -274,9 +274,11 @@ export type CitedSource = Citation & { numericCitation: string | null };
 
 /** Keep account and profile identifiers out of exports and diagnostics, including older wire data. */
 export function withoutCitationOrigin(citation: Citation): Citation {
-    if (!('origin' in citation) && !('word_origin' in citation)) return citation;
-    const { origin: _origin, word_origin: _legacy, ...rest } = citation as Citation & { word_origin?: unknown };
-    return rest;
+    const origins = Object.keys(citation).filter(key => key === 'origin' || key.endsWith('_origin'));
+    if (!origins.length) return citation;
+    const result = { ...citation };
+    for (const key of origins) delete result[key as keyof Citation];
+    return result;
 }
 
 /**

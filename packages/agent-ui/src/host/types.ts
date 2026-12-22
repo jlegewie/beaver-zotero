@@ -814,9 +814,8 @@ export interface ComponentsHost {
  * Deliberately minimal: the only thing every document host can produce is the
  * selected text, plus something it can later use to find that range again.
  * `location` is opaque — the render layer stores it and hands it back to the same
- * host unchanged, never parsing it — so each client picks its own encoding (a
- * Word bookmark id, an OOXML range, …) without the shared layer growing a case
- * per client. It is a string so a staged context chip can be serialized into a
+ * host unchanged, never parsing it — so each client picks its own encoding.
+ * It is a string so a staged context chip can be serialized into a
  * run payload like any other attachment reference.
  */
 export interface DocumentSelection {
@@ -827,8 +826,7 @@ export interface DocumentSelection {
 }
 
 /**
- * Reading from and writing to the document the client is embedded in (Word,
- * later Google Docs).
+ * Reading from and writing to the document the client is embedded in.
  *
  * Inherently client-specific, and absent for clients that are not hosted inside
  * a document: the Zotero plugin has a library, not a cursor, and omits this

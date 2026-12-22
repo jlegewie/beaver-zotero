@@ -48,7 +48,7 @@ export type ActionClient = BeaverClientType;
  * Defaults to the Zotero plugin so that a bundle which never registers still
  * reports the right client for it — the Zotero plugin has always been this
  * value, and a forgotten registration must not change its behavior. Every other
- * host has to register: running as, say, the Word add-in while reporting
+ * host has to register: running as a different client while reporting
  * `zotero-plugin` would show the user actions their client cannot execute.
  */
 const DEFAULT_ACTION_CLIENT: ActionClient = "zotero-plugin";

@@ -1,6 +1,6 @@
 import { utf8Length } from '../layouts/table';
 
-/** Check code units directly. Some Word webviews classify paired surrogates as lone ones. */
+/** Check code units directly. Some webviews classify paired surrogates as lone ones. */
 export function hasLoneSurrogate(text: string): boolean {
     return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
 }

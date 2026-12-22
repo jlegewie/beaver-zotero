@@ -462,7 +462,7 @@ const sendWSMessage = async (
         }) as Setter;
         const { runIdOverride, permissionsOverride, origin, actions, hasUserText, featureTask } = options ?? {};
         const isPending = port.get('isWSChatPending') as boolean;
-        logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
+        logger('sendWSMessageAtom: Called at ' + Date.now() + ' (isPending: ' + isPending + ')', 1);
 
         // Guard: Don't allow concurrent requests. The retry lock is checked
         // separately because the failed run's dying socket can clear the
@@ -633,7 +633,7 @@ const sendWSMessage = async (
                 ...attachments.filter(a => !isViewAttachment(a)).map(messageAttachmentKey),
                 ...allUserAttachmentKeys
             ]);
-            logger(`sendWSMessageAtom: Handeling reader attachment - existingKeys: ${JSON.stringify(existingKeys)}`, 1);
+            logger(`sendWSMessageAtom: Checking reader attachment against ${existingKeys.size} keys`, 1);
             const readerKeys = zoteroReferenceLookupKeys({
                 library_id: readerAttachment.libraryID,
                 zotero_key: readerAttachment.key,
