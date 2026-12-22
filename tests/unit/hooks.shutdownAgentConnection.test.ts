@@ -236,32 +236,18 @@ describe('a chat window unloading', () => {
         expect(instance.agentRuns.shutdown).toHaveBeenCalledExactlyOnceWith('Zotero quitting');
     });
 
-    it("keeps a window open after its last Zotero 11 library view closes", async () => {
+    it("tears down a reader-only Zotero 11 window on the main window unload hook", async () => {
         setupGlobals({ appShuttingDown: false });
         const hooks = await loadHooks();
         const detach = vi.fn();
         const win = makeWindow(detach);
-        // Zotero 11 reports the unload while the window's readers stay open.
         win.ZoteroPane = { libraryViews: [] };
         vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
 
         await hooks.onMainWindowUnload(win);
 
-        expect(detach).not.toHaveBeenCalled();
-        expect((globalThis as any).addon.runtime.getWindow(win)).toBeDefined();
-    });
-
-    it("lets go of a window without library views when it itself unloads", async () => {
-        setupGlobals({ appShuttingDown: false });
-        const hooks = await loadHooks();
-        const detach = vi.fn();
-        const win = makeWindow(detach);
-        win.ZoteroPane = { libraryViews: [] };
-        vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
-
-        await hooks.onMainWindowUnload(win, { windowUnloading: true });
-
         expect(detach).toHaveBeenCalledOnce();
+        expect((globalThis as any).addon.runtime.getWindow(win)).toBeUndefined();
     });
 
     it('stops viewing before the window\'s UI is torn down', async () => {
