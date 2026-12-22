@@ -131,11 +131,14 @@ it.each([
     },
 );
 
-it("keeps a tool without a supported view collapsed", async () => {
+it.each([
+    ["find_patent_families", "Find patent families"],
+    ["constructor", "Constructor"],
+])("keeps the unfamiliar tool %s collapsed", async (tool, label) => {
     const store = createStore();
     store.set(resultAtom, {
         part_kind: "tool-return",
-        tool_name: "find_patent_families",
+        tool_name: tool,
         tool_call_id: "call",
         content: { chapters: [] },
     });
@@ -150,7 +153,7 @@ it("keeps a tool without a supported view collapsed", async () => {
                 React.createElement(ToolCallPartView, {
                     part: {
                         part_kind: "tool-call",
-                        tool_name: "find_patent_families",
+                        tool_name: tool,
                         tool_call_id: "call",
                         args: {},
                     },
@@ -162,7 +165,7 @@ it("keeps a tool without a supported view collapsed", async () => {
         ),
     );
     const button = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect(button.textContent).toContain("Find patent families");
+    expect(button.textContent).toContain(label);
     expect(button.getAttribute("aria-expanded")).toBe("false");
 
     act(() => button.click());

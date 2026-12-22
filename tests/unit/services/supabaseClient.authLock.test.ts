@@ -95,6 +95,17 @@ beforeEach(() => {
 });
 
 describe('supabaseClient auth lock reload handling', () => {
+    it('propagates lock failures without logging their contents', async () => {
+        const module = await import('@beaver/agent-core/transport/supabaseClient');
+        const { AuthApiError } = await import('@supabase/supabase-js');
+        module.setSupabaseStorageAdapter(createMockStorageAdapter());
+        module.supabase.auth;
+        for (const error of [new Error('private failure'), new AuthApiError('private response', 400, 'unexpected_failure')]) {
+            await expect(capturedLocks[0]('auth', 0, async () => { throw error; })).rejects.toBe(error);
+        }
+        expect(JSON.stringify(mockLogger.mock.calls)).not.toContain('private');
+    });
+
     it('does not create the client until the exported client is first used', async () => {
         const module = await import('@beaver/agent-core/transport/supabaseClient');
         module.setSupabaseStorageAdapter(createMockStorageAdapter());

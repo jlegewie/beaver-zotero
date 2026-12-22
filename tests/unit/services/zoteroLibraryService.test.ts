@@ -19,6 +19,7 @@ import {
     isZoteroOffline,
     zoteroLibraryService,
 } from '@beaver/agent-core/transport/clients/zoteroLibraryService';
+import { logger } from '@beaver/agent-core/platform/logger';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -111,5 +112,12 @@ describe('zoteroLibraryService', () => {
         expect(error).toBeInstanceOf(ApiError);
         expect(isZoteroOffline(error)).toBe(false);
         expect((error as ApiError).code).toBe('library_not_found');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('Shared');
+    });
+
+    it('keeps malformed library responses out of logs and parse errors', async () => {
+        fetchMock.mockResolvedValue(new Response('private response'));
+        await expect(zoteroLibraryService.runOp('list_libraries', {})).rejects.toThrow('Invalid JSON response.');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
     });
 });

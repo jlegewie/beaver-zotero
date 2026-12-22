@@ -191,10 +191,6 @@ vi.mock('../../../react/types/attachments/converters', () => ({
     enrichMessageAttachmentStub: vi.fn(),
 }));
 
-vi.mock('@beaver/agent-core/types/attachments/apiTypes', () => ({
-    zoteroReferenceKey: vi.fn(() => 'key'),
-}));
-
 vi.mock('../../../src/utils/libraryIdentity', () => ({
     resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),
 }));
@@ -218,6 +214,7 @@ import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
+import { resolveItemReference } from '../../../src/utils/libraryIdentity';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
 
 const run = (status: string) => ({ id: 'run-1', status });
@@ -368,6 +365,17 @@ describe('chat navigation', () => {
             expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(false);
 
             expect(store.get(currentThreadIdAtom)).toBe('thread-0');
+        });
+
+        it('loads foreign attachments without resolving them as local items', async () => {
+            store.set(currentThreadIdAtom, 'thread-0');
+            const attachment = { type: 'excerpt', text: 'private', library_id: 1, zotero_key: 'ITEM0001' };
+            const run = { ...saved, user_prompt: { content: 'Question', attachments: [attachment] } };
+            getThreadRunsMock.mockResolvedValue({ runs: [run], agent_actions: [], tail_run_id: run.id, activity: { state: 'idle', run_id: null } });
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+            expect(store.get(threadRunsAtom)[0].user_prompt.attachments).toEqual([attachment]);
+            expect(resolveItemReference).not.toHaveBeenCalled();
         });
 
         it('shows only the saved history of a chat it did not hold', async () => {

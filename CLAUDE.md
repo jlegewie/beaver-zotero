@@ -137,7 +137,11 @@ The wire protocol and its type closure (`protocol/`, `transport/`, `run-state/`,
   an entry point in `packages/agent-core/verify-program.mjs`.
 - `packages/agent-core/package.json` must keep `"type": "module"` — without it, Node-native
   loaders treat the package as CommonJS.
-- New protocol / run-state / transport code belongs in this package, not in `src/`/`react/`.
+- **Would another client use this unchanged? If not, it belongs in its client.** Put
+  shared protocol, run-state and transport code here. Keep each client's document
+  format, validation, limits, error replies and operation handlers with that client.
+  Use the [document client hooks](docs/document-clients.md). Citation preparation
+  stays shared because the plugin answers those requests.
 - MuPDF worker code (`src/beaver-extract/worker/**`) may import **only**
   `@beaver/agent-core/extract/*`, and may not otherwise leave `src/beaver-extract`
   (lint-enforced).
@@ -148,6 +152,11 @@ The client-agnostic React surface: `theme/` (CSS), `icons/`, `primitives/`, `hos
 `ClientHost` registry), `chat/` (the citation stack) and `utils/`. Imported as
 `@beaver/agent-ui/<subpath>` from `react/` and `tests/`. **Not from `src/`** — that would pull
 React into the esbuild bundle. It may import `@beaver/agent-core`; the reverse is forbidden.
+
+**Would another client use this unchanged? If not, it belongs in its client.** Keep
+client-specific tool names, labels, cards and interactions in the client. Pass
+behavior into shared components through props or the host registry. Both package
+gates check for client-specific protocol names.
 
 Same shape of gate as `agent-core`, so the same rules apply — plus these differences:
 

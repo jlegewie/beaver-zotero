@@ -17,6 +17,7 @@ import {
     AgentConnectionError,
     ConnectTimeoutError,
 } from '@beaver/agent-core/transport/agentService';
+import { logger } from '@beaver/agent-core/platform/logger';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
 import {
@@ -300,6 +301,13 @@ describe('connectWithRetry', () => {
             { attempt: 2, maxAttempts: CONNECT_MAX_ATTEMPTS },
             null,
         ]);
+    });
+
+    it('keeps custom error names and messages out of diagnostics', async () => {
+        const h = harness([Object.assign(new Error('private message'), { name: 'private name' })]);
+        const result = await h.run();
+        if (result.kind !== 'failed') throw new Error('unreachable');
+        expect(JSON.stringify([result.evidence, vi.mocked(logger).mock.calls])).not.toContain('private');
     });
 
     it('classifies a non-transport rejection as an opening failure', async () => {

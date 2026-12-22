@@ -441,6 +441,18 @@ describe('a window that closes', () => {
     describe('with an edited message on its way', () => {
         const edit = { content: 'the edited question', attachments: [{ type: 'item', library_id: 1, zotero_key: 'ITEM0001' } as any] };
 
+        it('keeps the edited prompt without turning foreign attachments into draft items', () => {
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            const token = port.beginEdit({
+                content: edit.content,
+                attachments: [{ type: 'excerpt', text: 'private', library_id: 1, zotero_key: 'private' } as any],
+            })!;
+            const draft = messagesOnTheirWay(runs).get(token)?.draft;
+            expect(draft).toMatchObject({ content: edit.content, items: [], quotes: [] });
+            expect(JSON.stringify(draft)).not.toContain('private');
+        });
+
         it('keeps the local edit positions after installing its wire prompt', () => {
             runs.attachWindow('window-1', viewer());
             const port = runs.open('window-1', 'thread-1');

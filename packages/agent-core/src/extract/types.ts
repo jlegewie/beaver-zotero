@@ -1513,7 +1513,7 @@ export interface PDFMetadata {
     subject?: string;
     /** info:Keywords */
     keywords?: string;
-    /** info:Creator (authoring tool, e.g. "Microsoft Word") */
+    /** info:Creator (authoring tool) */
     creator?: string;
     /** info:Producer (PDF generator, e.g. "Adobe Distiller") */
     producer?: string;

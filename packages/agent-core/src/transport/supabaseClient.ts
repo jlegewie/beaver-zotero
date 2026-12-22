@@ -11,7 +11,7 @@ import { guardTokenRefreshFetch } from './tokenRefreshFetch';
  * Every host must register an implementation via `setSupabaseStorageAdapter`
  * before the Supabase client is first used — e.g. `registerZoteroSupabaseStorage()`
  * for the Zotero plugin, or a non-Zotero host's own implementation (web
- * `localStorage`, Office settings, …).
+ * `localStorage`, host settings, …).
  */
 export interface SupabaseStorageAdapter {
     getItem: (key: string) => Promise<string | null> | string | null;
@@ -151,7 +151,7 @@ export function setSupabaseReloadBridge(bridge: SupabaseReloadBridge): void {
         // Not awaited: registration runs during bundle init and must not block
         // on the old client's teardown.
         logger('Stopping previous Supabase client auto-refresh timer');
-        previousDispose().catch((e) => logger(`Failed to stop previous Supabase client: ${e}`, 2));
+        previousDispose().catch(() => logger('Failed to stop previous Supabase client', 2));
     }
 }
 
@@ -243,7 +243,7 @@ async function acquireAuthLock<T>(
         }
         return result;
     } catch (error) {
-        handleAuthError(error, name);
+        handleAuthError(error);
         throw error;
     } finally {
         authLockReleased();
@@ -338,18 +338,18 @@ function releaseLock(token: number): void {
  * because with proper locking, this error indicates a more serious issue
  * (e.g., token used on another device) that requires user re-authentication
  */
-function handleAuthError(error: unknown, lockName: string): void {
+function handleAuthError(error: unknown): void {
     if (error instanceof AuthApiError) {
         if (error.message.includes('Invalid Refresh Token')) {
             // This error with proper locking means the token was used elsewhere
             // (another device, or server-side invalidation)
-            logger(`Auth lock: Invalid refresh token in "${lockName}" - user may need to re-authenticate`, 2);
+            logger('Auth lock: Invalid refresh token - user may need to re-authenticate', 2);
             // Don't clear session here - let the error propagate so the UI can handle it
         } else {
-            logger(`Auth lock: AuthApiError in "${lockName}": ${error.message}`, 2);
+            logger('Auth lock: Auth API error', 2);
         }
     } else if (error instanceof Error) {
-        logger(`Auth lock: Error in "${lockName}": ${error.message}`, 2);
+        logger('Auth lock: Operation failed', 2);
     }
 }
 
@@ -457,12 +457,12 @@ function createSupabaseClient(): SupabaseClientInstance {
         if (forceAutoRefresh) {
             await client.auth.startAutoRefresh();
         }
-    }).catch(async (e) => {
+    }).catch(async () => {
         if (disposed) {
             await stopDisposedSupabaseClient(client);
             return;
         }
-        logger(`Failed to initialize/start Supabase auto-refresh: ${e}`, 2);
+        logger('Failed to initialize/start Supabase auto-refresh', 2);
     });
 
     // Publish the disposer now that there is a client to stop, so a later

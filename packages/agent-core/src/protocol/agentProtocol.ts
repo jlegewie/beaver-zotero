@@ -1,9 +1,4 @@
 export type { DuplicatesRequest, DuplicatesResponse } from './duplicates';
-export {
-    isWordCitationRecord, isWordCitationItem,
-    type WordStructure, type WordCell, type WordSpan, type WordNote,
-    type WordCitationRecord, type WordCitationItem, type WordCitation,
-} from './wordProtocol';
 export { validateArtifactRequest } from './artifactProtocol';
 import type { ArtifactRequest } from './artifactProtocol';
 import { SubscriptionStatus, ProcessingMode, ChargeType } from '../types/profile';
@@ -3133,7 +3128,6 @@ export type WSEvent =
     | WSRetryEvent
     | WSAgentActionsEvent
     | WSMissingZoteroDataEvent
-    | import('./wordProtocol').WSWordRequest
     | WSZoteroDocumentRequest
     | WSZoteroAttachmentPageImagesRequest
     | WSZoteroAttachmentImageRequest
@@ -3192,7 +3186,7 @@ export interface WSAuthMessage {
     token: string;
     /** frontend version */
     frontend_version?: string;
-    /** Client identifier (e.g. 'zotero-plugin', 'word-addin'). Absent for older
+    /** Client identifier (e.g. 'zotero-plugin'). Absent for older
      * clients; the backend treats a missing value as 'zotero-plugin'. */
     client_type?: string;
     /** Features this client supports. When provided, the backend gates tools on
@@ -3559,21 +3553,13 @@ export const CLIENT_FEATURES = {
 /** Client type identifier for the Zotero plugin. */
 export const ZOTERO_PLUGIN_CLIENT_TYPE = 'zotero-plugin';
 
-/** Client type identifier for the Word add-in. */
-export const WORD_ADDIN_CLIENT_TYPE = 'word-addin';
+/** Wire identifier registered by the host. */
+export type BeaverClientType = string;
 
-/**
- * The Beaver clients this build knows about, for code that has to branch on
- * which client it is running as. These are wire values: the handshake sends one
- * as `WSAuthMessage.client_type` and the backend keys its per-client agent
- * mapping on them, so a client cannot rename one on its own.
- *
- * `WSAuthMessage.client_type` itself stays a plain `string` — a backend may
- * know clients a given build does not.
- */
-export type BeaverClientType =
-    | typeof ZOTERO_PLUGIN_CLIENT_TYPE
-    | typeof WORD_ADDIN_CLIENT_TYPE;
+/** Clients can augment this interface with their own document, applicationState and attachment types. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- declaration merging supplies the host types
+export interface ClientExtensions {}
+export type ClientExtension<K extends string> = K extends keyof ClientExtensions ? ClientExtensions[K] : never;
 
 /**
  * Agent the backend runs for, and stamps on threads created by, the Zotero
@@ -3699,7 +3685,7 @@ export interface CurrentSpecialCollection {
     note_count?: number;
 }
 
-export type ApplicationStateInput = ZoteroApplicationStateInput | import('./wordProtocol').WordState;
+export type ApplicationStateInput = ZoteroApplicationStateInput | ClientExtension<'applicationState'>;
 
 /** Zotero UI state captured when the message was composed. */
 export interface ZoteroApplicationStateInput {

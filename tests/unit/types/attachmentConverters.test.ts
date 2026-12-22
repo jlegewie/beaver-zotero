@@ -8,6 +8,9 @@ import type {
     SourceAttachment,
 } from '@beaver/agent-core/types/attachments/apiTypes';
 import {
+    isSharedAttachment,
+    mergeMessageAttachments,
+    setClientAttachmentKey,
     messageAttachmentIdentity,
     messageAttachmentKey,
     messageAttachmentLookupKeys,
@@ -46,6 +49,29 @@ import { serializeAttachmentStub, serializeItemStub } from '../../../src/utils/z
 type MockZoteroItem = Parameters<typeof enrichMessageAttachmentStub>[1];
 
 describe('attachment identity keys', () => {
+    it.each(['constructor', '__proto__', 'toString'])('does not recognize %s as an attachment kind', type => {
+        expect(isSharedAttachment({ type } as MessageAttachment)).toBe(false);
+    });
+
+    it('never uses foreign attachment text or reference fields as keys', () => {
+        const a = { type: 'excerpt', text: 'private text', library_id: 1, zotero_key: 'private' } as unknown as MessageAttachment;
+        const b = { ...a };
+        const key = messageAttachmentKey(a);
+        expect(key).not.toContain('private');
+        expect(messageAttachmentLookupKeys(a)).toEqual([key]);
+        expect(messageAttachmentKey(b)).not.toBe(key);
+        expect(messageAttachmentsHaveSameIdentity(a, b)).toBe(false);
+        expect(mergeMessageAttachments([a], [a, b])).toEqual([a, b]);
+        setClientAttachmentKey(() => 'excerpt-1');
+        try {
+            expect(messageAttachmentKey(a)).toBe('excerpt-1');
+            expect(messageAttachmentsHaveSameIdentity(a, b)).toBe(true);
+            expect(mergeMessageAttachments([a], [b])).toEqual([a]);
+        } finally {
+            setClientAttachmentKey(undefined);
+        }
+    });
+
     it('prefers portable library_ref over the device-local library_id', () => {
         expect(zoteroReferenceKey({
             library_id: 5,

@@ -243,7 +243,7 @@ function getToolIcon(part: ToolCallPart): IconComponent {
         return parseArgs(part).kind === 'venue' ? LibraryIcon : AuthorIcon;
     }
 
-    return TOOL_ICONS[toolName] ?? PuzzleIcon;
+    return Object.prototype.hasOwnProperty.call(TOOL_ICONS, toolName) ? TOOL_ICONS[toolName] : PuzzleIcon;
 }
 
 interface ToolCallPartViewProps {

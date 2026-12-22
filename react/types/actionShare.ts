@@ -137,7 +137,7 @@ const VALID_TARGET_TYPES: ReadonlySet<string> = new Set([
  * mapping is symmetric: a file round-trips unchanged, and a legacy file imports
  * and re-exports without being silently upgraded.
  *
- * A client with no legacy spelling (`word-addin`) writes its runtime id as-is.
+ * A client with no legacy spelling writes its runtime id as-is.
  */
 const CLIENT_ID_TO_FILE: Readonly<Partial<Record<ActionClient, string>>> = {
     [ZOTERO_PLUGIN_CLIENT_TYPE]: 'zotero',

@@ -59,7 +59,8 @@ import { setBackendSocketFactory, setTransportConfig } from '@beaver/agent-core/
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
-import type { WordDocument, WSWordRequest } from '@beaver/agent-core/protocol/wordProtocol';
+import { createPreparedJsonMessage } from '@beaver/agent-core/transport/preparedJsonMessage';
+import type { DocumentClient } from '@beaver/agent-core/transport/agentService';
 import type { AgentRunRequest, WSCallbacks, WSRunCompleteEvent, WSRunCitationsEvent } from '@beaver/agent-core/protocol/agentProtocol';
 
 class MockWebSocket {
@@ -221,226 +222,174 @@ describe('AgentService reconnect handling', () => {
         service.close();
     });
 
-    describe('Word document context', () => {
-        const session_id = 'ba5adc23-71ef-42f0-ba34-adbc4c70c988';
-        const document: WordDocument = {
-            kind: 'word', session_id, revision: '64e4011e-b024-4ec1-81ed-0063b3817fc2',
-            first_paragraph_id: 'p1', paragraph_count: 1, word_count: 2, citation_count: 0,
-            incomplete_fields: false, headings: [], paragraphs: [{ id: 'p1', text: 'private prose' }],
-        };
-        const prompt = {
-            content: 'Compare these', document,
-            client_context: { interface_language: 'de' },
-            application_state: {
-                kind: 'word' as const, change_tracking_mode: 'Off', paragraph_id: 'p1',
-                selection: { text: 'private', start_paragraph_id: 'p1', end_paragraph_id: 'p1' },
-            },
-            attachments: [{ type: 'word_selection' as const, text: 'private quote' }],
-        };
-        const read = {
-            event: 'word_request', request_id: 'read', op: 'word_read',
-            params: { session_id, run_id: 'run', handle: 'p1' },
-        } satisfies WSWordRequest;
-        const data = { session_id, paragraphs: [{ id: 'p1', text: 'private reply' }], remaining: 0 };
-        const success = { type: 'word_response', request_id: 'read', op: 'word_read', data };
+    describe('document client', () => {
+        const prompt = { content: 'private question', document: { text: 'private prose' } };
+        const read = { event: 'editor_request', request_id: 'id', op: 'read', runId: 'run', sessionId: 'session' };
+        const success = { type: 'editor_response', request_id: 'id', op: 'read', data: 'private reply' };
         const sent = (socket: MockWebSocket) => socket.send.mock.calls.map(([payload]) => JSON.parse(payload));
+        const client: DocumentClient = {
+            clientType: 'editor',
+            requestEvent: read.event,
+            unavailable: { type: 'invalid_context', message: 'Unavailable' },
+            checkPrompt: (request, ready) => ready.supportsPromptContext === true &&
+                (request.user_prompt.document ? { sessionId: 'session' } : {}),
+            checkRequest: event => event.op === 'read' ? event as typeof read : {
+                error: { type: 'editor_response', request_id: event.request_id, error_code: 'invalid_op' },
+            },
+        };
 
-        beforeEach(() => {
-            vi.mocked(logger).mockClear();
-        });
+        beforeEach(() => vi.mocked(logger).mockClear());
 
-        async function startWord(options: {
+        async function start(options: {
             service?: AgentService;
-            user_prompt?: AgentRunRequest['user_prompt'];
-            ready?: Record<string, unknown>;
+            host?: DocumentClient | null;
+            user_prompt?: object;
             clientType?: string;
-            features?: string[];
-            retry_trigger?: 'user';
+            supports?: boolean;
         } = {}) {
             const callbacks = createCallbacks();
             const service = options.service ?? new AgentService('http://localhost', {});
+            if (options.host !== null) service.setDocumentClient(options.host ?? client);
             const request = {
                 type: 'chat', run_id: 'run', thread_id: 'thread', user_prompt: options.user_prompt ?? prompt,
-                retry_trigger: options.retry_trigger,
             } as AgentRunRequest;
-            const outcome = service.connect(request, callbacks, '99.0', options.clientType ?? 'word-addin',
-                options.features ?? []).catch(error => error);
+            const outcome = service.connect(request, callbacks, '1', options.clientType ?? 'editor').catch(error => error);
             await flushMicrotasks();
             const socket = MockWebSocket.instances.at(-1)!;
             socket.emitOpen();
             await vi.advanceTimersByTimeAsync(50);
-            socket.emitMessage({ event: 'ready', ...(options.ready ?? { supports_prompt_context: true }) });
+            socket.emitMessage({ event: 'ready', supports_prompt_context: options.supports ?? true });
             return { socket, callbacks, result: await outcome };
         }
 
-        const entries = [{ uris: ['http://zotero.org/users/123456/items/LARK2222'], itemData: { title: 'private record' } }];
-        const paragraphs = [
-            { id: 'p1', text: 'Claim', structure: { spans: [{ kind: 'footnote' as const, start: 5, to: 'pn' }] } },
-            { id: 'pn', note: { kind: 'footnote' as const, anchor: 'p1', first: 'pn' }, text: '(Lark)', citations: [{
-                id: 'c1', start: 0, label: '(Lark)', items: [{ record: 0, prefix: 'private prefix', suffix: 'private suffix' }],
-            }] },
-        ];
-        const withCitations = { ...prompt, document: {
-            ...document, paragraph_count: 2, citation_count: 1, paragraphs, citation_records: entries,
-        } };
-        const page = { ...data, paragraphs: paragraphs.slice(1), citation_records: entries, incomplete_fields: true };
-
-        it.each([true, false])('sends notes and records on the owning Word socket (outline=%s)', async outline => {
-            const handle = vi.fn(async ({ request_id, op }) => ({ ...success, request_id, op, data: page }));
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const user_prompt = outline ? { ...prompt, document: { ...document, paragraphs: undefined } } : withCitations;
-            const { socket } = await startWord({ service, user_prompt, features: ['portable_ids'] });
-            expect(sent(socket)[0].client_features).toEqual(['portable_ids']);
-            expect(sent(socket)[1].user_prompt).toEqual(user_prompt);
-            socket.emitMessage(read);
-            socket.emitMessage({ ...read, request_id: 'search', op: 'word_search', params: { session_id, run_id: 'run', query: 'Lark' } });
-            await flushMicrotasks(30);
-            expect(sent(socket).slice(2).map(reply => reply.data)).toEqual([page, page]);
-            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toMatch(/private|zotero\.org|paragraphs|citation_records/);
-        });
-
-        it('denies document operations on a plugin chat even with a registered Word handler', async () => {
-            const handle = vi.fn();
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service, clientType: 'zotero-plugin', user_prompt: { content: 'Hello' } });
-            socket.emitMessage(read);
-            socket.emitMessage({ ...read, request_id: 'search', op: 'word_search', params: { session_id, run_id: 'run', query: 'private' } });
-            await flushMicrotasks();
-            expect(sent(socket).slice(2).map(reply => reply.error_code)).toEqual(['access_denied', 'access_denied']);
-            expect(handle).not.toHaveBeenCalled();
-            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
-        });
-
-        it('rejects invalid local data and never echoes it', async () => {
-            const citation_records = [{ ...entries[0], native: 'private native ID' }];
-            const user_prompt = { ...withCitations, document: { ...withCitations.document, citation_records } };
-            const failed = await startWord({ user_prompt });
-            expect(failed.result).toBeInstanceOf(Error);
-            expect(sent(failed.socket)).toHaveLength(1);
-            const handle = vi.fn(async () => ({ ...success, data: { ...page, citation_records } }));
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service });
-            socket.emitMessage(read);
-            await flushMicrotasks();
-            const reply = sent(socket)[2];
-            expect(reply.error_code).toBe('operation_failed');
-            expect(JSON.stringify([vi.mocked(failed.callbacks.onError).mock.calls, reply, vi.mocked(logger).mock.calls])).not.toMatch(/private|zotero\.org/);
-        });
-
-        it('sends the intact snapshot and handles reads and literal searches without logging frames', async () => {
-            const handle = vi.fn(async ({ request_id, op }) => ({ ...success, request_id, op }));
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket, callbacks } = await startWord({ service });
-            expect(callbacks.onReady).toHaveBeenCalledWith(expect.objectContaining({ supportsPromptContext: true }));
-            expect(sent(socket)).toMatchObject([
-                { type: 'auth', client_type: 'word-addin', client_features: [] },
-                { type: 'chat', user_prompt: prompt },
-            ]);
-            socket.emitMessage(read);
-            socket.emitMessage({
-                event: 'word_request', request_id: 'search', op: 'word_search',
-                params: { session_id, run_id: 'run', query: 'private search.*' },
-            });
-            await flushMicrotasks();
-            expect(handle).toHaveBeenCalledWith(read, expect.objectContaining({ run: { runId: 'run', threadId: 'thread' } }));
-            expect(sent(socket).slice(2)).toMatchObject([success, { ...success, request_id: 'search', op: 'word_search' }]);
-            socket.emitMessage({ event: 'ask_user_question_request', question_id: 'q', questions: ['private quote'] });
-            await flushMicrotasks();
-            socket.onmessage?.({ data: 'private invalid json' } as MessageEvent);
-            socket.emitClose({ reason: 'private close' });
-            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
-        });
-
         it.each([
-            { retry_trigger: 'user' as const }, { ready: {} }, { ready: { supports_prompt_context: 'true' } },
-            { ready: { supports_prompt_context: false } },
-            { clientType: 'zotero-plugin' }, { user_prompt: { ...prompt, is_resume: true } },
-            { user_prompt: { ...prompt, resumes_run_id: 'parent' } },
-            { user_prompt: { ...prompt, deferred_results: {} } },
-            { user_prompt: { ...prompt, document: undefined } },
-            { user_prompt: { ...prompt, application_state: undefined } },
-            { user_prompt: { ...prompt, document: { ...document, revision: 'native-id' } } },
-            { user_prompt: { ...prompt, library_context: { libraries: [] } } },
-            { user_prompt: { ...prompt, attachments: [{ type: 'word_selection' as const, text: '💡'.repeat(2001) }] } },
-            { user_prompt: { ...prompt, application_state: { ...prompt.application_state, path: 'private' } } },
-        ])('withholds an unsupported, resumed or invalid snapshot (case %#)', async options => {
-            const { socket, callbacks, result } = await startWord(options);
+            { host: null },
+            { host: null, user_prompt: { content: 'private', application_state: { kind: 'editor' } } },
+            { host: null, user_prompt: { content: 'private', attachments: [{ type: 'excerpt', text: 'private' }] } },
+            { clientType: 'another' },
+            { supports: false },
+            { host: { ...client, checkPrompt: () => ({}) } },
+            { host: { ...client, checkPrompt: () => { throw new Error('private'); } } },
+        ])('fails closed before sending unchecked context (case %#)', async options => {
+            const { socket, callbacks, result } = await start(options);
             expect(result).toBeInstanceOf(Error);
             expect(callbacks.onReady).not.toHaveBeenCalled();
-            expect(callbacks.onError).toHaveBeenCalledWith(expect.objectContaining({ type: 'word_context_unavailable' }));
+            expect(callbacks.onError).toHaveBeenCalledOnce();
             expect(sent(socket)).toMatchObject([{ type: 'auth' }]);
-            if ('clientType' in options) expect(sent(socket)[0].client_features).toEqual([]);
+            expect(JSON.stringify([vi.mocked(logger).mock.calls, vi.mocked(callbacks.onError).mock.calls])).not.toContain('private');
         });
 
-        it('sends an explicit quote without granting document access or logging the text', async () => {
-            const handle = vi.fn();
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const user_prompt = { content: 'Explain', attachments: prompt.attachments };
-            const { socket } = await startWord({ service, user_prompt });
-            socket.emitMessage(read);
+        it('reserves chat frames for checked sends while accepting ordinary client events', async () => {
+            const service = new AgentService('http://localhost', {});
+            const { socket } = await start({ service, host: null, user_prompt: { content: 'ordinary' } });
+            const chat = { type: 'chat', run_id: 'other', user_prompt: prompt };
+            expect(service.send(chat)).toBe(false);
+            expect(service.send({ type: 'other', user_prompt: prompt })).toBe(false);
+            expect(service.send(createPreparedJsonMessage({ type: 'chat' }, {}))).toBe(false);
+            expect(service.send(createPreparedJsonMessage({}, { user_prompt: JSON.stringify(prompt) }))).toBe(false);
+            expect(service.send({ toJSON: () => chat })).toBe(false);
+            expect(service.send({ type: 'attachment_resolved', thread_id: 'thread' })).toBe(true);
+            expect(sent(socket).map(frame => frame.type)).toEqual(['auth', 'chat', 'attachment_resolved']);
+            expect(JSON.stringify(sent(socket))).not.toContain('private');
+        });
+
+        it.each([true, false])('sends only the prompt checked before onReady (document: %s)', async withDocument => {
+            const service = new AgentService('http://localhost', {});
+            const checkPrompt = vi.fn(client.checkPrompt);
+            if (withDocument) service.setDocumentClient({ ...client, checkPrompt });
+            const original = withDocument ? prompt : { content: 'ordinary' };
+            const request = JSON.parse(JSON.stringify({ type: 'chat', run_id: 'run', user_prompt: original }));
+            const callbacks = createCallbacks();
+            callbacks.onReady = () => {
+                if (withDocument) request.user_prompt.document.text = 'changed by callback';
+                else request.user_prompt.document = prompt.document;
+            };
+            const connecting = service.connect(request, callbacks, '1', withDocument ? 'editor' : 'zotero-plugin');
             await flushMicrotasks();
-            expect(sent(socket).slice(1)).toMatchObject([
-                { type: 'chat', user_prompt }, { type: 'word_response', error_code: 'access_denied' },
+            const socket = MockWebSocket.instances.at(-1)!;
+            socket.emitOpen();
+            await vi.advanceTimersByTimeAsync(50);
+            socket.emitMessage({ event: 'ready', supports_prompt_context: true });
+            await connecting;
+            expect(sent(socket)[1].user_prompt).toEqual(original);
+            expect(checkPrompt).toHaveBeenCalledTimes(withDocument ? 1 : 0);
+        });
+
+        it('dispatches validated operations only for the active run, socket and session', async () => {
+            const handle = vi.fn().mockResolvedValue(success);
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service });
+            expect(sent(socket)[1].user_prompt).toEqual(prompt);
+            socket.emitMessage({ ...read, op: undefined });
+            socket.emitMessage({ ...read, op: 'other' });
+            socket.emitMessage({ ...read, sessionId: 'other' });
+            socket.emitMessage({ ...read, runId: 'other' });
+            socket.emitMessage(read);
+            await flushMicrotasks(32);
+            expect(handle).toHaveBeenCalledOnce();
+            expect(handle).toHaveBeenCalledWith(read, expect.objectContaining({ run: { runId: 'run', threadId: 'thread' } }));
+            expect(sent(socket).slice(2)).toMatchObject([
+                { error_code: 'invalid_op' }, { error_code: 'access_denied' }, { error_code: 'access_denied' }, success,
             ]);
-            expect(handle).not.toHaveBeenCalled();
+            const next = await start({ service, user_prompt: { content: 'private' } });
+            next.socket.emitMessage(read);
+            await flushMicrotasks();
+            expect(sent(next.socket)[2]).toMatchObject({ type: 'editor_response', error_code: 'access_denied' });
+            expect(handle).toHaveBeenCalledOnce();
             expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
         });
 
-        it('allows context-free chat but refuses requests with no consent, a stale owner or unsupported params', async () => {
+        it('denies operations even with a handler when no client is registered', async () => {
             const handle = vi.fn();
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service });
-            socket.emitMessage({ ...read, request_id: '1', op: 'read_document', params: {} });
-            socket.emitMessage({ ...read, request_id: '2', params: { ...read.params, session_id: document.revision } });
-            socket.emitMessage({ ...read, request_id: '3', params: { ...read.params, run_id: 'another' } });
-            socket.emitMessage({ ...read, request_id: '4', params: { ...read.params, handle: 'p1!' } });
-            socket.emitMessage({ ...read, request_id: '5', op: 'word_search', params: { session_id, run_id: 'run', query: 'x'.repeat(201) } });
-            await flushMicrotasks(30);
-            expect(sent(socket).slice(2).map(frame => frame.error_code)).toEqual([
-                'unsupported_op', 'access_denied', 'access_denied', 'invalid_params', 'invalid_params',
-            ]);
-            const next = await startWord({ service, user_prompt: { content: 'Chat' }, ready: {} });
-            next.socket.emitMessage(read);
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service, host: null, user_prompt: { content: 'ordinary' } });
+            socket.emitMessage(read);
             await flushMicrotasks();
-            expect(sent(next.socket).slice(1)).toMatchObject([
-                { type: 'chat', user_prompt: { content: 'Chat' } },
-                { type: 'word_response', error_code: 'access_denied' },
-            ]);
             expect(handle).not.toHaveBeenCalled();
-        });
-
-        it('rejects mismatched, oversized and failed replies without echoing exception text', async () => {
-            const handle = vi.fn()
-                .mockResolvedValueOnce({ ...success, request_id: 'wrong' })
-                .mockResolvedValueOnce({ ...success, op: 'word_search' })
-                .mockResolvedValueOnce({ ...success, data: { ...data, session_id: 'wrong' } })
-                .mockResolvedValueOnce({ ...success, data: { ...data, paragraphs: [{ id: 'p1', text: '💡'.repeat(4000) }] } })
-                .mockRejectedValueOnce(new Error('private exception'))
-                .mockResolvedValueOnce({ ...success, data: null, error: 'private error', error_code: 'stale_target' });
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service });
-            for (let i = 0; i < 6; i++) socket.emitMessage(read);
-            await flushMicrotasks(40);
-            const responses = sent(socket).slice(2);
-            expect(responses.map(frame => frame.error_code)).toEqual([...Array(5).fill('operation_failed'), 'stale_target']);
-            expect(JSON.stringify([responses, vi.mocked(logger).mock.calls])).not.toContain('private');
+            expect(sent(socket)[2]).toMatchObject({ type: 'editor_response', error_code: 'access_denied' });
         });
 
         it.each(['done', 'cancel', 'reconnect'])('drops a pending reply after %s', async action => {
-            const pending = Promise.withResolvers<typeof success>();
-            const handle = vi.fn(() => pending.promise);
-            const service = new AgentService('http://localhost', { word_request: { handle, errorResponse: vi.fn() } });
-            const { socket } = await startWord({ service });
+            let resolve!: (value: typeof success) => void;
+            const handle = vi.fn(() => new Promise<typeof success>(done => { resolve = done; }));
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service });
             socket.emitMessage(read);
             await flushMicrotasks();
             expect(handle).toHaveBeenCalledOnce();
             if (action === 'done') socket.emitMessage({ event: 'done' });
             if (action === 'cancel') void service.cancel();
-            if (action === 'reconnect') await startWord({ service });
+            if (action === 'reconnect') await start({ service });
             await flushMicrotasks();
-            pending.resolve(success);
+            resolve(success);
             await flushMicrotasks();
-            expect(MockWebSocket.instances.flatMap(sent).some(frame => frame.type === 'word_response')).toBe(false);
+            expect(MockWebSocket.instances.flatMap(sent).some(frame => frame.type === 'editor_response')).toBe(false);
+        });
+
+        it('keeps parse failures, early close reasons and late callback errors out of diagnostics', async () => {
+            const service = new AgentService('http://localhost', {});
+            service.setDocumentClient(client);
+            const callbacks = createCallbacks();
+            const outcome = service.connect({ type: 'chat', run_id: 'run', user_prompt: { content: 'private' } } as AgentRunRequest,
+                callbacks, '1', 'editor').catch(error => error);
+            await flushMicrotasks();
+            const early = MockWebSocket.instances.at(-1)!;
+            early.emitClose({ reason: 'private reason' });
+            expect((await outcome).message).not.toContain('private');
+            expect(JSON.stringify(vi.mocked(callbacks.onClose!).mock.calls)).not.toContain('private');
+
+            const { socket, callbacks: live } = await start({ service, user_prompt: { content: 'private' } });
+            socket.onmessage?.({ data: 'private invalid json' } as MessageEvent);
+            socket.emitMessage({ event: 'ask_user_question_request', question_id: 'q', questions: ['private quote'] });
+            let reject!: (error: Error) => void;
+            vi.mocked(live.onPart).mockImplementation(() => new Promise<void>((_, fail) => { reject = fail; }));
+            socket.emitMessage({ event: 'part', part: { args: 'private tool data' } });
+            await flushMicrotasks(20);
+            socket.emitClose({ reason: 'private close' });
+            reject(new Error('private callback'));
+            await flushMicrotasks();
+            expect(JSON.stringify([vi.mocked(logger).mock.calls, vi.mocked(live.onError).mock.calls,
+                vi.mocked(live.onClose!).mock.calls])).not.toContain('private');
         });
 
         it('preserves historical prompt fields and omits malformed history bodies from diagnostics', async () => {
@@ -922,7 +871,7 @@ describe('AgentService reconnect handling', () => {
     });
 
     it.each([
-        ['session_error', { error: { name: 'AuthRetryableFetchError' } }, 'retryable_fetch'],
+        ['session_error', { error: { name: 'AuthRetryableFetchError', message: 'private error' } }, 'retryable_fetch'],
         ['no_session', { data: { session: null } }, undefined],
         ['account_changed', Object.assign(new Error('private error'), { code: 'ACCOUNT_CHANGED' }), undefined],
         ['unexpected', Object.assign(new Error('private error'), { name: 'private name' }), 'other'],
@@ -935,6 +884,7 @@ describe('AgentService reconnect handling', () => {
             auth_stage: 'get_session', auth_failure_reason: reason, auth_error_type: type,
         });
         expect(JSON.stringify(error.evidence)).not.toContain('private');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
         expect(MockWebSocket.instances).toHaveLength(0);
     });
 
@@ -942,13 +892,14 @@ describe('AgentService reconnect handling', () => {
         mockSupabase.auth.getSession.mockResolvedValueOnce({
             data: { session: { access_token: 'old', expires_at: Math.floor(Date.now() / 1000) + 10 } },
         });
-        mockSupabase.auth.refreshSession.mockResolvedValueOnce({ error: { name: 'AuthApiError' } });
+        mockSupabase.auth.refreshSession.mockResolvedValueOnce({ error: { name: 'AuthApiError', message: 'private error' } });
         const service = new AgentService('https://api.example.com');
         await expect(service.connect({ type: 'chat' } as AgentRunRequest, createCallbacks())).rejects.toMatchObject({
             evidence: { auth: {
                 auth_stage: 'refresh_session', auth_failure_reason: 'refresh_failed', auth_error_type: 'auth_api',
             } },
         });
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
     });
 
     it('identifies a timeout that occurs while checking the auth session', async () => {

@@ -2,7 +2,7 @@
  * Provider-mode WebSocket connection.
  *
  * A provider connection serves the backend's Zotero data requests for agent
- * runs that were started on another client (e.g. the Word add-in), using the
+ * runs that were started on another client, using the
  * exact same data handlers as a regular chat connection. It never starts runs.
  *
  * Lifecycle:
@@ -23,6 +23,8 @@ import { logger } from '../platform/logger';
 import { resolveClientIdentity, watchInstanceIdentity } from './clientIdentity';
 import {
     AgentDataProviderMap,
+    accessDenied,
+    isClientOperation,
     resolveDefaultAgentDataProvider,
     unknownDataRequestErrorResponse,
     NOOP_KEEPALIVE,
@@ -34,7 +36,6 @@ import {
 } from './agentDataDispatch';
 import { getWSAuthToken } from './agentService';
 import { WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
-import { WORD_REQUEST_EVENT, WORD_RESPONSE_TYPE, wordError } from '../protocol/wordProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
     isPreparedJsonMessage,
@@ -102,7 +103,6 @@ export class ProviderConnection {
     private requestsServed: number = 0;
     private lastRequestAt: number | null = null;
     private lastCloseCode: number | null = null;
-    private lastCloseReason: string | null = null;
     private reconnectAttempts: number = 0;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -151,7 +151,7 @@ export class ProviderConnection {
             requestsServed: this.requestsServed,
             lastRequestAt: this.lastRequestAt,
             lastCloseCode: this.lastCloseCode,
-            lastCloseReason: this.lastCloseReason,
+            lastCloseReason: null,
             reconnectAttempts: this.reconnectAttempts,
         };
     }
@@ -270,7 +270,7 @@ export class ProviderConnection {
                         if (!current()) return;
                         return this.handleMessage(parsed, receivedAt, () => finish(), current);
                     }).catch(err => {
-                        logger(`ProviderConnection: Unhandled error in message queue: ${err}`, 1);
+                        logger(`ProviderConnection: Unhandled error in message queue`, 1);
                     }).finally(() => {
                         arrivals.shift();
                     });
@@ -283,12 +283,11 @@ export class ProviderConnection {
 
                 wsInstance.onclose = (event) => {
                     if (this.ws !== wsInstance) return;
-                    logger(`ProviderConnection: Closed - code=${event.code}, reason=${event.reason}, clean=${event.wasClean}`, 1);
+                    logger(`ProviderConnection: Closed - code=${event.code}, clean=${event.wasClean}`, 1);
                     const wasConnected = this.connectedAt !== null;
                     this.lastCloseCode = event.code;
-                    this.lastCloseReason = event.reason || null;
                     this.resetConnectionState();
-                    finish(new Error(`Provider connection closed: ${event.reason || 'unknown reason'}`));
+                    finish(new Error(`Provider connection closed (code ${event.code})`));
                     // A normal close (code 1000) is the backend's idle-close —
                     // expected; the next wake reopens. An abnormal drop after a
                     // successful connect gets one reconnect attempt so requests
@@ -305,7 +304,7 @@ export class ProviderConnection {
             });
         } catch (error) {
             this.connecting = false;
-            logger(`ProviderConnection: Connection setup error: ${error}`, 1);
+            logger(`ProviderConnection: Connection setup error`, 1);
             throw error;
         }
     }
@@ -322,11 +321,11 @@ export class ProviderConnection {
         const wsToClose = this.ws;
         if (wsToClose) {
             if (wsToClose.readyState === WebSocket.OPEN || wsToClose.readyState === WebSocket.CONNECTING) {
-                logger(`ProviderConnection: Closing - code=${code}, reason=${reason}`, 1);
+                logger(`ProviderConnection: Closing - code=${code}`, 1);
                 try {
                     wsToClose.close(code, reason);
                 } catch (error) {
-                    logger(`ProviderConnection: Error closing WebSocket: ${error}`, 1);
+                    logger(`ProviderConnection: Error closing WebSocket`, 1);
                 }
             }
         }
@@ -362,7 +361,7 @@ export class ProviderConnection {
             this.connect({ wakeId }).then(() => {
                 this.reconnectAttempts = 0;
             }).catch(err => {
-                logger(`ProviderConnection: Reconnect failed: ${err}`, 1);
+                logger(`ProviderConnection: Reconnect failed`, 1);
             });
         }, 2000);
     }
@@ -391,27 +390,15 @@ export class ProviderConnection {
                         timing: { ...current.timing, ...resolveBusyContext() },
                     }));
                 } catch (error) {
-                    logger(`ProviderConnection: Failed to attach busy context: ${error}`, 1);
+                    logger(`ProviderConnection: Failed to attach busy context`, 1);
                 }
             }
         } else if ('request_id' in data && 'type' in data && !isRequestSignal(data.type)) {
             try {
                 data = { ...data, timing: { ...(data as any).timing, ...resolveBusyContext() } };
             } catch (error) {
-                logger(`ProviderConnection: Failed to attach busy context: ${error}`, 1);
+                logger(`ProviderConnection: Failed to attach busy context`, 1);
             }
-        }
-        const sanitized: Record<string, any> = isPreparedJsonMessage(data)
-            ? { ...preparedJsonEnvelope(data), result: '[stripped for log]' }
-            : { ...data };
-        if ('pages' in sanitized && sanitized.type === 'zotero_attachment_page_images') {
-            sanitized.pages = '[stripped for log]';
-        }
-        if ('result' in sanitized && sanitized.type === 'zotero_document') {
-            sanitized.result = '[stripped for log]';
-        }
-        if (sanitized.type !== 'prepare_citation' && sanitized.type !== WORD_RESPONSE_TYPE) {
-            logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
         }
         this.ws.send(
             isPreparedJsonMessage(data)
@@ -444,7 +431,7 @@ export class ProviderConnection {
             };
             this.send(ack);
         } catch (error) {
-            logger(`ProviderConnection: Failed to send request_received ack: ${error}`, 1);
+            logger(`ProviderConnection: Failed to send request_received ack`, 1);
         }
     }
 
@@ -490,7 +477,7 @@ export class ProviderConnection {
                 };
                 this.send(keepalive);
             } catch (error) {
-                logger(`ProviderConnection: Failed to send request_keepalive: ${error}`, 1);
+                logger(`ProviderConnection: Failed to send request_keepalive`, 1);
             }
         }, REQUEST_KEEPALIVE_INTERVAL_MS);
         this.activeKeepalives.add(controller);
@@ -536,26 +523,23 @@ export class ProviderConnection {
             }
 
             case 'error': {
-                logger(`ProviderConnection: Server error: ${event.type} - ${event.message}`, 1);
+                logger('ProviderConnection: Server error', 1);
                 break;
             }
-
-            case WORD_REQUEST_EVENT:
-                // A provider socket never owns the Word pane's document.
-                this.takeKeepalive(event.request_id).stop();
-                if (typeof event.request_id === 'string' && event.request_id && typeof event.op === 'string') {
-                    this.send(wordError(event, 'access_denied'));
-                }
-                break;
 
             default: {
                 const eventName = event.event;
                 const requestId = typeof event.request_id === 'string' ? event.request_id : null;
                 const keepalive = this.takeKeepalive(requestId);
+                if (isClientOperation(event)) {
+                    keepalive.stop();
+                    this.send(accessDenied(event));
+                    break;
+                }
                 const entry = this.getDataProvider()[eventName];
                 if (!entry) {
                     keepalive.stop();
-                    logger(`ProviderConnection: Unknown event type: ${eventName}`, 1);
+                    logger('ProviderConnection: Unknown event type', 1);
                     const errorResponse = unknownDataRequestErrorResponse(event);
                     if (errorResponse) {
                         this.send(errorResponse);
@@ -587,7 +571,7 @@ export class ProviderConnection {
                             keepalive.stop();
                             if (!current()) return;
                             if (eventName !== 'prepare_citation_request') {
-                                logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
+                                logger(`ProviderConnection: ${eventName} failed`, 1);
                             }
                             this.send(entry.errorResponse(event, err));
                         });

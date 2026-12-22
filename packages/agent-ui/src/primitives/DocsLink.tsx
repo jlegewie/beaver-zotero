@@ -20,7 +20,7 @@ export interface DocsLinkProps {
  *
  * Both halves of "open the docs" are client-specific: the docs base URL (a
  * separate deployment each client learns differently) and what opening a URL
- * means (neither a Zotero chrome window nor an Office task pane may navigate
+ * means (neither a chrome window nor an embedded pane may navigate
  * itself). So this component owns only the shape of the link and reaches both
  * through the host registry.
  */

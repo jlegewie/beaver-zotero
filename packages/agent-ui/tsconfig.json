@@ -14,7 +14,7 @@
   //     which requires `React` in scope) and NOT "react-jsx", even though
   //     "react-jsx" also typechecks. The two clients transform JSX
   //     differently — beaver-zotero's webpack runs @babel/preset-react in its
-  //     default classic mode, while the Word add-in compiles with
+  //     default classic mode, while other clients may compile with
   //     "react-jsx" — so the only source form that works in both is a file
   //     that imports React explicitly. "react-jsx" would accept a file that
   //     omits the import and let it fail at runtime in the Zotero bundle;

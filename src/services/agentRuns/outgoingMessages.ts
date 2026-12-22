@@ -20,7 +20,7 @@ import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAt
 import { agentRunService } from '@beaver/agent-core/transport/agentService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import { isSharedAttachment, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import { systemDelay } from '../../utils/systemTimers';
 import { copyIn } from './copyIn';
@@ -187,7 +187,7 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
             // A table is the Zotero item its key names: `<library ref>-<item key>`.
             const split = attachment.reference.key.lastIndexOf('-');
             if (split > 0) addItem({ library_ref: attachment.reference.key.slice(0, split) }, attachment.reference.key.slice(split + 1));
-        } else if (attachment.type !== 'word_selection') addItem(attachment, attachment.zotero_key);
+        } else if (isSharedAttachment(attachment)) addItem(attachment, attachment.zotero_key);
     }
     return {
         content: prompt.content ?? '',
