@@ -1319,7 +1319,7 @@ export interface WSFileDownloadReport {
      * storage has no copy. `failed`: the download failed. `timed_out`: still
      * downloading when the read stopped waiting. `unavailable`: Zotero could
      * not start a download (offline, not signed in, WebDAV not verified).
-     * `limit_reached`: the run already downloaded its share of files.
+     * `limit_reached`: the run has no download slots available.
      */
     outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
     /** Zotero had marked the file as available in remote storage before the attempt. */
