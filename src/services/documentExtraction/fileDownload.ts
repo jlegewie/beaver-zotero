@@ -27,7 +27,7 @@ import {
     wasRemoteFileRecentlyMissing,
 } from './attachmentSource';
 
-/** Downloads one run may start; reads past it are refused, not queued. */
+/** Per-run cap on downloads in progress, completed or of uncertain outcome. */
 export const MAX_FILE_DOWNLOADS_PER_RUN = 10;
 /**
  * How long a read waits for its download. The backend gives a document read
@@ -171,36 +171,49 @@ export function missingFileStatus(item: Zotero.Item): MissingFileStatus {
     };
 }
 
-// Downloads are owned by whichever bundle's handler starts them. Both maps
-// hold primitives and promises only.
-const downloadsByRun = new Map<string, number>();
+// A late refund belongs to the original counter even if the run has been evicted.
+interface DownloadCounter {
+    used: number;
+}
+
+const downloadsByRun = new Map<string, DownloadCounter>();
 const inflightDownloads = new Map<string, Promise<DownloadOutcome>>();
 
 /** Count a download against its run, forgetting the oldest runs beyond the tracked limit. */
-function takeDownloadSlot(runId: string): boolean {
-    const used = downloadsByRun.get(runId) ?? 0;
-    if (used >= MAX_FILE_DOWNLOADS_PER_RUN) return false;
+function takeDownloadSlot(runId: string): DownloadCounter | undefined {
+    const counter = downloadsByRun.get(runId) ?? { used: 0 };
+    if (counter.used >= MAX_FILE_DOWNLOADS_PER_RUN) return undefined;
+    counter.used++;
     downloadsByRun.delete(runId);
-    downloadsByRun.set(runId, used + 1);
+    downloadsByRun.set(runId, counter);
     while (downloadsByRun.size > MAX_TRACKED_RUNS) {
         const oldest = downloadsByRun.keys().next().value;
         if (oldest === undefined) break;
         downloadsByRun.delete(oldest);
     }
-    return true;
+    return counter;
 }
 
 async function runDownload(item: Zotero.Item): Promise<DownloadOutcome> {
     try {
         // `false` means Zotero would not start: offline, no API key, or an
-        // unverified WebDAV server. A 404 resolves without a file.
+        // unverified WebDAV server.
         const result = await Zotero.Sync.Runner.downloadFile(item);
         if (result === false) return 'unavailable';
+        if (await item.getFilePathAsync()) return 'downloaded';
+
+        // Both a 404 and a ZIP extracted without its primary file can report
+        // localChanges: false. Ignore hidden metadata when checking for resources.
+        const directory = Zotero.Attachments.getStorageDirectory(item).path;
+        const entries = await IOUtils.getChildren(directory).catch(error => {
+            if (error?.name === 'NotFoundError') return [];
+            throw error;
+        });
+        if (entries.some(path => !PathUtils.filename(path).startsWith('.'))) return 'failed';
     } catch (error) {
         logger(`fileDownload: download failed for ${item.libraryID}-${item.key}: ${error}`, 1);
         return 'failed';
     }
-    if (await item.getFilePathAsync()) return 'downloaded';
     markRemoteFileMissing(item);
     return 'not_on_server';
 }
@@ -255,8 +268,15 @@ export async function downloadFileOnDemand(
     if (!pending) {
         // A read that has already ended, or whose run was stopped, never starts a download.
         if (options.signal?.aborted || options.runStopped?.aborted) return report('timed_out');
-        if (!options.uncapped && !takeDownloadSlot(options.runId)) return report('limit_reached');
-        pending = runDownload(item).finally(() => inflightDownloads.delete(itemRef));
+        const counter = options.uncapped ? undefined : takeDownloadSlot(options.runId);
+        if (!options.uncapped && !counter) return report('limit_reached');
+        // Settle the slot once per download, even if every reader stopped waiting.
+        pending = runDownload(item).then(outcome => {
+            if (counter && (outcome === 'not_on_server' || outcome === 'unavailable')) {
+                counter.used--;
+            }
+            return outcome;
+        }).finally(() => inflightDownloads.delete(itemRef));
         inflightDownloads.set(itemRef, pending);
     }
     return report(await waitForDownload(pending, options.waitMs ?? DOWNLOAD_WAIT_MS, options.signal));
@@ -282,7 +302,7 @@ function downloadFailureMessage(
         case 'unavailable':
             return `Zotero could not download the ${fileLabel} file for ${requestKey} from remote storage: Zotero is offline, not signed in to Zotero sync, or its WebDAV server is not verified. The user can open the file in Zotero to download it.`;
         case 'limit_reached':
-            return `The ${fileLabel} file for ${requestKey} is not on this computer, and Beaver already downloaded ${MAX_FILE_DOWNLOADS_PER_RUN} files in this response. The user can open the file in Zotero to download it, or ask again.`;
+            return 'This file needs a download to this computer, and the download limit was reached. Skip it for this response. Keep reading other files. The user can open it in Zotero or ask again.';
         case 'failed':
             return `Downloading the ${fileLabel} file for ${requestKey} from remote storage failed. The user can open the file in Zotero to download it, then ask again.`;
     }
