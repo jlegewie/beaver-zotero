@@ -202,6 +202,7 @@ const entryPaths = [
   "src/run-state/batchApprovalAnswers.ts",
   "src/run-state/batchProgress.ts",
   "src/run-state/toolResultViews.ts",
+  "src/run-state/figures.ts",
   "src/run-state/toolResultTypes.ts",
   "src/run-state/toolCallRequest.ts",
   "src/run-state/runResumeHelpers.ts",

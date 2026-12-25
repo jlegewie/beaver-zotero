@@ -99,6 +99,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
     view_page_images: ViewIcon,
     view_pages: ViewIcon,
     view: ViewIcon,
+    capture_figure: ViewIcon,
 
     // Note tools
     read_note: TextAlignLeftIcon,

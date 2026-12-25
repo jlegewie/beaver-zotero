@@ -1243,3 +1243,168 @@
     -moz-appearance: none;
     appearance: none;
 }
+
+/*
+ * A figure of a PDF shown in an answer. The cut-out keeps its white paper in
+ * dark mode, since inverting would change the colours a legend refers to.
+ */
+.beaver-root .paper-figure {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0;
+    max-width: 100%;
+}
+
+.beaver-root .paper-figure-frame {
+    position: relative;
+    display: block;
+    max-width: 100%;
+    width: fit-content;
+}
+
+.beaver-root .paper-figure-image {
+    position: relative;
+    display: block;
+    box-sizing: content-box;
+    max-width: calc(100% - 18px);
+    margin: 0;
+    padding: 8px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 8px;
+    background: #fff;
+    appearance: none;
+    cursor: zoom-in;
+    overflow: hidden;
+}
+
+.beaver-root .paper-figure-image:disabled {
+    cursor: default;
+    background: var(--fill-quinary);
+}
+
+.beaver-root .paper-figure-image:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
+
+.beaver-root .paper-figure-image img,
+.beaver-root .paper-figure-image svg,
+.beaver-root .paper-figure-expanded-image img,
+.beaver-root .paper-figure-expanded-image svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.beaver-root .paper-figure-actions {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: flex;
+    gap: 6px;
+    padding: 4px 6px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 6px;
+    background: var(--material-sidepane);
+    opacity: 0;
+    transition: opacity 120ms;
+}
+
+.beaver-root .paper-figure-frame:hover .paper-figure-actions,
+.beaver-root .paper-figure-actions:focus-within {
+    opacity: 1;
+}
+
+.beaver-root .paper-figure-marks-toggle.is-on,
+.beaver-root .paper-figure-marks-toggle.is-on svg {
+    color: var(--accent-blue);
+}
+
+.beaver-root .paper-figure-caption {
+    display: block;
+    font-size: 0.875em;
+    line-height: 1.4;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .paper-figure-caption-text {
+    display: block;
+    user-select: text;
+}
+
+.beaver-root .paper-figure-caption-text.is-folded {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
+.beaver-root .paper-figure-links {
+    display: flex;
+    gap: 12px;
+}
+
+.beaver-root .paper-figure-links button {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    appearance: none;
+    font: inherit;
+    cursor: pointer;
+}
+
+.beaver-root .paper-figure-missing {
+    display: block;
+    padding: 10px 12px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 8px;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .paper-figure-expanded {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: rgba(0, 0, 0, 0.78);
+    cursor: zoom-out;
+    outline: none;
+}
+
+.beaver-root .paper-figure-expanded-image {
+    position: relative;
+    display: block;
+    background: #fff;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.beaver-root .paper-figure-expanded-caption {
+    color: #fff;
+    font-size: 0.9rem;
+}
+
+.beaver-root .paper-figure-expanded-actions {
+    position: absolute;
+    top: 16px;
+    right: 20px;
+    display: flex;
+    gap: 10px;
+    transform: scale(1.5);
+    transform-origin: top right;
+}
+
+.beaver-root .paper-figure-expanded-actions button,
+.beaver-root .paper-figure-expanded-actions button svg {
+    color: #fff;
+}
+
+.beaver-root .paper-figure-expanded-actions .paper-figure-marks-toggle:not(.is-on) {
+    opacity: 0.5;
+}

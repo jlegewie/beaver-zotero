@@ -138,6 +138,8 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // item_change_maps is declaration-only because only a client that validates,
 // executes, renders and undoes edit_item_tags / edit_item_collections may be
 // offered them in place of organize_items.
+// paper_figures is declaration-only because only a client that renders figure
+// tags may be sent answers that contain them.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -184,6 +186,8 @@ const DECLARATION_ONLY_FEATURES = [
     'item_change_maps',
     'streaming_deltas',
     'import_standalone_attachments',
+    'paper_figures',
+    'figure_marks',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

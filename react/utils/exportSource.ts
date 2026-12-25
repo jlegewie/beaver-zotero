@@ -21,7 +21,8 @@ import type { ExternalReference } from '@beaver/agent-core/types/externalReferen
 import { buildExportSource, buildResponseBlocks, buildThreadBlocks, noteFromToolCall } from '@beaver/agent-export/source/buildSource';
 import { buildCitationSnapshot } from '@beaver/agent-export/source/citationSnapshot';
 import type { ExportContent, ExportSource, ExportSourceBlock } from '@beaver/agent-export/types';
-import { mergeRunToolResults } from '@beaver/agent-core/run-state/atoms';
+import { mergeRunToolResults, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
+import { figuresOf } from '@beaver/agent-core/run-state/figures';
 import { resolveToolCallLabelEnrichMap } from './toolCallLabelEnrich';
 import { describeToolCall } from './threadContent';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
@@ -48,6 +49,7 @@ function captureThreadState(runs: AgentRun[]) {
     return {
         title: responseExportTitle(runs, store.get(currentThreadNameAtom)),
         threadId: store.get(currentThreadIdAtom),
+        figures: figuresOf(store.get(toolResultsMapAtom).values()),
         citationContext: {
             citationDataMap: store.get(citationMapAtom),
             externalMapping: store.get(externalReferenceItemMappingAtom),
@@ -109,7 +111,7 @@ export async function buildResponseExportSource(
 ): Promise<ExportSource> {
     const threadState = captureThreadState(runs);
     const describe = content === 'full' ? await toolCallDescriber(runs) : undefined;
-    const blocks = buildResponseBlocks(runs, { content, describeToolCall: describe }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
+    const blocks = buildResponseBlocks(runs, { content, describeToolCall: describe, figures: threadState.figures }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
     return buildExportSource({
         kind: 'response',
         title: threadState.title,
@@ -132,7 +134,7 @@ export async function buildThreadExportSource(runs: AgentRun[], options: { runLi
     const runLink = options.runLinks && threadId
         ? (run: AgentRun) => `zotero://beaver/thread/${threadId}/run/${run.id}`
         : undefined;
-    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall: describe, runLink }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
+    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall: describe, runLink, figures: threadState.figures }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
     return buildExportSource({
         kind: 'thread',
         title: threadState.title,

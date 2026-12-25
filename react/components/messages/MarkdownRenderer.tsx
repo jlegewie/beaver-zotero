@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import Citation from '@beaver/agent-ui/chat/Citation';
+import PaperFigure from '@beaver/agent-ui/chat/PaperFigure';
 import rehypeKatex from 'rehype-katex';
 import { 
     preprocessCitations, 
@@ -87,6 +88,7 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(function Ma
                     citation: ({node, ...props}: any) => {
                         return <Citation {...props} exportRendering={exportRendering} />;
                     },
+                    paperfigure: (props: any) => <PaperFigure figureId={props['data-figure-id'] ?? props.dataFigureId} />,
                     // Exported notes keep a plain anchor: the note editor
                     // handles link clicks itself.
                     ...(exportRendering ? {} : { a: MarkdownLink })

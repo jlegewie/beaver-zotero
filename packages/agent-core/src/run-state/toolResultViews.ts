@@ -486,6 +486,73 @@ export interface OpenAlexNamesView {
 }
 
 // ---------------------------------------------------------------------------
+// Figures (capture_figure)
+// ---------------------------------------------------------------------------
+
+/** A rectangle in fractions (0–1) of the rendered page, from its top-left corner. */
+export interface FigureBox {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+}
+
+/** A rectangle like {@link FigureBox} that may reach into a margin around the page. */
+export type FigureArea = FigureBox;
+
+export type FigureMarkColor = "red" | "blue" | "green" | "orange" | "purple";
+
+/** One mark, laid out and ready to draw. Positions are fractions of the page. */
+export interface FigureMark {
+    kind: "rectangle" | "ellipse" | "highlight" | "arrow";
+    /** What it marks, in words. */
+    target: string;
+    color: FigureMarkColor;
+    /** The marked area. Absent for an arrow. */
+    box?: FigureBox | null;
+    /** The label, broken into lines. Empty without a label. */
+    lines?: string[];
+    label_box?: FigureArea | null;
+    /** Start of the arrow, or of the line that ties a label to its area. */
+    start?: { x: number; y: number } | null;
+    end?: { x: number; y: number } | null;
+}
+
+/** Marks that the client draws over its own render of a figure. */
+export interface FigureMarks {
+    /** The area to show: the figure's box, plus white margins that hold labels. */
+    frame: FigureArea;
+    /** Label size as a fraction of the page height. */
+    font_size: number;
+    items: FigureMark[];
+}
+
+/** A figure or table of a PDF page. Holds where it is, not its pixels: the client renders it. */
+export interface FigureView {
+    view_type: "figure";
+    /** Named by the figure tags of the thread. */
+    figure_id: string;
+    /** Printed label, e.g. "Figure 2". */
+    label: string;
+    caption?: string | null;
+    library_id: number;
+    zotero_key: string;
+    library_ref?: string | null;
+    /** The source as "Author Year". */
+    display_name?: string | null;
+    /** 1-based physical page. */
+    page_number: number;
+    page_label?: string | null;
+    box: FigureBox;
+    /** Size of the cut-out, in pixels at the resolution it was captured in. */
+    width: number;
+    height: number;
+    /** Darkness of the cut-out in a 16 × 16 grid, one hex digit per cell. See `showsSameFigure`. */
+    fingerprint?: string | null;
+    marks?: FigureMarks | null;
+}
+
+// ---------------------------------------------------------------------------
 // Item edits (edit_item_tags, edit_item_collections)
 // ---------------------------------------------------------------------------
 
@@ -567,7 +634,8 @@ export type ToolResultView =
     | AttachmentSearchView
     | UserQuestionView
     | BatchJobView
-    | OpenAlexNamesView;
+    | OpenAlexNamesView
+    | FigureView;
 
 // ---------------------------------------------------------------------------
 // Type guards
@@ -588,6 +656,12 @@ export function isToolResultView(value: unknown): value is ToolResultView {
     }
     if (viewType === 'openalex_names') {
         return Array.isArray((value as OpenAlexNamesView).results);
+    }
+    if (viewType === 'figure') {
+        const view = value as FigureView;
+        return typeof view.figure_id === 'string' && typeof view.label === 'string'
+            && typeof view.page_number === 'number' && view.width > 0 && view.height > 0
+            && !!view.box && view.box.right > view.box.left && view.box.bottom > view.box.top;
     }
     if (viewType === 'item_tag_edits') {
         const view = value as ItemTagEditsView;

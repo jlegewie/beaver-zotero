@@ -56,6 +56,7 @@ export { default as RepeatIcon } from './RepeatIcon';
 export { default as GlobalSearchIcon } from './GlobalSearchIcon';
 export { default as GlobeIcon } from './GlobeIcon';
 export { default as CopyIcon } from './CopyIcon';
+export { default as ExpandIcon } from './ExpandIcon';
 export { default as BookCopyIcon } from './BookCopyIcon';
 export { default as TableIcon } from './TableIcon';
 export { default as BubbleChatQuestionIcon } from './BubbleChatQuestionIcon';

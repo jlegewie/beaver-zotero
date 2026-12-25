@@ -3,6 +3,7 @@ import { ToolCallPart } from '../agents/types';
 import { getToolBaseLabel, parseArgs } from './toolCallRequest';
 import { textAnnotationStyle } from '../types/agentActions/createAnnotations';
 import { countItemEditTargets, isExternalReferenceListView, isItemRow, openAlexFilterName, relatedWorksViewInfo, searchViewInfo, type ToolResultView } from './toolResultViews';
+import { figureSourceLabel } from './figures';
 import { authorLastNames, webPageDetails, type ExternalReference } from '../types/externalReferences';
 import { LISTABLE_SPECIAL_COLLECTION_NAMES } from '../protocol/agentProtocol';
 
@@ -814,6 +815,13 @@ function computeMainLabel(
                 return locator ? `${baseLabel}: ${resolvedName}, ${locator}` : `${baseLabel}: ${resolvedName}`;
             }
             return baseLabel;
+        }
+
+        case 'capture_figure': {
+            const figure = view?.view_type === 'figure' ? view : null;
+            const label = figure?.label ?? (typeof args.figure === 'string' ? truncate(args.figure, 40) : null);
+            if (!label) return baseLabel;
+            return figure?.display_name ? `${baseLabel} ${label}: ${figureSourceLabel(figure)}` : `${baseLabel} ${label}`;
         }
 
         // === Annotation tools ===

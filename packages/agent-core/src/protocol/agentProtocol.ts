@@ -3550,6 +3550,17 @@ export const CLIENT_FEATURES = {
      * and makes it standalone again on undo (`moved_attachment`).
      */
     IMPORT_STANDALONE_ATTACHMENTS: 'import_standalone_attachments',
+    /**
+     * Answers may contain `<figure id="fig-…"/>`: the client looks the id up in
+     * the thread's `capture_figure` results (`FigureView`) and shows that part
+     * of the PDF page, rendered from the user's copy of the file.
+     */
+    PAPER_FIGURES: 'paper_figures',
+    /**
+     * The client draws the `marks` of a `FigureView`: outlines, highlights,
+     * arrows and labels over the figure. Needs `paper_figures` too.
+     */
+    FIGURE_MARKS: 'figure_marks',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

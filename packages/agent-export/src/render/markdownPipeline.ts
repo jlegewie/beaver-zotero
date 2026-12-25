@@ -14,6 +14,7 @@ import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { itemLinkExportHref } from '@beaver/agent-core/identity/itemLinks';
+import { replaceFigureReferences } from '@beaver/agent-core/run-state/figures';
 import { processPartialContent } from './partialContent';
 import { unwrapLegacyNoteTags } from './legacyNoteTags';
 import { classNames, hastTextContent, type HastNode } from './hast';
@@ -54,6 +55,7 @@ export const markdownSanitizeSchema = {
     attributes: {
         ...defaultSchema.attributes,
         citation: citationDataAttributes,
+        paperfigure: ['data-figure-id', 'dataFigureId'],
     },
     protocols: {
         ...defaultSchema.protocols,
@@ -62,6 +64,7 @@ export const markdownSanitizeSchema = {
     tagNames: [
         ...(defaultSchema.tagNames || []).filter((tagName) => !blockedTagNames.has(tagName)),
         'citation',
+        'paperfigure',
     ],
 };
 
@@ -282,7 +285,8 @@ export function noteRehypePlugins(textDirection?: TextDirectionOptions): Pluggab
 
 /**
  * Prepare model Markdown for the parser: complete or drop fragments a stream
- * cuts off, replace legacy `<note>` sections, normalize citation tags with the
+ * cuts off, replace legacy `<note>` sections, turn figure tags into
+ * `<paperfigure>` elements, normalize citation tags with the
  * host's `preprocessCitations`, and rewrite `\(…\)` / `\[…\]` math
  * delimiters as dollars.
  */
@@ -293,6 +297,10 @@ export function prepareMarkdownSource(
     let markdown = processPartialContent(content, options.exportRendering);
     // Threads predating the `create_note` tool still carry `<note>` sections.
     markdown = unwrapLegacyNoteTags(markdown);
+    // Exports replace the figures they can name before this (`buildResponseBlocks`).
+    markdown = replaceFigureReferences(markdown, (id) => (
+        options.exportRendering ? '' : `<paperfigure data-figure-id="${id}"></paperfigure>`
+    ));
     if (options.preprocessCitations) markdown = options.preprocessCitations(markdown);
     return markdown
         .replace(/```plaintext\s*([\s\S]*?)\s*```/, '$1')
