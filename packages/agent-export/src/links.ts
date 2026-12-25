@@ -5,7 +5,8 @@
  * - Links into the library work only where Zotero is installed, so they are
  *   kept only with `linkItems`: Beaver item links (`u-KEY`, written as
  *   `zotero://select/…`) and `zotero://` links in notes.
- * - Anything else (local files, Beaver's own links) becomes its text.
+ * - Anything else (local files, Beaver's own links, links to figures of the
+ *   chat) becomes its text.
  */
 
 import { itemLinkExportHref, parseItemLinkHref } from '@beaver/agent-core/identity/itemLinks';

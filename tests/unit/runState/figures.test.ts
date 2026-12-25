@@ -6,6 +6,8 @@ import {
     figureCaptionText,
     figureExportMarkdown,
     figureMarks,
+    linkedMarks,
+    parseFigureHref,
     replaceFigureReferences,
     showsSameFigure,
     hiddenMarksAtom,
@@ -14,7 +16,15 @@ import {
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { isToolResultView, type FigureMarks, type FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import { getToolCallLabel } from '@beaver/agent-core/run-state/toolLabels';
+import JSZip from 'jszip';
 import { buildResponseBlocks } from '@beaver/agent-export/source/buildSource';
+import { parseExportSource } from '@beaver/agent-export/parse/parseExportDoc';
+import { renderNoteMarkdownHtml } from '@beaver/agent-export/render/noteHtml';
+import { writeDocx } from '@beaver/agent-export/docx/writeDocx';
+import { writeHtml } from '@beaver/agent-export/html/writeHtml';
+import { writeLatex } from '@beaver/agent-export/latex/writeLatex';
+import { writeMarkdown } from '@beaver/agent-export/markdown/writeMarkdown';
+import type { FormattedCitations } from '@beaver/agent-export/types';
 import MarkedFigure, { markedSize } from '@beaver/agent-ui/chat/MarkedFigure';
 import MarkdownRenderer from '../../../react/components/messages/MarkdownRenderer';
 
@@ -85,6 +95,29 @@ describe('figure references', () => {
     it('rejects a view without an area', () => {
         expect(isToolResultView(figure)).toBe(true);
         expect(isToolResultView({ ...figure, box: { left: 0.5, top: 0, right: 0.5, bottom: 1 } })).toBe(false);
+    });
+});
+
+describe('links to figures', () => {
+    it.each([
+        ['fig-7K2PQ', { figureId: 'fig-7K2PQ', mark: null }],
+        ['fig-7K2PQ#', { figureId: 'fig-7K2PQ', mark: null }],
+        ['fig-7K2PQ#12', { figureId: 'fig-7K2PQ', mark: 12 }],
+        ['fig-7K2PQ#a', { figureId: 'fig-7K2PQ', mark: NaN }],
+        ['fig-1.png', null],
+        ['https://example.org/fig-7K2PQ#1', null],
+        ['#fig-7K2PQ', null],
+        [undefined, null],
+    ])('reads %s', (href, target) => {
+        expect(parseFigureHref(href)).toEqual(target);
+    });
+
+    it('names no mark that was stored without a number', () => {
+        const item = { kind: 'arrow', target: 'x', color: 'red', end: { x: 0, y: 0 } } as const;
+        const marks: FigureMarks = { frame: { left: 0, top: 0, right: 1, bottom: 1 }, font_size: 0.02, items: [item, { ...item, number: 1 }] };
+        expect(linkedMarks({ ...figure, marks }, 1)).toEqual([marks.items[1]]);
+        expect(linkedMarks({ ...figure, marks }, NaN)).toEqual([]);
+        expect(linkedMarks(figure, 1)).toEqual([]);
     });
 });
 
@@ -171,6 +204,39 @@ describe('figures outside the chat', () => {
             .toEqual([{ type: 'markdown', markdown: link }]);
         expect(figureExportMarkdown({ ...figure, library_ref: 'g12' })).toContain('zotero://open-pdf/groups/12/items/');
         expect(figureExportMarkdown({ ...figure, library_ref: null })).toBe('Figure 2 (Lee & Kim 2020, p. 112)');
+    });
+
+    it('writes links to figures as their text in every file format', async () => {
+        const markdown = 'See [the *peak*](fig-7K2PQ#1 "t"), [Figure 2](fig-7K2PQ), [a ref][r] and <a href="fig-7K2PQ#1">raw</a>.\n\n'
+            + '| A |\n|---|\n| [cell](fig-7K2PQ#2) |\n\n[r]: fig-7K2PQ#2';
+        const doc = parseExportSource({ title: 'T', blocks: [{ type: 'markdown', markdown }] });
+        const citations: FormattedCitations = {
+            styleId: 's', locale: 'en-US', styleClass: 'in-text', clusters: [], bibliography: null, documentData: null,
+        };
+        const options = { linkItems: true, bibliographyTitle: 'References', notesTitle: 'Notes' };
+        const docx = await writeDocx({ doc, citations, options: { ...options, liveCitations: false } });
+        const zip = await JSZip.loadAsync(docx.bytes);
+        const written = [
+            writeMarkdown({ doc, citations, options: { ...options, frontMatter: null } }).markdown,
+            writeHtml({ doc, citations, options }).html,
+            writeLatex({
+                doc, citations, keys: {},
+                options: { ...options, citationPackage: 'biblatex', standalone: false, bibFileName: 'r.bib', date: '' },
+            }).tex,
+            (await Promise.all(Object.values(zip.files).filter((file) => !file.dir).map((file) => file.async('string')))).join('\n'),
+        ];
+        for (const text of written) {
+            expect(text).not.toContain('fig-');
+            for (const label of ['peak', 'Figure 2', 'a ref', 'raw', 'cell']) expect(text).toContain(label);
+        }
+    });
+
+    it('writes links to figures as their text in notes', () => {
+        const markdown = 'See [the *peak*](fig-7K2PQ#1) and <a href="fig-7K2PQ">Figure 2</a>, not [this](https://example.org/).';
+        for (const options of [{}, { textDirection: { all: true } }]) {
+            const html = renderNoteMarkdownHtml(markdown, (text) => text, options);
+            expect(html).toContain('See the <em>peak</em> and Figure 2, not <a href="https://example.org/">this</a>.');
+        }
     });
 
     it('labels the tool call', () => {

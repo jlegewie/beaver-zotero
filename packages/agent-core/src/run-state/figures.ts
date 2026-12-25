@@ -9,7 +9,7 @@
 import { atom } from "jotai/vanilla";
 import type { Atom } from "jotai/vanilla";
 import { toolResultsMapAtom } from "./atoms";
-import { isToolResultView, type FigureMarks, type FigureView } from "./toolResultViews";
+import { isToolResultView, type FigureBox, type FigureMark, type FigureMarks, type FigureView } from "./toolResultViews";
 
 const FIGURE_ID = "fig-[A-Za-z0-9]+";
 
@@ -23,6 +23,25 @@ const FIGURE_REFERENCE = new RegExp(
 export function replaceFigureReferences(markdown: string, replacement: (figureId: string) => string): string {
     if (!markdown.includes("fig-")) return markdown;
     return markdown.replace(FIGURE_REFERENCE, (_, tagId?: string, imageId?: string) => replacement((tagId ?? imageId)!));
+}
+
+/** What a link in an answer names: a mark of a figure by its number, or the whole figure (null). */
+export interface FigureLinkTarget {
+    figureId: string;
+    mark: number | null;
+}
+
+const FIGURE_HREF = new RegExp(`^(${FIGURE_ID})(?:#(.*))?$`);
+
+/**
+ * Reads the href of a link to a figure, `fig-…` or `fig-…#1`. Null for every
+ * other href. A fragment that is no number gives NaN, which names no mark.
+ */
+export function parseFigureHref(href: string | null | undefined): FigureLinkTarget | null {
+    const match = href ? FIGURE_HREF.exec(href.trim()) : null;
+    if (!match) return null;
+    const [, figureId, fragment] = match;
+    return { figureId, mark: !fragment ? null : /^\d+$/.test(fragment) ? Number(fragment) : NaN };
 }
 
 interface ToolReturnLike {
@@ -58,6 +77,34 @@ export function figureMarks(figure: FigureView): FigureMarks | null {
     const { frame } = marks;
     return frame && frame.right > frame.left && frame.bottom > frame.top ? marks : null;
 }
+
+/** The marks that a number names in a figure. */
+export function linkedMarks(figure: FigureView, number: number): FigureMark[] {
+    return figureMarks(figure)?.items.filter((mark) => mark.number === number) ?? [];
+}
+
+/** Half the side of the area that stands for the tip of an arrow, as a fraction of the page. */
+const ARROW_TIP = 0.01;
+
+/** Where marks are on the page. An arrow has only a tip, so a small area around it. */
+export function markAreas(marks: readonly FigureMark[]): FigureBox[] {
+    return marks.flatMap(({ box, end }) => {
+        if (box) return [box];
+        if (!end) return [];
+        return [{ left: end.x - ARROW_TIP, top: end.y - ARROW_TIP, right: end.x + ARROW_TIP, bottom: end.y + ARROW_TIP }];
+    });
+}
+
+/** A mark or figure that is called out, by a link to it, by the pointer over it in a figure, or by a flash. */
+export interface ActiveMark extends FigureLinkTarget {
+    by: "link" | "figure" | "flash";
+}
+
+/** What the user points at, and what flashes because its link was followed. Links and figures both read it. */
+export const activeMarksAtom = atom<{ pointed: ActiveMark | null; flashed: ActiveMark | null }>({
+    pointed: null,
+    flashed: null,
+});
 
 /** Figures whose marks the user hid, by id. Shared by all views of the thread, until the app closes. */
 export const hiddenMarksAtom = atom<ReadonlySet<string>>(new Set<string>());

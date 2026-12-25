@@ -3558,7 +3558,9 @@ export const CLIENT_FEATURES = {
     PAPER_FIGURES: 'paper_figures',
     /**
      * The client draws the `marks` of a `FigureView`: outlines, highlights,
-     * arrows and labels over the figure. Needs `paper_figures` too.
+     * arrows and labels over the figure. It also follows links from the answer
+     * to them, `[the peak](fig-…#1)`, where the number is a mark's `number`,
+     * and `[Figure 1](fig-…)` to the whole figure. Needs `paper_figures` too.
      */
     FIGURE_MARKS: 'figure_marks',
 } as const;

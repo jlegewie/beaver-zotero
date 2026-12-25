@@ -249,6 +249,7 @@
     "./src/chat/useCitationMarker.ts",
     "./src/chat/useCitationViewModel.ts",
     "./src/chat/RenderErrorBoundary.tsx",
+    "./src/chat/FigureLink.tsx",
     "./src/chat/MarkedFigure.tsx",
     "./src/chat/PaperFigure.tsx",
 

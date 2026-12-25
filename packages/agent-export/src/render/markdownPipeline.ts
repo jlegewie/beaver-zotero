@@ -14,7 +14,7 @@ import remarkMath from 'remark-math';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { itemLinkExportHref } from '@beaver/agent-core/identity/itemLinks';
-import { replaceFigureReferences } from '@beaver/agent-core/run-state/figures';
+import { parseFigureHref, replaceFigureReferences } from '@beaver/agent-core/run-state/figures';
 import { processPartialContent } from './partialContent';
 import { unwrapLegacyNoteTags } from './legacyNoteTags';
 import { classNames, hastTextContent, type HastNode } from './hast';
@@ -219,6 +219,24 @@ function transformFootnotes(node: HastNode): void {
     node.children = children;
 }
 
+/**
+ * Rehype plugin that replaces links to figures of the chat (`fig-…`) with
+ * their text. The figures stay in the chat, so nothing else can follow them.
+ */
+export function rehypeFigureLinksAsText() {
+    return (tree: HastNode) => {
+        unwrapFigureLinks(tree);
+    };
+}
+
+function unwrapFigureLinks(node: HastNode): void {
+    node.children = node.children?.flatMap((child): HastNode[] => {
+        unwrapFigureLinks(child);
+        const href = child.tagName === 'a' ? child.properties?.href : null;
+        return typeof href === 'string' && parseFigureHref(href) ? child.children ?? [] : [child];
+    });
+}
+
 const safeProtocol = /^(https?|ircs?|mailto|xmpp)$/i;
 
 /**
@@ -279,8 +297,8 @@ export const markdownSanitizePlugins: PluggableList = [
  *     note's blocks take the reader's interface direction.
  */
 export function noteRehypePlugins(textDirection?: TextDirectionOptions): PluggableList {
-    if (!textDirection) return [rehypeZoteroMath, rehypeZoteroNoteFootnotes];
-    return [rehypeZoteroMath, [rehypeNoteTextDirection, textDirection], rehypeZoteroNoteFootnotes];
+    if (!textDirection) return [rehypeFigureLinksAsText, rehypeZoteroMath, rehypeZoteroNoteFootnotes];
+    return [rehypeFigureLinksAsText, rehypeZoteroMath, [rehypeNoteTextDirection, textDirection], rehypeZoteroNoteFootnotes];
 }
 
 /**

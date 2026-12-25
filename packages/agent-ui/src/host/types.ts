@@ -11,7 +11,7 @@ import type { MenuItem } from '../primitives/ContextMenu';
 import type { AddSourcesMenuHandle, AddSourcesQuerySource } from '../composer/useAddSourcesMenu';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { BatchOutcomeTarget } from '@beaver/agent-core/run-state/batchProgress';
-import type { FigureView } from '@beaver/agent-core/run-state/toolResultViews';
+import type { FigureBox, FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import type { TableFillViewRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
 
 /**
@@ -228,8 +228,8 @@ export type FigureUnavailable = 'missing' | 'changed' | 'failed';
 export interface FiguresHost {
     /** Render the part of the page the view names, from the user's copy. Never rejects. */
     render(figure: FigureView): Promise<FigureImage | FigureUnavailable>;
-    /** Open the document at the figure. */
-    open(figure: FigureView, ownerDocument: Document): void | Promise<void>;
+    /** Open the document at the figure, or at these areas of its page. */
+    open(figure: FigureView, ownerDocument: Document, areas?: readonly FigureBox[]): void | Promise<void>;
     /** Put the image on the clipboard; false when that failed. An SVG image has to be rasterized first. */
     copy?(image: FigureImage): Promise<boolean>;
 }

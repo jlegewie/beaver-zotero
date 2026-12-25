@@ -148,14 +148,13 @@ function copyImage(dataUrl: string): void {
 /** Zotero implementation of {@link FiguresHost}: figures come from the local PDF. */
 export const zoteroFigures: FiguresHost = {
     render,
-    async open(figure, ownerDocument) {
+    async open(figure, ownerDocument, areas = [figure.box]) {
         if (figure.library_id === EXTERNAL_LIBRARY_ID) {
             await launchExternalFile(figure.zotero_key);
             return;
         }
         const image = await render(figure);
         const page = typeof image === 'object' ? image.page : null;
-        const { left, top, right, bottom } = figure.box;
         await navigateToAttachmentMatch({
             library_id: figure.library_id,
             zotero_key: figure.zotero_key,
@@ -166,7 +165,9 @@ export const zoteroFigures: FiguresHost = {
             target: page ? {
                 part_id: figure.label,
                 page_idx: figure.page_number - 1,
-                boxes: [[left * page.width, top * page.height, right * page.width, bottom * page.height]],
+                boxes: areas.map(({ left, top, right, bottom }) => (
+                    [left * page.width, top * page.height, right * page.width, bottom * page.height]
+                )),
             } : undefined,
             snippet: figure.label,
             ownerDocument,

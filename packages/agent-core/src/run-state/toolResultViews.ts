@@ -500,10 +500,13 @@ export interface FigureBox {
 /** A rectangle like {@link FigureBox} that may reach into a margin around the page. */
 export type FigureArea = FigureBox;
 
-export type FigureMarkColor = "red" | "blue" | "green" | "orange" | "purple";
+/** Yellow is that of a marker pen, for highlights without a label only. */
+export type FigureMarkColor = "yellow" | "red" | "blue" | "green" | "orange" | "purple";
 
 /** One mark, laid out and ready to draw. Positions are fractions of the page. */
 export interface FigureMark {
+    /** What links name it by, from 1. Marks of one target share it. No link can name a mark without one. */
+    number?: number | null;
     kind: "rectangle" | "ellipse" | "highlight" | "arrow";
     /** What it marks, in words. */
     target: string;

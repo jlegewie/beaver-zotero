@@ -830,6 +830,37 @@
     opacity: 0.9;
 }
 
+/* A link to a mark of a figure, led by a dot in the mark's colour. The rim
+   keeps marker yellow visible on a light background. */
+.beaver-root .figure-link {
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+.beaver-root .figure-link.is-pointed {
+    background: var(--fill-quarternary);
+    box-shadow: 0 0 0 2px var(--fill-quarternary);
+}
+
+.beaver-root .figure-link-dot {
+    position: relative;
+    padding-inline-start: 0.85em;
+}
+
+.beaver-root .figure-link-dot::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0.05em;
+    top: 50%;
+    box-sizing: border-box;
+    width: 0.6em;
+    height: 0.6em;
+    border: 1px solid rgba(0, 0, 0, 0.25);
+    border-radius: 50%;
+    background: currentcolor;
+    transform: translateY(-50%);
+}
+
 /* Render error notice: shown in place of a part of the UI that failed to
    render (RenderErrorBoundary). `card` replaces one message in the thread;
    `page` fills a surface of its own, centred like an empty state. */
@@ -1407,4 +1438,48 @@
 
 .beaver-root .paper-figure-expanded-actions .paper-figure-marks-toggle:not(.is-on) {
     opacity: 0.5;
+}
+
+/*
+ * Marks that a link calls out. Opacity and glow are set on the shapes and not
+ * on their group: a group with either would no longer blend a highlight with
+ * the figure below it, and the highlight would cover the text it marks.
+ */
+.beaver-root .paper-figure-mark > * {
+    transition: opacity 120ms;
+}
+
+.beaver-root .paper-figure-mark.is-faded > * {
+    opacity: 0.15;
+}
+
+.beaver-root .paper-figure-mark.is-active > :not(text) {
+    filter: drop-shadow(0 0 4px currentcolor);
+}
+
+.beaver-root .paper-figure-mark.is-flashing > * {
+    animation: paper-figure-mark-flash 500ms ease-in-out 3;
+}
+
+.beaver-root .paper-figure-image.is-flashing {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+    animation: paper-figure-outline-flash 500ms ease-in-out 3;
+}
+
+@keyframes paper-figure-mark-flash {
+    50% { opacity: 0.2; }
+}
+
+@keyframes paper-figure-outline-flash {
+    50% { outline-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .paper-figure-mark > *,
+    .beaver-root .paper-figure-mark.is-flashing > *,
+    .beaver-root .paper-figure-image.is-flashing {
+        transition: none;
+        animation: none;
+    }
 }

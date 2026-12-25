@@ -56,6 +56,7 @@ const SNIPPETS = [
     'Inline `a < b` code', '> quote\n> > nested quote', '---', '***',
     '[link](https://example.com "Title \'q\'") and <https://auto.link> and www.example.com',
     '[zotero](zotero://select/library/items/ABCD1234) [item](u-ABCD1234) [legacy](1-ABCD1234) [js](javascript:alert(1))',
+    '[the *peak*](fig-7K2PQ#1) and <a href="fig-7K2PQ">Figure 2</a> and ![x](fig-7K2PQ#2)',
     '![image](https://example.com/x.png "t") [![nested](https://e.com/i.png)](https://e.com)',
     'Footnote ref[^1] and[^n].\n\n[^1]: The note.\n[^n]: Other *note*.',
     'Math $E=mc^2$ and $$\\int_0^1 x dx$$ and \\(a<b\\) and \\[c>d\\]',

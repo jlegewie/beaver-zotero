@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
+    activeMarksAtom,
     figureAtom,
     figureCaptionText,
     figureMarks,
@@ -13,7 +14,8 @@ import { getHost } from '../host';
 import type { FigureImage, FigureUnavailable } from '../host/types';
 import { CancelIcon, CopyIcon, ExpandIcon, HighlighterIcon, TickIcon } from '../icons';
 import IconButton from '../primitives/IconButton';
-import MarkedFigure, { markedSize } from './MarkedFigure';
+import MarkedFigure, { markAt, markedSize, plainDrawing } from './MarkedFigure';
+import { usePointAtMark } from './FigureLink';
 
 /** Tallest a figure gets in the text column, in CSS pixels. Tables get more, since shrinking makes them unreadable. */
 const MAX_INLINE_HEIGHT = 340;
@@ -56,11 +58,19 @@ function svgImage(svg: SVGSVGElement, scale: number): FigureImage | null {
     const Serializer = svg.ownerDocument.defaultView?.XMLSerializer;
     if (!Serializer || !width || !height) return null;
     const size = { width: Math.round(width * scale), height: Math.round(height * scale) };
-    const copy = svg.cloneNode(true) as SVGSVGElement;
+    const copy = plainDrawing(svg);
     // Without a size of its own, an SVG image has none to be drawn at.
     copy.setAttribute('width', String(size.width));
     copy.setAttribute('height', String(size.height));
     return { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new Serializer().serializeToString(copy))}`, ...size };
+}
+
+/** What a link calls out in a figure: the flash of a followed link, or else what the link under the pointer names. */
+function useCalledOut(figureId: string) {
+    return useAtomValue(useMemo(() => atom((get) => {
+        const { flashed, pointed } = get(activeMarksAtom);
+        return [flashed, pointed].find((mark) => mark?.figureId === figureId && mark.by !== 'figure') ?? null;
+    }), [figureId]));
 }
 
 const MarksToggle: React.FC<{ figureId: string; shown: boolean; className?: string }> = ({ figureId, shown, className }) => {
@@ -149,6 +159,9 @@ export const PaperFigureCard: React.FC<{ figure: FigureView }> = React.memo(func
     const marks = useMemo(() => figureMarks(figure), [figure]);
     const showMarks = !useAtomValue(hiddenMarksAtom).has(figure.figure_id);
     const drawing = useRef<SVGSVGElement | null>(null);
+    const calledOut = useCalledOut(figure.figure_id);
+    const flashing = calledOut?.by === 'flash';
+    const pointAt = usePointAtMark();
     const size = marks ? markedSize(figure, marks) : figure;
     // Margins come on top of the size that the figure has without marks.
     const width = Math.round(inlineWidth(figure) * (size.width / figure.width));
@@ -162,8 +175,19 @@ export const PaperFigureCard: React.FC<{ figure: FigureView }> = React.memo(func
         setTimeout(() => setCopied(false), 1500);
     };
 
+    // Found by position, which does not depend on a button passing the pointer on to its content.
+    const pointAtMark = (event: React.MouseEvent) => {
+        const area = marks && showMarks ? drawing.current?.getBoundingClientRect() : null;
+        if (!marks || !area?.width || !area.height) return;
+        const mark = markAt(figure, marks, {
+            x: (event.clientX - area.left) / area.width,
+            y: (event.clientY - area.top) / area.height,
+        });
+        pointAt(mark === null ? null : { figureId: figure.figure_id, mark, by: 'figure' });
+    };
+
     return (
-        <span className="paper-figure" role="figure" aria-label={`${figure.label}, ${figureSourceLabel(figure)}`}>
+        <span className="paper-figure" data-figure-id={figure.figure_id} role="figure" aria-label={`${figure.label}, ${figureSourceLabel(figure)}`}>
             {typeof image === 'string' && image !== 'loading' ? (
                 <span className="paper-figure-missing">
                     {UNAVAILABLE[image](figure.label)}
@@ -173,14 +197,27 @@ export const PaperFigureCard: React.FC<{ figure: FigureView }> = React.memo(func
                 <span className="paper-figure-frame">
                     <button
                         type="button"
-                        className="paper-figure-image"
+                        className={`paper-figure-image ${flashing && calledOut.mark === null ? 'is-flashing' : ''}`}
                         style={{ width: `${width}px`, aspectRatio: `${size.width} / ${size.height}` }}
                         aria-label={`Enlarge ${figure.label}`}
                         disabled={!loaded}
                         onClick={() => setExpanded(true)}
+                        onMouseMove={pointAtMark}
+                        onMouseLeave={() => pointAt(null)}
                     >
                         {loaded && (marks
-                            ? <MarkedFigure ref={drawing} figure={figure} marks={marks} src={loaded.src} showMarks={showMarks} alt={`${figure.label}. ${caption}`.trim()} />
+                            ? (
+                                <MarkedFigure
+                                    ref={drawing}
+                                    figure={figure}
+                                    marks={marks}
+                                    src={loaded.src}
+                                    showMarks={showMarks}
+                                    active={calledOut?.mark}
+                                    flashing={flashing}
+                                    alt={`${figure.label}. ${caption}`.trim()}
+                                />
+                            )
                             : <img src={loaded.src} alt={caption ? `${figure.label}. ${caption}` : figure.label} />)}
                     </button>
                     {loaded && (
