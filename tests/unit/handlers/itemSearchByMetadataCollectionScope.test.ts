@@ -50,7 +50,6 @@ vi.mock('../../../src/utils/searchTools', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
-    getBestAttachmentBatch: vi.fn(async () => new Map()),
     getSearchableLibraryIds: mocks.getSearchableLibraryIds,
     resolveLibrariesFilter: mocks.resolveLibrariesFilter,
     librariesFilterError: mocks.librariesFilterError,

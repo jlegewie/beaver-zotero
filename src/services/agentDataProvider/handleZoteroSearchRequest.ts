@@ -189,6 +189,7 @@ export async function handleZoteroSearchRequest(
         const warnings: string[] = [];
 
         // Add search conditions
+        const itemTypeConditions: ZoteroSearchCondition[] = [];
         for (const condition of request.conditions) {
             const isScoped = scopeSearch !== null && isScopableCollectionCondition(condition);
             // Two calls rather than one call on a chosen target: forming the
@@ -202,18 +203,29 @@ export async function handleZoteroSearchRequest(
             if (added && isScoped) {
                 scopedConditionCount++;
             }
+            if (added && condition.field === 'itemType') {
+                itemTypeConditions.push(condition);
+            }
         }
 
-        // A filename condition matches attachments only, so next to one of these
-        // categories it selects nothing. Say so, or an empty page reads as "no
-        // such file".
-        if (!anyItemTypeCondition
-            && (itemCategory === 'regular' || itemCategory === 'note')
-            && request.conditions.some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
-            warnings.push(
-                `Condition field='${FILENAME_CONDITION_FIELD}' matches attachments only, so it matches nothing `
-                    + `with item_category='${itemCategory}'. Use item_category='attachment', or 'all' to match other items too.`
-            );
+        // A filename condition matches attachments only, so next to a category or
+        // item type without them it selects nothing. Say so, or an empty page
+        // reads as "no such file".
+        if (request.conditions.some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
+            const matchesNothing = `Condition field='${FILENAME_CONDITION_FIELD}' matches attachments only, so it matches nothing with `;
+            const excludingType = request.join_mode === 'any' ? undefined : itemTypeConditions.find(({ operator, value }) =>
+                (operator === 'is' && !!value && value !== 'attachment') || (operator === 'isNot' && value === 'attachment'));
+            if (excludingType) {
+                warnings.push(
+                    `${matchesNothing}itemType ${excludingType.operator} '${excludingType.value}'. `
+                        + "Remove that condition and use item_category='attachment'."
+                );
+            } else if (!anyItemTypeCondition && (itemCategory === 'regular' || itemCategory === 'note')) {
+                warnings.push(
+                    `${matchesNothing}item_category='${itemCategory}'. `
+                        + "Use item_category='attachment', or 'all' to match other items too."
+                );
+            }
         }
 
         // A negated prose phrase that matches nothing excludes nothing, so the

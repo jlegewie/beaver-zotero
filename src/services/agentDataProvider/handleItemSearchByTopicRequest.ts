@@ -22,7 +22,6 @@ import { semanticSearchService, SearchResult } from '../semanticSearchService';
 import { BeaverDB } from '../database';
 import {
     collectionsFilterError,
-    getBestAttachmentBatch,
     getCollectionScopeItemIds,
     getSearchableLibraryIds,
     librariesFilterError,
@@ -342,12 +341,10 @@ export async function handleItemSearchByTopicRequest(
     // Runs after the filters, so a record they reject cannot replace one they accept.
     // The kept record takes the rank and similarity of the best-ranked copy.
     const similarityByItemId = new Map(filteredItems.map(({ item, similarity }) => [item.id, similarity]));
-    const deduplicated = await deduplicateRankedItems(
-        filteredItems.map(({ item }) => item), 1, getBestAttachmentBatch,
-    );
-    const rankedItems = deduplicated.map(({ kept, first }) => ({
+    const deduplicated = await deduplicateRankedItems(filteredItems.map(({ item }) => item), 1);
+    const rankedItems = deduplicated.map(({ kept, copies }) => ({
         item: kept,
-        similarity: similarityByItemId.get(first.id)!,
+        similarity: similarityByItemId.get(copies[0].id)!,
     }));
 
     // Serialize items in parallel in bounded batches (with backfill on failures to ensure limit is reached)

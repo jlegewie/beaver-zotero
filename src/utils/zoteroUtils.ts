@@ -1,5 +1,6 @@
 import { logger } from "@beaver/agent-core/platform/logger";
 import type { CreatorJSON } from "@beaver/agent-core/types/agentActions/base";
+import { findItemsWithFiles } from "./attachmentFiles";
 import { getItemDisplayName as getDisplayNameFromItem } from "./itemDisplayName";
 import { UNRESOLVED_LIBRARY_ID } from "./libraryIdentity";
 import type { BeaverCitationMeta } from "./noteCitationMeta";
@@ -525,6 +526,8 @@ interface ItemDuplicateSignature {
     doi: string;
     /** Cleaned ISBN; empty when absent or unparseable. */
     isbn: string;
+    /** Whether a shared ISBN means the same work. A part of a volume carries the volume's ISBN. */
+    isBook: boolean;
     /** Normalized title; empty when the item has no title. */
     title: string;
     /** Leading year of the raw date field, or NaN. */
@@ -552,6 +555,7 @@ function buildItemDuplicateSignature(item: Zotero.Item): ItemDuplicateSignature 
         hasIsbn: !!isbnRaw,
         doi: doi.trim().toUpperCase(),
         isbn: (isbnRaw && Zotero.Utilities.cleanISBN(isbnRaw)) || '',
+        isBook: item.itemType === 'book',
         title: titleRaw ? normalizeDuplicateTitle(titleRaw) : '',
         year: parseInt(item.getField('date', false, true) as string),
         creators: item.getCreators().map((c) => {
@@ -578,9 +582,13 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
     // least one value survives normalization: equal values are a duplicate, differing
     // values are not. DOIs are compared as written (case-insensitively); ISBNs are
     // cleaned first, so unparseable text counts as differing. When neither value
-    // survives there is nothing to compare, so the fallback below applies.
+    // survives there is nothing to compare, so the fallback below applies. It also
+    // applies when parts of one volume, such as book sections, share its ISBN.
     if (a.hasDoi && b.hasDoi && (a.doi || b.doi)) return a.doi === b.doi;
-    if (a.hasIsbn && b.hasIsbn && (a.isbn || b.isbn)) return a.isbn === b.isbn;
+    if (a.hasIsbn && b.hasIsbn && (a.isbn || b.isbn)) {
+        if (a.isbn !== b.isbn) return false;
+        if (a.isBook) return true;
+    }
 
     // Fall back to title plus a corroborating year or creator
     if (!a.title || a.title !== b.title) return false;
@@ -600,7 +608,7 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
  * 1. Same ID = duplicate
  * 2. Different item types = not duplicate
  * 3. Matching DOI (case-insensitive) = duplicate
- * 4. Matching ISBN (cleaned) = duplicate
+ * 4. Matching ISBN (cleaned) = duplicate for books; for other types it leaves the title to decide
  * 5. Matching normalized title + (year within 1 OR matching creator) = duplicate
  *
  * @param item1 First Zotero item to compare
@@ -629,10 +637,10 @@ function firstIndexAbove(sorted: number[], value: number): number {
     return low;
 }
 
-/** The record kept for one work, and the first of its records in the input. */
+/** The record kept for one work, and all its records in input order. */
 interface DeduplicatedItem {
     kept: Zotero.Item;
-    first: Zotero.Item;
+    copies: Zotero.Item[];
 }
 
 /**
@@ -640,23 +648,18 @@ interface DeduplicatedItem {
  *
  * Of several duplicates, the preferred library decides first: its first record
  * is kept over any other library's. Within the library of the kept record, a
- * record with a file is then preferred over one without. Otherwise the first
- * record is kept.
+ * record with a PDF or EPUB is then preferred, next one with any other file,
+ * such as a web snapshot. Otherwise the first record is kept.
  *
  * @param items Array of Zotero items to deduplicate, with itemData and creators loaded
  * @param preferredLibraryId Library ID to prioritize when choosing between duplicates
- * @param findPrimaryAttachments Maps the given item ids to their primary file
- *   attachment, leaving out items that have none. Called once, with only the
- *   records whose files decide which one is kept.
- * @returns One entry per work. `first` tells a caller with ranked items which
- *   rank the work has, since `kept` may come from further down.
+ * @returns One entry per work. `copies` lets a caller rank the work by its best
+ *   record, since `kept` may match a query less well.
  */
 export async function deduplicateRankedItems(
     items: Zotero.Item[],
     preferredLibraryId: number,
-    findPrimaryAttachments: (itemIds: number[]) => Promise<Map<number, number>>,
 ): Promise<DeduplicatedItem[]> {
-
     // Extract each item's fields once instead of on every comparison.
     const signatures = items.map(buildItemDuplicateSignature);
 
@@ -699,7 +702,7 @@ export async function deduplicateRankedItems(
         // value on both sides), so they must not become a shared bucket key.
         addToBucket(`#${signature.id}`, index);
         if (signature.doi) addToBucket(`d${signature.doi}`, index);
-        if (signature.isbn) addToBucket(`i${signature.isbn}`, index);
+        if (signature.isbn && signature.isBook) addToBucket(`i${signature.isbn}`, index);
         if (signature.title) {
             addToBucket(`${TITLE_PREFIX[doiClass(signature)]}${signature.title}`, index);
         }
@@ -748,7 +751,7 @@ export async function deduplicateRankedItems(
         for (const key of [
             `#${signatures[i].id}`,
             signatures[i].doi && `d${signatures[i].doi}`,
-            signatures[i].isbn && `i${signatures[i].isbn}`,
+            signatures[i].isBook && signatures[i].isbn && `i${signatures[i].isbn}`,
             ...titleKeysFor(signatures[i]),
         ]) {
             if (!key) continue;
@@ -794,10 +797,12 @@ export async function deduplicateRankedItems(
     const undecidedIds = candidates
         .filter((records) => records.length > 1)
         .flatMap((records) => records.map((item) => item.id));
-    const primaryAttachments = await findPrimaryAttachments(undecidedIds);
+    const { withFile, withDocument } = await findItemsWithFiles(undecidedIds);
     return candidates.map((records, index) => ({
-        kept: records.find((item) => primaryAttachments.has(item.id)) ?? records[0],
-        first: groups[index][0],
+        kept: records.find((item) => withDocument.has(item.id))
+            ?? records.find((item) => withFile.has(item.id))
+            ?? records[0],
+        copies: groups[index],
     }));
 }
 

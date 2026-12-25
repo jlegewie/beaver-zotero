@@ -145,6 +145,39 @@ export function documentTypeFromStoredFields(
     return extension ? DOCUMENT_EXTENSIONS[extension] ?? null : null;
 }
 
+/**
+ * Find which of the given regular items have a file and which of those have a
+ * PDF or EPUB. Reads the database, so no item data has to be loaded. A web link,
+ * a trashed attachment or one without a path is not a file.
+ */
+export async function findItemsWithFiles(
+    itemIds: number[],
+): Promise<{ withFile: Set<number>; withDocument: Set<number> }> {
+    const withFile = new Set<number>();
+    const withDocument = new Set<number>();
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
+        const chunk = itemIds.slice(i, i + CHUNK_SIZE);
+        await Zotero.DB.queryAsync(
+            'SELECT parentItemID, contentType, path FROM itemAttachments '
+                + `WHERE parentItemID IN (${chunk.map(() => '?').join(', ')}) `
+                + `AND linkMode != ${Zotero.Attachments.LINK_MODE_LINKED_URL} AND path != '' `
+                + 'AND itemID NOT IN (SELECT itemID FROM deletedItems)',
+            chunk,
+            {
+                onRow: (row: any) => {
+                    const itemId = row.getResultByIndex(0);
+                    withFile.add(itemId);
+                    if (documentTypeFromStoredFields(row.getResultByIndex(1), row.getResultByIndex(2))) {
+                        withDocument.add(itemId);
+                    }
+                },
+            },
+        );
+    }
+    return { withFile, withDocument };
+}
+
 /** Attachment kinds the background pipeline extracts and indexes. */
 export type ProcessableContentKind = AttachmentDocumentType | 'snapshot';
 

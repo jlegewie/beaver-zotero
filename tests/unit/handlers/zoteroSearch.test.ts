@@ -984,6 +984,30 @@ describe('handleZoteroSearchRequest', () => {
             expect(response.warnings![0]).toContain("item_category='attachment'");
         });
 
+        it.each([['is', 'journalArticle'], ['isNot', 'attachment']])('warns when itemType %s %s excludes attachments', async (operator, value) => {
+            const conditions = [
+                { field: 'filename', operator: 'contains', value: 'smith' },
+                { field: 'itemType', operator, value },
+            ];
+            const all = await handleZoteroSearchRequest(requestWith({ conditions }));
+            expect(all.warnings).toEqual([expect.stringContaining(`itemType ${operator} '${value}'. Remove that condition`)]);
+
+            const any = await handleZoteroSearchRequest(requestWith({ conditions, join_mode: 'any' }));
+            expect(any.warnings).toBeUndefined();
+        });
+
+        it('does not blame an itemType condition that was dropped', async () => {
+            (globalThis as any).Zotero.ItemTypes.getAll = vi.fn(() => [{ id: 2, name: 'journalArticle' }]);
+            const response = await handleZoteroSearchRequest(requestWith({
+                conditions: [
+                    { field: 'filename', operator: 'contains', value: 'smith' },
+                    { field: 'itemType', operator: 'is', value: 'pdf' },
+                ],
+            }));
+
+            expect(response.warnings).toEqual([expect.stringContaining('no item type has that name')]);
+        });
+
         it('does not warn when an explicit itemType condition replaces the category', async () => {
             const response = await handleZoteroSearchRequest(requestWith({
                 item_category: 'regular',

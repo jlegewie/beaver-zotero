@@ -22,7 +22,6 @@ vi.mock('../../../src/services/database', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
-    getBestAttachmentBatch: vi.fn(async () => new Map()),
     resolveCollectionsFilter: vi.fn(),
     collectionsFilterError: vi.fn(() => null),
     getCollectionScopeItemIds: vi.fn(),
@@ -36,7 +35,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, first: item }))),
+    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, copies: [item] }))),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -163,8 +162,8 @@ describe('handleItemSearchByTopicRequest tag scoping', () => {
         vi.mocked(resolveTagsFilter).mockResolvedValue({ tags: ['Economics'], unresolved: [] });
         rankItems([taggedItem(11, ['Economics']), taggedItem(12, []), taggedItem(13, ['Economics']), taggedItem(14, ['Economics'])]);
         vi.mocked(deduplicateRankedItems).mockImplementationOnce(async ([a, b, copyOfA]) => [
-            { kept: copyOfA, first: a },
-            { kept: b, first: b },
+            { kept: copyOfA, copies: [a, copyOfA] },
+            { kept: b, copies: [b] },
         ]);
 
         const response = await handleItemSearchByTopicRequest(
