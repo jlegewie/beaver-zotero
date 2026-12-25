@@ -615,14 +615,6 @@ export function areItemsDuplicates(item1: Zotero.Item, item2: Zotero.Item): bool
 }
 
 /**
- * Deduplicate an array of Zotero items, prioritizing items from a preferred library.
- * When duplicates are found, keeps the item from the preferred library (default: 1).
- * 
- * @param items Array of Zotero items to deduplicate
- * @param preferredLibraryId Library ID to prioritize when choosing between duplicates (default: 1)
- * @returns Deduplicated array of items
- */
-/**
  * Position of the first entry greater than `value` in an ascending array.
  * Returns `sorted.length` when there is none.
  */
@@ -637,11 +629,33 @@ function firstIndexAbove(sorted: number[], value: number): number {
     return low;
 }
 
-export function deduplicateItems(
+/** The record kept for one work, and the first of its records in the input. */
+interface DeduplicatedItem {
+    kept: Zotero.Item;
+    first: Zotero.Item;
+}
+
+/**
+ * Deduplicate an array of Zotero items, in the order of each work's first record.
+ *
+ * Of several duplicates, the preferred library decides first: its first record
+ * is kept over any other library's. Within the library of the kept record, a
+ * record with a file is then preferred over one without. Otherwise the first
+ * record is kept.
+ *
+ * @param items Array of Zotero items to deduplicate, with itemData and creators loaded
+ * @param preferredLibraryId Library ID to prioritize when choosing between duplicates
+ * @param findPrimaryAttachments Maps the given item ids to their primary file
+ *   attachment, leaving out items that have none. Called once, with only the
+ *   records whose files decide which one is kept.
+ * @returns One entry per work. `first` tells a caller with ranked items which
+ *   rank the work has, since `kept` may come from further down.
+ */
+export async function deduplicateRankedItems(
     items: Zotero.Item[],
-    preferredLibraryId: number = 1
-): Zotero.Item[] {
-    if (items.length <= 1) return items;
+    preferredLibraryId: number,
+    findPrimaryAttachments: (itemIds: number[]) => Promise<Map<number, number>>,
+): Promise<DeduplicatedItem[]> {
 
     // Extract each item's fields once instead of on every comparison.
     const signatures = items.map(buildItemDuplicateSignature);
@@ -712,13 +726,14 @@ export function deduplicateItems(
         }
     };
 
-    const result: Zotero.Item[] = [];
+    // One group of duplicates per kept record, in input order.
+    const groups: Zotero.Item[][] = [];
     const processedIndices = new Set<number>();
 
     for (let i = 0; i < items.length; i++) {
         if (processedIndices.has(i)) continue;
 
-        let bestItem = items[i];
+        const group = [items[i]];
 
         // Merge i's buckets rather than collecting and sorting them. Each
         // bucket is already ascending, so a k-way merge over at most four of
@@ -762,21 +777,35 @@ export function deduplicateItems(
 
             if (processedIndices.has(j)) continue;
 
-            const otherItem = items[j];
             if (areSignaturesDuplicates(signatures[i], signatures[j])) {
                 processedIndices.add(j);
-
-                // Prefer item from preferred library
-                if (otherItem.libraryID === preferredLibraryId && bestItem.libraryID !== preferredLibraryId) {
-                    bestItem = otherItem;
-                }
+                group.push(items[j]);
             }
         }
 
-        result.push(bestItem);
+        groups.push(group);
     }
 
-    return result;
+    // The records each group chooses between, all from one library.
+    const candidates = groups.map((group) => {
+        const first = group.find((item) => item.libraryID === preferredLibraryId) ?? group[0];
+        return group.filter((item) => item.libraryID === first.libraryID);
+    });
+    const undecidedIds = candidates
+        .filter((records) => records.length > 1)
+        .flatMap((records) => records.map((item) => item.id));
+    const primaryAttachments = await findPrimaryAttachments(undecidedIds);
+    return candidates.map((records, index) => ({
+        kept: records.find((item) => primaryAttachments.has(item.id)) ?? records[0],
+        first: groups[index][0],
+    }));
+}
+
+/** The records {@link deduplicateRankedItems} keeps. */
+export async function deduplicateItems(
+    ...args: Parameters<typeof deduplicateRankedItems>
+): Promise<Zotero.Item[]> {
+    return (await deduplicateRankedItems(...args)).map(({ kept }) => kept);
 }
 
 

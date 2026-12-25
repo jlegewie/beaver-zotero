@@ -48,6 +48,27 @@ export function safeAttachmentFilename(item: Zotero.Item): string | null {
     }
 }
 
+/**
+ * SQL expression for an attachment's file name, or '' when it has no path. It
+ * follows `safeAttachmentFilename()`: folders are left out, and a backslash
+ * separates folders only in a path that has no Zotero prefix and does not
+ * start with '/'.
+ *
+ * Built only from constants, so it is safe to inline.
+ *
+ * @param alias - alias of the `itemAttachments` table in the query, e.g. `IA`
+ */
+export function attachmentFilenameSql(alias: string): string {
+    const stored = `COALESCE(${alias}.path, '')`;
+    const path = `(CASE WHEN SUBSTR(${stored}, 1, 8) = 'storage:' THEN SUBSTR(${stored}, 9) `
+        + `WHEN SUBSTR(${stored}, 1, 12) = 'attachments:' THEN SUBSTR(${stored}, 13) `
+        + `WHEN SUBSTR(${stored}, 1, 1) = '/' THEN ${stored} `
+        + `ELSE REPLACE(${stored}, '\\', '/') END)`;
+    // SQLite cannot search from the end. Trimming every character other than
+    // '/' off the end leaves the folder part.
+    return `SUBSTR(${path}, LENGTH(RTRIM(${path}, REPLACE(${path}, '/', ''))) + 1)`;
+}
+
 export type AttachmentDocumentType = 'pdf' | 'epub';
 
 /** The content type Zotero's reader, PDF worker and annotations require. */

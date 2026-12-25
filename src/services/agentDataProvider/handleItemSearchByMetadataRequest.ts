@@ -25,6 +25,7 @@ import { deduplicateItems } from '../../utils/zoteroUtils';
 import { serializeItemSearchRows } from './itemSearchSerialization';
 import {
     collectionsFilterError,
+    getBestAttachmentBatch,
     getSearchableLibraryIds,
     librariesFilterError,
     resolveCollectionsFilter,
@@ -326,7 +327,7 @@ export async function handleItemSearchByMetadataRequest(
     let items = Array.from(uniqueItems.values());
 
     // Deduplicate items, prioritizing items from user's main library (library ID 1)
-    items = deduplicateItems(items, 1);
+    items = await deduplicateItems(items, 1, getBestAttachmentBatch);
 
     // Timing accumulator for serialization breakdown
     const ta = new TimingAccumulator();

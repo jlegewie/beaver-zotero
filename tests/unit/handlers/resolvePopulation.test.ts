@@ -1732,6 +1732,18 @@ describe('handleResolvePopulationRequest', () => {
     });
 
     describe('invalid filters', () => {
+        it.each(['conditions', 'any_conditions'])('refuses a filename condition in %s', async (list) => {
+            const response = await handleResolvePopulationRequest(makeRequest({
+                item_category: 'attachment',
+                [list]: [{ field: 'filename', operator: 'contains', value: 'smith' }],
+            }));
+
+            expect(response.error_code).toBe('invalid_condition');
+            expect(response.error).toContain("field='filename'");
+            expect(response.item_ids).toEqual([]);
+            expect(searches).toHaveLength(0);
+        });
+
         it('reports collection_not_found for a key the library does not have', async () => {
             const response = await handleResolvePopulationRequest(makeRequest({ collection_keys: ['ZZZZ9999'] }));
 

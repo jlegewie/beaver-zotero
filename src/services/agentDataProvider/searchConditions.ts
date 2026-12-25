@@ -11,6 +11,7 @@ import { CollectionResolutionError, resolveCollection } from '../collections/col
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ZoteroSearchCondition } from '@beaver/agent-core/protocol/agentProtocol';
+import { attachmentFilenameSql } from '../../utils/attachmentFiles';
 
 /**
  * What this module needs of a search object.
@@ -66,6 +67,63 @@ const OPERATOR_MAP: Record<string, string> = {
     'isInTheLast': 'isInTheLast',
 };
 
+/** Condition field that matches an attachment's file name. */
+export const FILENAME_CONDITION_FIELD = 'filename';
+
+/** A condition that cannot be applied and must not be left out either. */
+export class InvalidConditionError extends Error {
+    readonly code = 'invalid_condition';
+}
+
+const FILENAME_OPERATORS = new Set(['contains', 'doesNotContain', 'is', 'isNot']);
+
+/**
+ * Add a `filename` condition, which Zotero's own search does not have.
+ *
+ * It goes in through Zotero's `tempTable` condition, which matches the items in
+ * `SELECT id FROM <value>` and joins with the other conditions like any other.
+ * A subquery works there as well as a table name and leaves nothing to clean up.
+ *
+ * Only attachments ever match, also with a negated operator, so the condition
+ * cannot widen a search for other items. An attachment without a file, and an
+ * image embedded in a note, match only the negated operators.
+ *
+ * Throws when the condition cannot be applied, since leaving it out would match
+ * every attachment.
+ */
+function addFilenameCondition(search: SearchConditionTarget, condition: ZoteroSearchCondition): void {
+    const { operator } = condition;
+    const value = condition.value ?? '';
+    if (!FILENAME_OPERATORS.has(operator) || value === '') {
+        throw new InvalidConditionError(
+            `Invalid filename condition: operator='${operator}' value='${value}'. `
+                + `Use one of ${[...FILENAME_OPERATORS].join(', ')} with a nonempty file name or part of one.`
+        );
+    }
+
+    const name = `UPPER(${attachmentFilenameSql('IA')})`;
+    // The path of a linked file has the accents as the file system returned them,
+    // composed or decomposed, so both forms of the value are looked for.
+    const nameMatches = [...new Set([value.normalize('NFC'), value.normalize('NFD')])].map(form => {
+        // The value becomes part of the SQL, where no parameter can be bound. As
+        // hex it needs no quoting.
+        const hex = Array.from(new TextEncoder().encode(form), byte => byte.toString(16).padStart(2, '0')).join('');
+        const needle = `UPPER(CAST(X'${hex}' AS TEXT))`;
+        const nameTest = operator === 'is' || operator === 'isNot'
+            ? `${name} = ${needle}`
+            : `INSTR(${name}, ${needle}) > 0`;
+        // The whole path is cheaper to test and rules out most rows first.
+        return `(INSTR(UPPER(IA.path), ${needle}) > 0 AND ${nameTest})`;
+    }).join(' OR ');
+    const { LINK_MODE_LINKED_URL, LINK_MODE_EMBEDDED_IMAGE } = Zotero.Attachments;
+    const matches = `(IA.linkMode NOT IN (${LINK_MODE_LINKED_URL}, ${LINK_MODE_EMBEDDED_IMAGE}) AND (${nameMatches}))`;
+    // An attachment without a path makes `matches` NULL, which counts as no match.
+    const wanted = operator === 'isNot' || operator === 'doesNotContain' ? 'IS NOT TRUE' : 'IS TRUE';
+    search.addCondition(
+        'tempTable', 'is', `(SELECT IA.itemID AS id FROM itemAttachments IA WHERE ${matches} ${wanted})`,
+    );
+}
+
 /** How many example item type names an unknown-`itemType` warning lists. */
 const ITEM_TYPE_SAMPLE_SIZE = 12;
 
@@ -111,7 +169,8 @@ function acceptsOperator(condition: string, operator: string): boolean {
  * Add one wire condition to `search`, handling the operator mapping and the
  * empty-value quirk.
  *
- * Invalid collection conditions throw so no caller can broaden their scope.
+ * Invalid collection and filename conditions throw so no caller can broaden
+ * their scope.
  * Other rejected conditions are recorded in `warnings`; callers must surface
  * these unchanged because dropping a condition can widen the result set.
  *
@@ -134,6 +193,11 @@ export function addSearchCondition(
                 + 'not what it matches, and cannot be given as a condition.'
         );
         return false;
+    }
+
+    if (condition.field === FILENAME_CONDITION_FIELD) {
+        addFilenameCondition(search, condition);
+        return true;
     }
 
     let operator = OPERATOR_MAP[originalOperator] || originalOperator;

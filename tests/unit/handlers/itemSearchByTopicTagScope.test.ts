@@ -22,6 +22,7 @@ vi.mock('../../../src/services/database', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getBestAttachmentBatch: vi.fn(async () => new Map()),
     resolveCollectionsFilter: vi.fn(),
     collectionsFilterError: vi.fn(() => null),
     getCollectionScopeItemIds: vi.fn(),
@@ -35,7 +36,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, first: item }))),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -52,6 +53,7 @@ import {
     resolveTagsFilter,
     tagsFilterError,
 } from '../../../src/services/agentDataProvider/utils';
+import { deduplicateRankedItems } from '../../../src/utils/zoteroUtils';
 
 function makeRequest(overrides: Partial<WSItemSearchByTopicRequest> = {}): WSItemSearchByTopicRequest {
     return {
@@ -155,6 +157,22 @@ describe('handleItemSearchByTopicRequest tag scoping', () => {
         );
 
         expect(response.items.map((i: any) => i.item.zotero_key)).toEqual(['KEY11']);
+    });
+
+    it('deduplicates the items that pass the filters and keeps the best rank of each work', async () => {
+        vi.mocked(resolveTagsFilter).mockResolvedValue({ tags: ['Economics'], unresolved: [] });
+        rankItems([taggedItem(11, ['Economics']), taggedItem(12, []), taggedItem(13, ['Economics']), taggedItem(14, ['Economics'])]);
+        vi.mocked(deduplicateRankedItems).mockImplementationOnce(async ([a, b, copyOfA]) => [
+            { kept: copyOfA, first: a },
+            { kept: b, first: b },
+        ]);
+
+        const response = await handleItemSearchByTopicRequest(
+            makeRequest({ tags_filter: ['economics'] })
+        );
+
+        expect(vi.mocked(deduplicateRankedItems).mock.calls[0][0].map((item) => item.id)).toEqual([11, 13, 14]);
+        expect(response.items.map((i: any) => [i.item.zotero_key, i.similarity])).toEqual([['KEY14', 0.9], ['KEY13', 0.88]]);
     });
 
     it('does not resolve or filter by tags when no tags_filter is requested', async () => {

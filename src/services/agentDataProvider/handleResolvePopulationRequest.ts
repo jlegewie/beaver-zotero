@@ -42,7 +42,7 @@ import {
 import { modelObjectId, parseItemReference, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { resolveStoredTagName, validateCollectionLibraryAccess } from './utils';
 import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
-import { addSearchCondition, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
+import { addSearchCondition, FILENAME_CONDITION_FIELD, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
 
 /** SQLite's bound-variable limit is well above this; 500 keeps a margin. */
 const SQL_CHUNK_SIZE = 500;
@@ -619,6 +619,20 @@ export async function handleResolvePopulationRequest(
                     'invalid_request',
                 );
             }
+        }
+
+        // The conditions describe bibliographic items, also when the population
+        // is their attachments, so a file name could only match the standalone
+        // attachments and would silently leave out all others.
+        if ([...requestedConditions, ...requestedAnyConditions]
+            .some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
+            return errorResponse(
+                request.request_id,
+                `Refused condition field='${FILENAME_CONDITION_FIELD}': the conditions of a batch describe `
+                    + 'bibliographic items, which have no file name. Find the files with zotero_search '
+                    + "(item_category='attachment') and work from those ids.",
+                'invalid_condition',
+            );
         }
 
         const collectionResolution = resolveCollectionList(requestedCollectionKeys, { libraryID: library.libraryID });

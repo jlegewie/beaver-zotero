@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateItems: vi.fn(async (items: any[]) => items),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -77,6 +77,7 @@ vi.mock('../../../src/services/librarySearch/ranking', async () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getBestAttachmentBatch: vi.fn(async () => new Map()),
     getSearchableLibraryIds: mocks.getSearchableLibraryIds,
     resolveLibrariesFilter: mocks.resolveLibrariesFilter,
     librariesFilterError: mocks.librariesFilterError,

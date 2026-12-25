@@ -5,7 +5,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     // Identity: this suite is about which libraries reach the search, not about
     // duplicate collapsing.
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateItems: vi.fn(async (items: any[]) => items),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -43,6 +43,7 @@ vi.mock('../../../src/utils/searchTools', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getBestAttachmentBatch: vi.fn(async () => new Map()),
     getSearchableLibraryIds: mocks.getSearchableLibraryIds,
     resolveLibrariesFilter: mocks.resolveLibrariesFilter,
     librariesFilterError: vi.fn(() => null),

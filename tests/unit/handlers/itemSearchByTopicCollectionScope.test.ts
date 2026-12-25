@@ -23,6 +23,7 @@ vi.mock('../../../src/services/database', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    getBestAttachmentBatch: vi.fn(async () => new Map()),
     resolveCollectionsFilter: vi.fn(),
     collectionsFilterError: vi.fn(),
     getCollectionScopeItemIds: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, first: item }))),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({

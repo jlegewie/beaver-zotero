@@ -27,6 +27,7 @@ import { compareRankedResults, scoreSearchResult } from '../librarySearch/rankin
 import { loadQuickSearchHitData, serializeItemSearchRows, toQuickSearchHit } from './itemSearchSerialization';
 import {
     collectionsFilterError,
+    getBestAttachmentBatch,
     getSearchableLibraryIds,
     librariesFilterError,
     resolveCollectionsFilter,
@@ -275,7 +276,7 @@ export async function handleItemQuickSearchRequest(
 
     // Deduplicate copies of the same work across libraries, preferring the
     // user's own library (id 1), as the fielded searches do.
-    const deduplicated = deduplicateItems(Array.from(uniqueItems.values()), 1);
+    const deduplicated = await deduplicateItems(Array.from(uniqueItems.values()), 1, getBestAttachmentBatch);
 
     // Rank with the same scorer the Zotero source picker uses: phrase hit,
     // first-author bonus, recency, title position.

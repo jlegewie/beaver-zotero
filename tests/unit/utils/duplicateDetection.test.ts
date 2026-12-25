@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { areItemsDuplicates, deduplicateItems } from '../../../src/utils/zoteroUtils';
+import { describe, it, expect, vi } from 'vitest';
+import { areItemsDuplicates, deduplicateItems, deduplicateRankedItems } from '../../../src/utils/zoteroUtils';
 import { createMockItem } from '../../helpers/factories';
 
 const VALID_ISBN = '978-0-306-40615-7';
@@ -121,19 +121,77 @@ describe('areItemsDuplicates', () => {
 });
 
 describe('deduplicateItems', () => {
-    it('keeps the copy from the preferred library', () => {
+    /** A primary-attachment lookup in which only the given items have a file. */
+    const filesOf = (...withFile: number[]) => vi.fn(async (ids: number[]) =>
+        new Map(ids.filter(id => withFile.includes(id)).map(id => [id, id + 1000])));
+    const noFiles = filesOf();
+
+    it('keeps the copy from the preferred library', async () => {
         const group = item({ id: 1, libraryID: 3, doi: '10.1/x', title: 'Paper' });
         const personal = item({ id: 2, libraryID: 1, doi: '10.1/x', title: 'Paper' });
-        expect(deduplicateItems([group, personal], 1)).toEqual([personal]);
+        expect(await deduplicateItems([group, personal], 1, noFiles)).toEqual([personal]);
     });
 
-    it('leaves distinct items untouched and preserves their order', () => {
+    it('keeps the record with a file over one without in the same library', async () => {
+        const records = [1, 2, 3, 4].map(id => item({ id, doi: '10.1/x', title: 'Paper' }));
+        expect(await deduplicateItems(records, 1, filesOf(3, 4))).toEqual([records[2]]);
+        // The same holds in a library that is not the preferred one.
+        const inGroup = [5, 6].map(id => item({ id, libraryID: 3, doi: '10.1/x', title: 'Paper' }));
+        expect(await deduplicateItems(inGroup, 1, filesOf(6))).toEqual([inGroup[1]]);
+    });
+
+    it('keeps the first record when files do not tell the copies apart', async () => {
+        const records = [1, 2].map(id => item({ id, doi: '10.1/x', title: 'Paper' }));
+        expect(await deduplicateItems(records, 1, noFiles)).toEqual([records[0]]);
+        expect(await deduplicateItems(records, 1, filesOf(1, 2))).toEqual([records[0]]);
+    });
+
+    it('prefers a personal record without a file over a group record with one', async () => {
+        const group = item({ id: 1, libraryID: 3, doi: '10.1/x', title: 'Paper' });
+        const personal = item({ id: 2, libraryID: 1, doi: '10.1/x', title: 'Paper' });
+        expect(await deduplicateItems([group, personal], 1, filesOf(1))).toEqual([personal]);
+    });
+
+    it('does not let a file decide between two group libraries', async () => {
+        const first = item({ id: 1, libraryID: 3, doi: '10.1/x', title: 'Paper' });
+        const second = item({ id: 2, libraryID: 4, doi: '10.1/x', title: 'Paper' });
+        expect(await deduplicateItems([first, second], 1, filesOf(2))).toEqual([first]);
+    });
+
+    it('puts the kept record in the place of the first copy', async () => {
+        const bare = item({ id: 1, doi: '10.1/x', title: 'Paper' });
+        const other = item({ id: 2, doi: '10.1/y', title: 'Other' });
+        const withFile = item({ id: 3, doi: '10.1/x', title: 'Paper' });
+        expect(await deduplicateItems([bare, other, withFile], 1, filesOf(3))).toEqual([withFile, other]);
+        expect(await deduplicateRankedItems([bare, other, withFile], 1, filesOf(3)))
+            .toEqual([{ kept: withFile, first: bare }, { kept: other, first: other }]);
+    });
+
+    it('looks up files only for the records that files can decide between', async () => {
+        const findFiles = filesOf();
+        await deduplicateItems([
+            item({ id: 1, doi: '10.1/x', title: 'Paper' }),
+            item({ id: 2, doi: '10.1/unique', title: 'Unique' }),
+            item({ id: 3, doi: '10.1/x', title: 'Paper' }),
+            item({ id: 4, libraryID: 3, doi: '10.1/x', title: 'Paper' }),
+        ], 1, findFiles);
+        expect(findFiles.mock.calls).toEqual([[[1, 3]]]);
+
+        findFiles.mockClear();
+        await deduplicateItems([
+            item({ id: 1, doi: '10.1/x', title: 'Paper' }),
+            item({ id: 2, doi: '10.1/unique', title: 'Unique' }),
+        ], 1, findFiles);
+        expect(findFiles.mock.calls).toEqual([[[]]]);
+    });
+
+    it('leaves distinct items untouched and preserves their order', async () => {
         const a = item({ id: 1, doi: '10.1/a', title: 'A' });
         const b = item({ id: 2, doi: '10.1/b', title: 'B' });
-        expect(deduplicateItems([a, b], 1)).toEqual([a, b]);
+        expect(await deduplicateItems([a, b], 1, noFiles)).toEqual([a, b]);
     });
 
-    it('does not compare every pair of same-titled items an identifier separates', () => {
+    it('does not compare every pair of same-titled items an identifier separates', async () => {
         // The worst case for bucketing is a title thousands of items share
         // ("Editorial" in a large library). None of them pair, so nothing is
         // ever marked processed and every pass sees the whole bucket.
@@ -153,9 +211,9 @@ describe('deduplicateItems', () => {
         // fastest run counts: a single run absorbs scheduler noise on a loaded
         // CI runner.
         const size = 4000;
-        const once = (items: Zotero.Item[]): number => {
+        const once = async (items: Zotero.Item[]): Promise<number> => {
             const startedAt = performance.now();
-            const deduplicated = deduplicateItems(items, 1);
+            const deduplicated = await deduplicateItems(items, 1, noFiles);
             // Nothing collapses in either shape, so any drop means the
             // partition lost a real match rather than a wasted comparison.
             expect(deduplicated).toHaveLength(items.length);
@@ -173,18 +231,18 @@ describe('deduplicateItems', () => {
             item({ id: index + 1, title: 'Editorial', date: String(1000 + index * 3) })
         );
 
-        once(separated);
+        await once(separated);
         let separatedMs = Infinity;
         let unseparatedMs = Infinity;
         for (let round = 0; round < 2; round++) {
-            separatedMs = Math.min(separatedMs, once(separated));
-            unseparatedMs = Math.min(unseparatedMs, once(unseparated));
+            separatedMs = Math.min(separatedMs, await once(separated));
+            unseparatedMs = Math.min(unseparatedMs, await once(unseparated));
         }
 
         expect(separatedMs * 3).toBeLessThan(unseparatedMs);
     }, 30_000);
 
-    it('matches an exhaustive all-pairs scan on adversarial inputs', () => {
+    it('matches an exhaustive all-pairs scan on adversarial inputs', async () => {
         // deduplicateItems buckets candidates by id/DOI/ISBN/title instead of
         // comparing every pair, because a broad multi-library search otherwise
         // does tens of millions of comparisons on Zotero's main thread. The
@@ -250,7 +308,7 @@ describe('deduplicateItems', () => {
 
         for (const ordering of orderings) {
             for (const preferred of [1, 3]) {
-                expect(deduplicateItems(ordering, preferred)).toEqual(reference(ordering, preferred));
+                expect(await deduplicateItems(ordering, preferred, noFiles)).toEqual(reference(ordering, preferred));
             }
         }
     });

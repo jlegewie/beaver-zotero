@@ -66,6 +66,9 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // reason as list_items_include_children: they gate request fields a client
 // only honors if its handler implements them, and a build that predates them
 // drops the field and answers a narrower question without saying so.
+// zotero_search_filename is declaration-only because it gates a condition only
+// this client's search handler adds: Zotero has none for file names, so a build
+// that predates it drops the condition.
 // credit_confirmation is declaration-only because it gates an inbound event a
 // client only answers if it has the handler: a build that predates it drops the
 // event and stalls the run for the whole confirmation timeout, so the backend
@@ -148,6 +151,7 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_nested_children',
     'list_items_special_collections',
     'list_items_standalone_attachments',
+    'zotero_search_filename',
     'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',

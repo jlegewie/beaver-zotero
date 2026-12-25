@@ -942,4 +942,68 @@ describe('handleZoteroSearchRequest', () => {
             expect(response.warnings).toBeUndefined();
         });
     });
+
+    describe('filename condition', () => {
+        const requestWith = (overrides: Record<string, unknown> = {}) => ({
+            event: 'zotero_search_request' as const,
+            request_id: 'req-filename',
+            conditions: [
+                { field: 'filename', operator: 'contains', value: 'smith' },
+                { field: 'tag', operator: 'is', value: 'reviewed' },
+            ],
+            join_mode: 'all' as const,
+            item_category: 'attachment' as const,
+            include_children: true,
+            recursive: false,
+            limit: 10,
+            offset: 0,
+            ...overrides,
+        });
+
+        beforeEach(() => {
+            searchResultIds = [];
+        });
+
+        it('joins the other conditions of the same search', async () => {
+            const response = await handleZoteroSearchRequest(requestWith());
+
+            expect(response.error).toBeUndefined();
+            expect(response.warnings).toBeUndefined();
+            expect(addedConditions()).toEqual([
+                ['tempTable', 'is', expect.stringContaining('itemAttachments')],
+                ['tag', 'is', 'reviewed'],
+                ['itemType', 'is', 'attachment'],
+            ]);
+        });
+
+        it.each(['regular', 'note', undefined])('applies the condition and warns with item_category=%s', async (item_category) => {
+            const response = await handleZoteroSearchRequest(requestWith({ item_category }) as any);
+
+            expect(addedConditions()[0][0]).toBe('tempTable');
+            expect(response.warnings).toHaveLength(1);
+            expect(response.warnings![0]).toContain("item_category='attachment'");
+        });
+
+        it('does not warn when an explicit itemType condition replaces the category', async () => {
+            const response = await handleZoteroSearchRequest(requestWith({
+                item_category: 'regular',
+                conditions: [
+                    { field: 'filename', operator: 'contains', value: 'smith' },
+                    { field: 'itemType', operator: 'is', value: 'attachment' },
+                ],
+            }));
+
+            expect(response.warnings).toBeUndefined();
+        });
+
+        it('fails the search instead of running it without an unusable condition', async () => {
+            const response = await handleZoteroSearchRequest(requestWith({
+                conditions: [{ field: 'filename', operator: 'beginsWith', value: 'smith' }],
+            }));
+
+            expect(response.error_code).toBe('invalid_condition');
+            expect(response.error).toContain('Invalid filename condition');
+            expect(mainSearch().search).not.toHaveBeenCalled();
+        });
+    });
 });

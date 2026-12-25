@@ -35,7 +35,7 @@ import {
     readItemField,
     ROW_DATA_TYPES,
 } from './utils';
-import { addSearchCondition, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
+import { addSearchCondition, FILENAME_CONDITION_FIELD, findVacuousNegation, InvalidConditionError, vacuousNegationMessage } from './searchConditions';
 
 
 /**
@@ -202,6 +202,18 @@ export async function handleZoteroSearchRequest(
             if (added && isScoped) {
                 scopedConditionCount++;
             }
+        }
+
+        // A filename condition matches attachments only, so next to one of these
+        // categories it selects nothing. Say so, or an empty page reads as "no
+        // such file".
+        if (!anyItemTypeCondition
+            && (itemCategory === 'regular' || itemCategory === 'note')
+            && request.conditions.some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
+            warnings.push(
+                `Condition field='${FILENAME_CONDITION_FIELD}' matches attachments only, so it matches nothing `
+                    + `with item_category='${itemCategory}'. Use item_category='attachment', or 'all' to match other items too.`
+            );
         }
 
         // A negated prose phrase that matches nothing excludes nothing, so the
@@ -552,7 +564,7 @@ export async function handleZoteroSearchRequest(
             items: [],
             total_count: 0,
             error: error instanceof Error ? error.message : String(error),
-            error_code: error instanceof CollectionResolutionError ? error.code : 'search_failed',
+            error_code: error instanceof CollectionResolutionError || error instanceof InvalidConditionError ? error.code : 'search_failed',
         };
     }
 }
