@@ -98,6 +98,8 @@ describe("searchItemsByMetadata", () => {
         ['Y chromosome', 'Study chromosome', 'The Y chromosome'],
         ['Vitamin A', 'Vitamin Absorption', 'Vitamin A in adults'],
         ['Plan B', 'Plan B2', 'Plan B’s cost'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン Cの効果'],
+        ['C 型肝炎', 'AC 型肝炎', '慢性C 型肝炎'],
         ['TGF-β', 'TGF-βeta', 'TGF-β response'],
         ['e-learning', 'online-learning', 'Using e-learning'],
         ['(test) C', '(test) Care', '(test) C'],
@@ -105,6 +107,38 @@ describe("searchItemsByMetadata", () => {
         const fixtures = [other, target].map((title, id) => ({ id, getField: () => title }));
         vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
         expect(await loadMetadataMatches([0, 1], { title_query: query, limit: 1 })).toEqual([fixtures[1]]);
+    });
+
+    it.each([
+        ['E. coli infection', 'SE. coli infection', '<i>E. coli</i> infection in calves'],
+        ['T-cell exhaustion', 'CT-cell exhaustion', 'Study of T‑cell exhaustion'],
+        ['Vitamin A', 'Vitamin Absorption', 'Vitamin A in adults'],
+        ['Y chromosome', 'Study chromosome', 'The Y chromosome'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン C と健康'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン Cの効果'],
+        ['维生素 C', '维生素 C2', '维生素 C对健康的影响'],
+        ['비타민 C', '비타민 Cα', '비타민 C의 효과'],
+        ['C 型肝炎', 'AC 型肝炎', '慢性C 型肝炎'],
+        ['วิตามิน C', 'วิตามิน Care', 'วิตามิน C และสุขภาพ'],
+        ['วิตามิน C', 'วิตามิน Care', 'วิตามิน Cและสุขภาพ'],
+        ['विटामिन C', 'विटामिन Care', 'विटामिन C का प्रभाव'],
+    ])('keeps normalized Zotero matches for %s while rejecting embedded letters', async (query, other, title) => {
+        const normalizeForSearch = (value: string) => value.toLowerCase().replace(/<\/?i>/g, '').replace(/‑/g, '-');
+        vi.stubGlobal('Zotero', { ...Zotero, Utilities: { ...Zotero.Utilities, Internal: { normalizeForSearch } } });
+        try {
+            const fixtures = [other, title].map(value => ({ getField: () => value }));
+            vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+            expect(await loadMetadataMatches([1, 2], { title_query: query })).toEqual([fixtures[1]]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('checks the mapped title of a statute', async () => {
+        const statute = { getField: (field: string, _: boolean, base: boolean) =>
+            field === 'title' && base ? 'Education Amendments, Title X' : '' };
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue([statute] as any);
+        expect(await loadMetadataMatches([1], { title_query: 'Title X' })).toEqual([statute]);
     });
 
     it.each(['a', 'y', '学'])('leaves ordinary substring hits for %s alone', async query => {

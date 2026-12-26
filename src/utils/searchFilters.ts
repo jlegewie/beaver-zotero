@@ -4,23 +4,32 @@ const wordCharacter = String.raw`[\p{L}\p{N}\p{M}]`;
 const firstLetter = new RegExp('^\\p{L}(?!' + wordCharacter + ')', 'u');
 const lastLetter = new RegExp('(?<!' + wordCharacter + ')\\p{L}$', 'u');
 
+// A label can touch uncased text ("Cの効果"), but not another cased letter
+// or a number ("Care", "C4").
+const labelContinuation = String.raw`[\p{Cased_Letter}\p{N}]`;
+
 const accents = new RegExp('\\p{M}+', 'gu');
 const foldAccents = (text: string) => text.normalize('NFD').replace(accents, '');
 
 /** Extra checks for standalone letters in a Zotero title substring search. */
 export function titleLabelFilter(query?: string | null): ((title: string) => boolean) | undefined {
-    const text = query && foldAccents(query.trim());
-    if (!text) return;
-    const first = firstLetter.exec(text)?.[0];
-    const last = lastLetter.exec(text)?.[0];
+    const phrase = query?.trim();
+    if (!phrase) return;
+    // Detect labels before Zotero lowercases A/Y. Keep marks in the phrase
+    // itself so Zotero can normalize it the same way as the title.
+    const labelText = foldAccents(phrase);
+    const first = firstLetter.exec(labelText)?.[0];
+    const last = lastLetter.exec(labelText)?.[0];
     const isLabel = (letter?: string) => letter && letter !== 'a' && letter !== 'y'
         && letter.toLowerCase() !== letter.toUpperCase();
-    const left = isLabel(first) ? '(?<!' + wordCharacter + ')' : '';
-    const right = isLabel(last) ? '(?!' + wordCharacter + ')' : '';
+    const left = isLabel(first) ? '(?<!' + labelContinuation + ')' : '';
+    const right = isLabel(last) ? '(?!' + labelContinuation + ')' : '';
     if (!left && !right) return;
-    const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const internal = Zotero.Utilities.Internal as { normalizeForSearch?: (value: string) => string };
+    const normalize = internal?.normalizeForSearch ?? foldAccents;
+    const literal = normalize(phrase).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(left + literal + right, 'iu');
-    return title => pattern.test(foldAccents(title));
+    return title => pattern.test(normalize(title));
 }
 
 /** Inclusive publication-year matching; unknown years never satisfy a bound. */

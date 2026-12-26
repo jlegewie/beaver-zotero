@@ -207,7 +207,6 @@ export async function handleItemSearchByMetadataRequest(
         }
 
         tagNames = resolution.tags;
-        incompleteScope ||= resolution.unresolved.length > 0;
     }
 
     // Calculate offset for pagination (default 0, guard against negative values)

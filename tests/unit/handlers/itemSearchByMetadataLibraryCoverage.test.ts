@@ -183,20 +183,21 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         expect(searchItemIDsByMetadataInLibraries.mock.calls[0][1].tags).toBeUndefined();
     });
 
-    it('searches for the resolved tag names rather than the requested spelling', async () => {
+    it('searches the stored tag spelling and treats absent alternatives as zero hits', async () => {
         // The Zotero search matches tags case-sensitively, so only the stored
         // spelling finds anything.
-        resolveTagsFilter.mockResolvedValue({ tags: ['Economics'], unresolved: [] });
+        resolveTagsFilter.mockResolvedValue({ tags: ['Economics'], unresolved: [{ input: 'absent', suggestions: [] }] });
 
-        await handleItemSearchByMetadataRequest({
+        const result = await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r6a',
             author_query: 'Dean',
-            tags_filter: ['economics'],
+            tags_filter: ['economics', 'absent'],
             limit: 10,
         } as any);
 
-        expect(resolveTagsFilter).toHaveBeenCalledWith(['economics'], [3, 1]);
+        expect(result.incomplete).toBeUndefined();
+        expect(resolveTagsFilter).toHaveBeenCalledWith(['economics', 'absent'], [3, 1]);
         expect(searchItemIDsByMetadataInLibraries.mock.calls[0][1].tags).toEqual(['Economics']);
     });
 

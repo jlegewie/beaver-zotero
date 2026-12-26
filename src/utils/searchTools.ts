@@ -252,7 +252,7 @@ export const loadMetadataMatches = async (
         if (!items.length) continue;
         await Zotero.Items.loadDataTypes(items, ["itemData", "creators"]);
         for (const item of items) {
-            if (matchesLabel && !matchesLabel(String(item.getField('title')))) continue;
+            if (matchesLabel && !matchesLabel(String(item.getField('title', false, true)))) continue;
             if (checkYear && !matchesPublicationYear(item.getField('date', false, true), year_exact ?? year_min, year_exact ?? year_max)) continue;
             if (author_query && !matchesCreatorName(item.getCreators(), author_query)) continue;
             matches.push(item);
