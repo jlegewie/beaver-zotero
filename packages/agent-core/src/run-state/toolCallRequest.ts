@@ -145,6 +145,7 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     view_pages: 'Viewing pages',
     view_page_images: 'Viewing pages',
     view: 'Viewing',
+    capture_figure: 'Looking at',
 
     // Extract tool
     extract: 'Extracting',

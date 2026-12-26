@@ -1,4 +1,5 @@
 import { setHost } from '@beaver/agent-ui/host';
+import { zoteroFigures } from './figures';
 import { zoteroNavigation } from './navigation';
 import { zoteroItemData } from './itemData';
 import { zoteroDocumentExport } from './citationExport';
@@ -17,6 +18,7 @@ import { zoteroDialogs } from './dialogs';
 export function registerZoteroHost(): void {
     setHost({
         navigation: zoteroNavigation,
+        figures: zoteroFigures,
         itemData: zoteroItemData,
         documentExport: { ...zoteroDocumentExport, ...zoteroFileExport },
         noteWriter: zoteroNoteWriter,

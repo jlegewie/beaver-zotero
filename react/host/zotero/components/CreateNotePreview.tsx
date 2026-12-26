@@ -1,4 +1,7 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { figuresById } from '@beaver/agent-core/run-state/figures';
+import { OwnFiguresContext } from '@beaver/agent-ui/chat/PaperFigure';
+import { AlertIcon, Icon } from '../../../components/icons/icons';
 import MarkdownRenderer from '../../../components/messages/MarkdownRenderer';
 
 type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'awaiting';
@@ -6,6 +9,8 @@ type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'a
 interface CreateNotePreviewProps {
     /** The markdown content of the note */
     content: string;
+    /** The views of the figures in `content`, as the action carries them. */
+    figures?: unknown;
     /** Result data after the note has been created */
     resultData?: Record<string, any>;
     /** Current status of the action */
@@ -18,12 +23,16 @@ interface CreateNotePreviewProps {
 
 export const CreateNotePreview: React.FC<CreateNotePreviewProps> = ({
     content,
+    figures,
     resultData,
     status,
     isStreaming,
     compact = false,
 }) => {
     const trimmedContent = content.replace(/^\n+/, '');
+    const ownFigures = useMemo(() => figuresById(Array.isArray(figures) ? figures : []), [figures]);
+    // The body shows every figure, also one that the saved note lacks.
+    const missingFigures: string[] = Array.isArray(resultData?.missing_figures) ? resultData.missing_figures : [];
     const contentRef = useRef<HTMLDivElement>(null);
     const [isTruncated, setIsTruncated] = useState(false);
 
@@ -55,12 +64,20 @@ export const CreateNotePreview: React.FC<CreateNotePreviewProps> = ({
 
     return (
         <div className="display-flex flex-col">
+            {missingFigures.map((sentence) => (
+                <div key={sentence} className="display-flex flex-row items-start gap-2 px-25 pt-2 text-sm font-color-secondary" role="status">
+                    <Icon icon={AlertIcon} className="font-color-orange flex-shrink-0 mt-010" />
+                    <span>{sentence}</span>
+                </div>
+            ))}
             <div className={`display-flex flex-col px-25 pt-2 gap-2 ${isStreaming ? 'pb-2' : ''}`}>
                 <div
                     ref={contentRef}
                     className={`markdown note-body ${compact ? 'create-note-preview-compact' : ''} ${isTruncated ? 'is-truncated' : ''}`}
                 >
-                    <MarkdownRenderer content={trimmedContent} />
+                    <OwnFiguresContext.Provider value={ownFigures}>
+                        <MarkdownRenderer content={trimmedContent} />
+                    </OwnFiguresContext.Provider>
                 </div>
             </div>
         </div>

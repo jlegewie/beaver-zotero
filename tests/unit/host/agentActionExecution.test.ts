@@ -156,6 +156,18 @@ describe('note-edit action execution', () => {
     });
 });
 
+it('keeps the whole result of a created note in the chat and sends it to the server', async () => {
+    const note: AgentAction = { ...action(), action_type: 'create_note', proposed_data: { title: 'T', content: 'C' } };
+    const store = chatWith([note]);
+    const result = { library_id: 1, zotero_key: 'NOTEKEY1', missing_figures: ['Figure 2 could not be saved in the note.'] };
+    operations.executeCreateNoteAction.mockResolvedValueOnce(result);
+
+    await store.set(applyAgentActionsAtom, { actions: [note], runId: note.run_id });
+
+    expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: result });
+    expect(vi.mocked(agentActionsService.acknowledgeActions).mock.lastCall![1]).toEqual([{ action_id: note.id, result_data: result }]);
+});
+
 describe('an action the chat no longer has', () => {
     it('is not applied: a retry removed its run while the request was on its way', async () => {
         const removed = action();

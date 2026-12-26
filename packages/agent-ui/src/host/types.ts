@@ -11,6 +11,7 @@ import type { MenuItem } from '../primitives/ContextMenu';
 import type { AddSourcesMenuHandle, AddSourcesQuerySource } from '../composer/useAddSourcesMenu';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { BatchOutcomeTarget } from '@beaver/agent-core/run-state/batchProgress';
+import type { FigureBox, FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import type { TableFillViewRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
 
 /**
@@ -207,6 +208,30 @@ export interface NavigationHost {
      * Optional — clients without it leave item rows with no custom menu.
      */
     itemMenuItems?(ref: ZoteroItemReference): Promise<MenuItem[]>;
+}
+
+/** A rendered figure of a document. */
+export interface FigureImage {
+    /** Image URL the client can load without a network request. */
+    src: string;
+    width: number;
+    height: number;
+}
+
+/**
+ * Why a figure cannot be shown: the document is not in the user's library or on
+ * this device, its file changed so the figure is elsewhere, or rendering failed.
+ */
+export type FigureUnavailable = 'missing' | 'changed' | 'failed';
+
+/** Figures and tables that answers show from the user's documents. */
+export interface FiguresHost {
+    /** Render the part of the page the view names, from the user's copy. Never rejects. */
+    render(figure: FigureView): Promise<FigureImage | FigureUnavailable>;
+    /** Open the document at the figure, or at these areas of its page. */
+    open(figure: FigureView, ownerDocument: Document, areas?: readonly FigureBox[]): void | Promise<void>;
+    /** Put the image on the clipboard; false when that failed. An SVG image has to be rasterized first. */
+    copy?(image: FigureImage): Promise<boolean>;
 }
 
 /**
@@ -881,6 +906,7 @@ export type TableDisplay =
 
 export interface ClientHost {
     navigation?: NavigationHost;
+    figures?: FiguresHost;
     itemData?: ItemDataHost;
     documentExport?: DocumentExportHost;
     noteWriter?: NoteWriterHost;

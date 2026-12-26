@@ -1,4 +1,5 @@
 import { AgentRun, ToolCallPart } from '@beaver/agent-core/agents/types';
+import { figuresOf } from '@beaver/agent-core/run-state/figures';
 import { buildResponseBlocks } from '@beaver/agent-export/source/buildSource';
 import type { ExportSourceBlock } from '@beaver/agent-export/types';
 import { getToolCallLabel, toolCallSearchText, type ToolCallLabelEnrich } from '@beaver/agent-core/run-state/toolLabels';
@@ -80,6 +81,7 @@ export function extractRunResponseContent(
     const blocks = buildResponseBlocks([run], {
         content: 'full',
         describeToolCall: part => getToolCallDetails(part, toolResultsMap, enrichMap),
+        figures: figuresOf(toolResultsMap.values()),
     });
     return blocks.map(blockMarkdown).filter(Boolean).join('\n\n');
 }

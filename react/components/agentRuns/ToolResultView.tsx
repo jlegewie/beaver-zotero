@@ -1,5 +1,6 @@
 import { DuplicatesResultView } from './toolResultViews/DuplicatesResultView';
 import React from 'react';
+import { PaperFigureCard } from '@beaver/agent-ui/chat/PaperFigure';
 import { ToolReturnPart } from '@beaver/agent-core/agents/types';
 import { isToolResultView, ToolResultView as ToolResultViewModel } from '@beaver/agent-core/run-state/toolResultViews';
 import { ItemListResultView } from './toolResultViews/ItemListResultView';
@@ -56,6 +57,8 @@ function renderFromView(view: ToolResultViewModel, searchDetails?: SearchDetails
             return <BatchJobResultView view={view} />;
         case 'openalex_names':
             return <OpenAlexNamesResultView view={view} />;
+        case 'figure':
+            return <div className="px-3 py-2"><PaperFigureCard figure={view} /></div>;
         case 'item_tag_edits':
             return <ItemTagEditsResultView view={view} />;
         case 'item_collection_edits':

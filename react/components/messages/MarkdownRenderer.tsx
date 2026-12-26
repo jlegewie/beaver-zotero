@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import Citation from '@beaver/agent-ui/chat/Citation';
+import PaperFigure from '@beaver/agent-ui/chat/PaperFigure';
 import rehypeKatex from 'rehype-katex';
 import { 
     preprocessCitations, 
@@ -26,6 +27,9 @@ const NOTE_LABELS = Object.values(NOTE_SECTION_LABELS);
 
 /** The rehype plugin list ReactMarkdown accepts, named so it can be built up. */
 type RehypePlugins = NonNullable<React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']>;
+
+/** Defined once, so that a figure stays mounted while the text around it streams. */
+const FigureTag = (props: any) => <PaperFigure figureId={props['data-figure-id'] ?? props.dataFigureId} />;
 
 type MarkdownRendererProps = {
     content: string;
@@ -87,6 +91,7 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(function Ma
                     citation: ({node, ...props}: any) => {
                         return <Citation {...props} exportRendering={exportRendering} />;
                     },
+                    paperfigure: FigureTag,
                     // Exported notes keep a plain anchor: the note editor
                     // handles link clicks itself.
                     ...(exportRendering ? {} : { a: MarkdownLink })

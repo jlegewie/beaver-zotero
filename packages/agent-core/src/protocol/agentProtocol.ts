@@ -3550,6 +3550,25 @@ export const CLIENT_FEATURES = {
      * and makes it standalone again on undo (`moved_attachment`).
      */
     IMPORT_STANDALONE_ATTACHMENTS: 'import_standalone_attachments',
+    /**
+     * Answers may contain `<figure id="fig-…"/>`: the client looks the id up in
+     * the thread's `capture_figure` results (`FigureView`) and shows that part
+     * of the PDF page, rendered from the user's copy of the file.
+     */
+    PAPER_FIGURES: 'paper_figures',
+    /**
+     * The client draws the `marks` of a `FigureView`: outlines, highlights,
+     * arrows and labels over the figure. It also follows links from the answer
+     * to them, `[the peak](fig-…#1)`, where the number is a mark's `number`,
+     * and `[Figure 1](fig-…)` to the whole figure. Needs `paper_figures` too.
+     */
+    FIGURE_MARKS: 'figure_marks',
+    /**
+     * Saves figures in notes created by `create_note`: each `<figure id="fig-…"/>`
+     * in the note's `content` becomes the image and its caption. The action data
+     * carries their views in `figures`.
+     */
+    NOTE_FIGURES: 'note_figures',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

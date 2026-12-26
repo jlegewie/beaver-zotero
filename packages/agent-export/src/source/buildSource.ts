@@ -16,6 +16,9 @@
 import type { AgentRun, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { isAutoLoadingToolCall, isRenderableMessage } from '@beaver/agent-core/agents/messageVisibility';
 import { parseArgs } from '@beaver/agent-core/run-state/toolCallRequest';
+import { figureExportMarkdown, figuresOf, replaceFigureReferences } from '@beaver/agent-core/run-state/figures';
+import { mergeRunToolResults } from '@beaver/agent-core/run-state/atoms';
+import type { FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 import type { CitationSnapshot, ExportContent, ExportSource, ExportSourceBlock } from '../types';
 import { unwrapLegacyNoteTags } from '../render/legacyNoteTags';
@@ -30,6 +33,8 @@ export interface ResponseBlockOptions {
      * the call out. Without it, tool calls are not shown.
      */
     describeToolCall?: (part: ToolCallPart) => string | null;
+    /** Figures captured earlier in the thread, by id. Those of the exported runs are always known. */
+    figures?: ReadonlyMap<string, FigureView>;
 }
 
 /** One step of a response, in order. */
@@ -66,7 +71,12 @@ export function noteFromToolCall(part: ToolCallPart): { title: string; markdown:
 }
 
 /** The text, notes and tool calls of a response, in order. */
-function responseEvents(runs: AgentRun[], includeNotes: boolean): ResponseEvent[] {
+function responseEvents(runs: AgentRun[], includeNotes: boolean, earlierFigures?: ReadonlyMap<string, FigureView>): ResponseEvent[] {
+    const ownFigures = figuresOf(mergeRunToolResults(runs).values());
+    const nameFigure = (id: string) => {
+        const figure = ownFigures.get(id) ?? earlierFigures?.get(id);
+        return figure ? figureExportMarkdown(figure) : '';
+    };
     const events: ResponseEvent[] = [];
     for (const run of runs) {
         for (const message of run.model_messages) {
@@ -74,7 +84,7 @@ function responseEvents(runs: AgentRun[], includeNotes: boolean): ResponseEvent[
             for (const part of message.parts) {
                 if (part.part_kind === 'text') {
                     // Older threads wrote notes as `<note title="…">` sections: their title becomes a heading.
-                    const markdown = unwrapLegacyNoteTags(stripCitationMarkerChars(part.content ?? ''));
+                    const markdown = replaceFigureReferences(unwrapLegacyNoteTags(stripCitationMarkerChars(part.content ?? '')), nameFigure);
                     if (markdown.trim()) events.push({ kind: 'text', markdown });
                 } else if (part.part_kind === 'tool-call') {
                     // Follow-up suggestions and backend plumbing are neither work nor content.
@@ -117,7 +127,7 @@ export function buildResponseBlocks(
     runs: AgentRun[],
     options: ResponseBlockOptions = {},
 ): ExportSourceBlock[] {
-    const events = responseEvents(runs, options.includeNotes ?? true);
+    const events = responseEvents(runs, options.includeNotes ?? true, options.figures);
     const selected = (options.content ?? 'full') === 'final' ? finalAnswer(events) : events;
     const blocks: ExportSourceBlock[] = [];
     for (const event of selected) {

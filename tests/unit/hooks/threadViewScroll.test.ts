@@ -27,6 +27,7 @@ vi.mock('../../../react/components/agentRuns/AgentRunView', () => ({
     AgentRunView: ({ run }: any) => run.hidden ? null : React.createElement(run.status === 'in_progress' ? 'section' : 'article', { id: `run-${run.id}` }),
 }));
 
+import { FIGURE_SHOWN_EVENT } from '@beaver/agent-ui/chat/FigureLink';
 import { ThreadView } from '../../../react/components/agentRuns/ThreadView';
 import { allRunsAtom, activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { pendingScrollToRunAtom } from '../../../react/atoms/threads';
@@ -187,4 +188,52 @@ it('lands a scroll target naming a skipped run on the answer it continues', () =
     } finally {
         delete (HTMLElement.prototype as any).scrollIntoView;
     }
+});
+
+const showFigure = () => act(() => {
+    container.querySelector('#run-one')!.dispatchEvent(new Event(FIGURE_SHOWN_EVENT, { bubbles: true }));
+});
+const grow = (to: number) => { height = to; resizeContent(); };
+
+it('stops following when a link shows a figure in view at the bottom, until the reader returns there', () => {
+    const scrollEvent = () => act(() => { container.dispatchEvent(new Event('scroll')); });
+    grow(1200);
+    scrollEvent();
+    grow(1240);
+    expect(container.scrollTop).toBe(740);
+
+    showFigure();
+    const place = container.scrollTop;
+    expect(740 - place).toBeLessThanOrEqual(12);
+    // The scroll event of the last follow is delivered after the click.
+    scrollEvent();
+    grow(1244);
+    grow(1600);
+    expect(container.scrollTop).toBe(place);
+    expect(store.get(scrollAtoms.isAtBottom)).toBe(false);
+
+    container.scrollTop = 1100;
+    scrollEvent();
+    grow(1700);
+    expect(container.scrollTop).toBe(1200);
+});
+
+it('leaves a reader who is further up where they are when a link shows a figure', () => {
+    grow(1200);
+    container.scrollTop = 300;
+    showFigure();
+    expect(container.scrollTop).toBe(300);
+    expect(store.get(scrollAtoms.userScrolled)).toBe(true);
+});
+
+it.each(['completed', 'error', 'canceled'])('changes nothing when a link shows a figure and the run is %s', (status) => {
+    act(() => store.set(activeRunAtom, run(status)));
+    showFigure();
+    expect(container.scrollTop).toBe(500);
+    act(() => {
+        store.set(allRunsAtom, [run('completed'), run('in_progress', 'two')]);
+        store.set(activeRunAtom, run('in_progress', 'two'));
+    });
+    grow(1800);
+    expect(container.scrollTop).toBe(1300);
 });

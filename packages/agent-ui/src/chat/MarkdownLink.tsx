@@ -5,9 +5,12 @@ import { resolveObjectIdReference } from '@beaver/agent-core/identity/libraryRef
 import { parseItemLinkHref, type ItemLinkTarget } from '@beaver/agent-core/identity/itemLinks';
 import { isHttpUrl, parseWebLinkHref } from '@beaver/agent-core/identity/webPages';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { parseFigureHref } from '@beaver/agent-core/run-state/figures';
 import { getHost } from '../host';
 import type { LinkedObject } from '../host/types';
-import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, Icon, NoteIcon, PdfIcon, TableIcon } from '../icons';
+import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, NoteIcon, PdfIcon, TableIcon } from '../icons';
+import FigureLink from './FigureLink';
+import { LinkIcon } from './LinkIcon';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 
@@ -109,20 +112,6 @@ function objectIcon(object: LinkedObject | null | undefined): IconComponent | nu
 /** Links that are not web page ids share this atom instead of a selector each. */
 const NO_WEB_URL = atom<string | undefined>(undefined);
 
-/**
- * A link's leading icon. It is an inline box whose start padding holds the
- * glyph, not an atomic one: a line can break after an inline-block, but never
- * between an inline box's start edge and the text that follows it, so the icon
- * stays with the link's first word whatever markup that word is in.
- */
-function LinkIcon({ icon }: { icon: IconComponent }) {
-    return (
-        <span className="markdown-link-icon" aria-hidden="true">
-            <Icon icon={icon} />
-        </span>
-    );
-}
-
 export interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
     /** The source syntax-tree node the Markdown renderer hands its components; never a DOM attribute. */
     node?: unknown;
@@ -140,6 +129,8 @@ export interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchor
  *   which, as the host resolves the key (`itemData.resolveLinkedObject`).
  * - A web page id (`[WHO fact sheet](web-KEY)`) opens the page's URL, from the
  *   conversation's record of the page.
+ * - A figure id (`[the peak](fig-ID#1)`) shows the figure or a mark on it
+ *   (see `FigureLink`).
  * - An http(s) URL opens in the browser. Other links (`zotero://` URIs,
  *   `mailto:`) open through the host with no icon.
  *
@@ -149,7 +140,14 @@ export interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchor
  * clicked is worse than none. Fragment links (footnote references) have no
  * target and stay inert anchors.
  */
-export function MarkdownLink({ href, children, title, node: _node, ...props }: MarkdownLinkProps) {
+export function MarkdownLink({ node: _node, ...props }: MarkdownLinkProps) {
+    const target = parseFigureHref(props.href);
+    if (target) return <FigureLink figureId={target.figureId} mark={target.mark} title={props.title}>{props.children}</FigureLink>;
+    return <HostLink {...props} />;
+}
+
+/** A link that the host's navigation opens. */
+function HostLink({ href, children, title, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) {
     const navigation = getHost().navigation;
     const itemLink = parseItemLinkHref(href);
     const webId = itemLink ? null : parseWebLinkHref(href);

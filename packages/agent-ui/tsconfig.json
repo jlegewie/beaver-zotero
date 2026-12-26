@@ -72,6 +72,8 @@
   "files": [
     "./src/icons/index.tsx",
     "./src/icons/AiMagicIcon.tsx",
+    "./src/icons/AiSketchIcon.tsx",
+    "./src/icons/ExpandIcon.tsx",
     "./src/icons/AlertCircleIcon.tsx",
     "./src/icons/AlertIcon.tsx",
     "./src/icons/ArrowDownIcon.tsx",
@@ -248,6 +250,10 @@
     "./src/chat/useCitationMarker.ts",
     "./src/chat/useCitationViewModel.ts",
     "./src/chat/RenderErrorBoundary.tsx",
+    "./src/chat/FigureLink.tsx",
+    "./src/chat/LinkIcon.tsx",
+    "./src/chat/MarkedFigure.tsx",
+    "./src/chat/PaperFigure.tsx",
 
     // The message composer: the Lexical editor both clients share, its nodes
     // and plugins, the caret/IME/selection helpers that make it behave the same
