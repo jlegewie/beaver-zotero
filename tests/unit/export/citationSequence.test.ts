@@ -60,10 +60,11 @@ describe('CitationService.formatCitationSequence', () => {
         expect(result.bibliography?.layout.indent).toBe(720);
     });
 
-    it('leaves a cached engine as it found it, so later callers do not see these embedded items', () => {
-        const engine = stubEngine('html', calls);
-        const ownRetrieve = engine.sys.retrieveItem;
-        const cachedStyle = { ...style, getCiteProc: vi.fn(() => engine) };
+    it('leaves nothing in the engines that Zotero 7 keeps', () => {
+        const cachedStyle = { ...style, _cachedEngines: new Map(), getCiteProc: vi.fn(function (this: any, _locale: string, format: string, _abbreviate: unknown) {
+            if (!this._cachedEngines.has(format)) this._cachedEngines.set(format, stubEngine(format, calls));
+            return this._cachedEngines.get(format);
+        }) };
         (Zotero as any).Styles = { get: vi.fn(() => cachedStyle) };
         new CitationService({ log: vi.fn() }).formatCitationSequence({
             styleId: style.styleID,
@@ -71,9 +72,27 @@ describe('CitationService.formatCitationSequence', () => {
             embeddedItems: { 'beaver-external-W1': { type: 'article', title: 'External' } },
         });
         expect(calls[0].retrieved).toContainEqual({ type: 'article', title: 'External', id: 'beaver-external-W1' });
-        expect(engine.sys.retrieveItem).toBe(ownRetrieve);
+        expect(cachedStyle._cachedEngines.size).toBe(0);
         // Zotero 7 reads the journal-abbreviation preference as a boolean.
         expect(typeof cachedStyle.getCiteProc.mock.calls[0][2]).toBe('boolean');
+    });
+
+    it('uses the document settings instead of the preferences', () => {
+        const engine = stubEngine('html', calls);
+        const extensions = engine.opt.development_extensions = { wrap_url_and_doi: true };
+        const during: boolean[] = [];
+        const rebuild = engine.rebuildProcessorState;
+        engine.rebuildProcessorState = (citations: any[]) => { during.push(extensions.wrap_url_and_doi); return rebuild(citations); };
+        const cachedStyle = { ...style, getCiteProc: vi.fn((..._args: unknown[]) => engine) };
+        (Zotero as any).Styles = { get: vi.fn(() => cachedStyle) };
+        new CitationService({ log: vi.fn() }).formatCitationSequence({
+            styleId: style.styleID, automaticJournalAbbreviations: true, plainLinks: true, bibliography: false,
+            clusters: [{ items: [{ id: 1 }], noteIndex: 0, unsorted: true }], embeddedItems: {},
+        });
+        expect(cachedStyle.getCiteProc.mock.calls[0][2]).toBe(true);
+        expect(during).toEqual([false, false]);
+        expect(engine.makeBibliography).not.toHaveBeenCalled();
+        expect(calls[0].citations[0].properties).toEqual({ noteIndex: 0, unsorted: true });
     });
 
     it('falls back to the default style when the requested one is not installed', () => {

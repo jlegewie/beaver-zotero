@@ -27,8 +27,14 @@ export type CitationSequenceRequest = {
     styleId?: string;
     /** Defaults to the `citationLocale` preference. */
     locale?: string;
+    /** Defaults to the user's preference. */
+    automaticJournalAbbreviations?: boolean;
+    /** Keep web addresses and DOIs as plain text, as Zotero does in a word processor. */
+    plainLinks?: boolean;
+    /** False skips the reference list, which takes long for many works. */
+    bibliography?: boolean;
     /** Clusters in document order. Empty clusters are skipped. */
-    clusters: Array<{ items: SequenceCitationItem[]; noteIndex: number }>;
+    clusters: Array<{ items: SequenceCitationItem[]; noteIndex: number; unsorted?: boolean }>;
     /** CSL-JSON of items that are not library items, by processor id. */
     embeddedItems: Record<string, Record<string, unknown>>;
 };
@@ -244,37 +250,31 @@ export class CitationService {
      * cross-citation rules apply: disambiguation (2004a/b), subsequent and
      * "Ibid." forms in note styles, and citation-order numbering.
      *
-     * Zotero 8+ gives a fresh engine per call; Zotero 7 hands out its cached
-     * engine, shared with Zotero's own callers. Items without a library item
-     * (embedded CSL-JSON) are served by wrapping the engine's item retrieval
-     * for the duration of the call, so they are disambiguated and numbered
-     * together with library items.
+     * Zotero 8+ gives a fresh engine per call. Zotero 7 would hand out a cached
+     * one that keeps what it formatted, so the style gets an empty cache of its
+     * own here. Items without a library item (embedded CSL-JSON) are served by
+     * wrapping the engine's item retrieval, so they are disambiguated and
+     * numbered together with library items.
      */
     public formatCitationSequence(request: CitationSequenceRequest): CitationSequenceResult {
         const { style, locale } = this.resolveStyle(request.styleId, request.locale);
-        const automaticJournalAbbreviations = !!Zotero.Prefs.get("cite.automaticJournalAbbreviations");
-        // Zotero 7 reads the third argument as a boolean (later versions accept
-        // one too). Its engine may be the shared cached one, so the lookup
-        // installed here is removed once this sequence is formatted.
-        const restores: Array<() => void> = [];
+        const automaticJournalAbbreviations = request.automaticJournalAbbreviations
+            ?? !!Zotero.Prefs.get("cite.automaticJournalAbbreviations");
+        const own = Object.create(style, { _cachedEngines: { value: new Map() } });
         const createEngine = (format: "html" | "rtf") => {
-            const engine = style.getCiteProc(locale, format, automaticJournalAbbreviations);
-            const original = engine.sys.retrieveItem;
-            const retrieveItem = original.bind(engine.sys);
+            // Zotero 7 reads the third argument as a boolean. Later versions accept one too.
+            const engine = own.getCiteProc(locale, format, automaticJournalAbbreviations);
+            const retrieveItem = engine.sys.retrieveItem.bind(engine.sys);
             engine.sys.retrieveItem = (id: number | string) => {
                 const embedded = typeof id === "string" ? request.embeddedItems[id] : undefined;
                 // citeproc annotates the objects it is given; hand it a copy.
                 return embedded ? { ...JSON.parse(JSON.stringify(embedded)), id } : retrieveItem(id);
             };
-            restores.push(() => { engine.sys.retrieveItem = original; });
+            const extensions = engine.opt.development_extensions;
+            if (request.plainLinks && extensions) extensions.wrap_url_and_doi = false;
             return engine;
         };
-        try {
-            return this.formatSequenceWith(request, style, locale, createEngine);
-        } finally {
-            // Last wrapped first: both formats may share one cached engine.
-            for (const restore of restores.reverse()) restore();
-        }
+        return this.formatSequenceWith(request, style, locale, createEngine);
     }
 
     private formatSequenceWith(
@@ -292,7 +292,7 @@ export class CitationService {
                 id: item.id,
                 ...cslCitationNotes(item),
             })),
-            properties: { noteIndex: cluster.noteIndex },
+            properties: { noteIndex: cluster.noteIndex, ...(cluster.unsorted ? { unsorted: true } : {}) },
         }));
 
         const htmlEngine = createEngine("html");
@@ -317,7 +317,7 @@ export class CitationService {
 
         let bibliography: CitationSequenceResult["bibliography"] = null;
         const hasBibliography = !!style.hasBibliography;
-        if (hasBibliography && citations.length > 0) {
+        if (hasBibliography && request.bibliography !== false && citations.length > 0) {
             const bib = htmlEngine.makeBibliography();
             if (bib && Array.isArray(bib[1]) && bib[1].length > 0) {
                 const layout = Zotero.Cite.getBibliographyFormatParameters(bib);
