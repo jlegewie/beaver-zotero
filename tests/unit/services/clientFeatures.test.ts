@@ -188,6 +188,7 @@ const DECLARATION_ONLY_FEATURES = [
     'import_standalone_attachments',
     'paper_figures',
     'figure_marks',
+    'note_figures',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

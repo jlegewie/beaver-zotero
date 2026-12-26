@@ -3563,6 +3563,12 @@ export const CLIENT_FEATURES = {
      * and `[Figure 1](fig-…)` to the whole figure. Needs `paper_figures` too.
      */
     FIGURE_MARKS: 'figure_marks',
+    /**
+     * Saves figures in notes created by `create_note`: each `<figure id="fig-…"/>`
+     * in the note's `content` becomes the image and its caption. The action data
+     * carries their views in `figures`.
+     */
+    NOTE_FIGURES: 'note_figures',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

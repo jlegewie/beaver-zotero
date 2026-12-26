@@ -106,4 +106,4 @@ export { renderContentWithSlashPills, hasProseFindMatch } from './slashCommandRe
 export { HomeActionButtons, type HomeButton } from './HomeActionButtons';
 export { HomeShortcutEditor } from './HomeShortcutEditor';
 export { balancedRows, editShortcuts, type HomeShortcut, type ShortcutEdit } from './homeShortcuts';
-export { default as PaperFigure, PaperFigureCard } from './PaperFigure';
+export { default as PaperFigure, OwnFiguresContext, PaperFigureCard } from './PaperFigure';

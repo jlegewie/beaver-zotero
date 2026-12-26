@@ -19,8 +19,6 @@ import { isMacPlatform } from '@beaver/agent-ui/utils/platform';
 import MarkdownRenderer from '../../../react/components/messages/MarkdownRenderer';
 
 const ID = 'fig-7K2PQ';
-const YELLOW = 'rgb(255, 232, 90)';
-const RED = 'rgb(214, 34, 70)';
 
 const marks: FigureMarks = {
     frame: { left: 0, top: 0, right: 1, bottom: 1 },
@@ -97,28 +95,21 @@ afterEach(async () => {
 });
 
 describe('the link', () => {
-    it('is led by a dot in the colour of the mark and carries no href', async () => {
+    it('is led by an icon in the colour of its text and carries no href', async () => {
         await render(answer(`[the peak](${ID}#1) and [Figure 2](${ID})`));
-        expect(link('the peak').querySelector<HTMLElement>('.figure-link-dot')!.style.color).toBe(RED);
+        const icon = link('the peak').querySelector('.markdown-link-icon svg')!;
+        expect(icon.getAttribute('stroke')).toBe('currentColor');
+        expect(link('the peak').querySelector('[style*="color"]')).toBeNull();
         expect(link('the peak').title).toBe('Show in Figure 2');
-        expect(link('Figure 2').querySelector('.figure-link-dot')).toBeNull();
+        expect(link('Figure 2').querySelector('svg')).toBeNull();
         expect(container.innerHTML).not.toContain('href="fig-');
     });
 
-    it('has a dot in the colour of a highlight, which is solid in marker yellow and a tint otherwise', async () => {
-        const box = { left: 0, top: 0, right: 0.1, bottom: 0.1 };
-        const items = [
-            { number: 1, kind: 'highlight', target: 'a', color: 'yellow', box },
-            { number: 2, kind: 'highlight', target: 'b', color: 'red', box },
-        ] as FigureMarks['items'];
-        store.set(threadRunsAtom, [runWith({ ...figure, marks: { ...marks, items } })]);
-        await render(answer(`[a](${ID}#1) [b](${ID}#2)\n\n<figure id="${ID}"/>`));
-        const color = (text: string) => link(text).querySelector<HTMLElement>('.figure-link-dot')!.style.color;
-        expect(color('a')).toBe(YELLOW);
-        expect(color('b')).toBe(RED);
-        const drawn = all('.paper-figure-mark').map((mark) => [mark.getAttribute('color'), mark.firstElementChild!.getAttribute('fill'), mark.firstElementChild!.getAttribute('fill-opacity')]);
-        // A yellow mark glows in amber, which shows on white.
-        expect(drawn).toEqual([['#b87900', '#ffe85a', '1'], ['#d62246', '#d62246', '0.32']]);
+    it('has the same icon as the toggle that hides the marks', async () => {
+        await render(answer(`[the peak](${ID}#1)\n\n<figure id="${ID}"/>`));
+        const icon = link('the peak').querySelector('svg')!.innerHTML;
+        expect(icon).toContain('<path');
+        expect(container.querySelector('.paper-figure-marks-toggle svg')!.innerHTML).toBe(icon);
     });
 
     it.each([`${ID}#9`, `${ID}#x`, `${ID}#0`, 'fig-AAAAA#1', 'fig-AAAAA'])('is its text alone for %s', async (href) => {
@@ -277,6 +268,19 @@ describe('following', () => {
         expect(host.open).toHaveBeenCalledTimes(1);
         expect(scrollIntoView).not.toHaveBeenCalled();
     });
+});
+
+it('draws a highlight solid in marker yellow and as a tint otherwise', async () => {
+    const box = { left: 0, top: 0, right: 0.1, bottom: 0.1 };
+    const items = [
+        { number: 1, kind: 'highlight', target: 'a', color: 'yellow', box },
+        { number: 2, kind: 'highlight', target: 'b', color: 'red', box },
+    ] as FigureMarks['items'];
+    store.set(threadRunsAtom, [runWith({ ...figure, marks: { ...marks, items } })]);
+    await render(answer(`<figure id="${ID}"/>`));
+    const drawn = all('.paper-figure-mark').map((mark) => [mark.getAttribute('color'), mark.firstElementChild!.getAttribute('fill'), mark.firstElementChild!.getAttribute('fill-opacity')]);
+    // A yellow mark glows in amber, which shows on white.
+    expect(drawn).toEqual([['#b87900', '#ffe85a', '1'], ['#d62246', '#d62246', '0.32']]);
 });
 
 it('copies the image without the state of its marks', async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
     activeMarksAtom,
@@ -9,12 +9,13 @@ import {
     hiddenMarksAtom,
     toggleMarksAtom,
 } from '@beaver/agent-core/run-state/figures';
+import { markedSize } from '@beaver/agent-core/run-state/figureDrawing';
 import type { FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import { getHost } from '../host';
 import type { FigureImage, FigureUnavailable } from '../host/types';
-import { CancelIcon, CopyIcon, ExpandIcon, HighlighterIcon, TickIcon } from '../icons';
+import { AiSketchIcon, CancelIcon, CopyIcon, ExpandIcon, TickIcon } from '../icons';
 import IconButton from '../primitives/IconButton';
-import MarkedFigure, { markAt, markedSize, plainDrawing } from './MarkedFigure';
+import MarkedFigure, { markAt, plainDrawing } from './MarkedFigure';
 import { usePointAtMark } from './FigureLink';
 
 /** Tallest a figure gets in the text column, in CSS pixels. Tables get more, since shrinking makes them unreadable. */
@@ -77,7 +78,7 @@ const MarksToggle: React.FC<{ figureId: string; shown: boolean; className?: stri
     const toggle = useSetAtom(toggleMarksAtom);
     return (
         <IconButton
-            icon={HighlighterIcon}
+            icon={AiSketchIcon}
             variant="ghost"
             className={`paper-figure-marks-toggle ${shown ? 'is-on' : ''} ${className ?? ''}`}
             ariaLabel="Marks"
@@ -257,9 +258,14 @@ export const PaperFigureCard: React.FC<{ figure: FigureView }> = React.memo(func
     );
 });
 
-/** The figure a tag of the answer names. An id the thread does not know renders nothing. */
+/** Figures that content brings with it, by id, for text shown without the tool results that captured them. */
+export const OwnFiguresContext = createContext<ReadonlyMap<string, FigureView> | null>(null);
+
+/** The figure a tag of the text names. An id that neither the thread nor the text knows renders nothing. */
 const PaperFigure: React.FC<{ figureId: string }> = ({ figureId }) => {
-    const figure = useAtomValue(useMemo(() => figureAtom(figureId), [figureId]));
+    const own = useContext(OwnFiguresContext)?.get(figureId);
+    const captured = useAtomValue(useMemo(() => figureAtom(figureId), [figureId]));
+    const figure = captured ?? own;
     return figure ? <PaperFigureCard figure={figure} /> : null;
 };
 

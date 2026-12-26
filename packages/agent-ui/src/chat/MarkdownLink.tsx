@@ -8,8 +8,9 @@ import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/exter
 import { parseFigureHref } from '@beaver/agent-core/run-state/figures';
 import { getHost } from '../host';
 import type { LinkedObject } from '../host/types';
-import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, Icon, NoteIcon, PdfIcon, TableIcon } from '../icons';
+import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, NoteIcon, PdfIcon, TableIcon } from '../icons';
 import FigureLink from './FigureLink';
+import { LinkIcon } from './LinkIcon';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 
@@ -110,20 +111,6 @@ function objectIcon(object: LinkedObject | null | undefined): IconComponent | nu
 
 /** Links that are not web page ids share this atom instead of a selector each. */
 const NO_WEB_URL = atom<string | undefined>(undefined);
-
-/**
- * A link's leading icon. It is an inline box whose start padding holds the
- * glyph, not an atomic one: a line can break after an inline-block, but never
- * between an inline box's start edge and the text that follows it, so the icon
- * stays with the link's first word whatever markup that word is in.
- */
-function LinkIcon({ icon }: { icon: IconComponent }) {
-    return (
-        <span className="markdown-link-icon" aria-hidden="true">
-            <Icon icon={icon} />
-        </span>
-    );
-}
 
 export interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
     /** The source syntax-tree node the Markdown renderer hands its components; never a DOM attribute. */

@@ -10,8 +10,9 @@ import {
 } from '@beaver/agent-core/run-state/figures';
 import type { FigureMark, FigureView } from '@beaver/agent-core/run-state/toolResultViews';
 import { getHost } from '../host';
+import { AiSketchIcon } from '../icons';
 import { isImeKeyEvent } from '../primitives/ime';
-import { markColor } from './MarkedFigure';
+import { LinkIcon } from './LinkIcon';
 import { hasAlternateModifier, useAlternateActivation } from './useAlternateActivation';
 
 /** How long a followed link flashes its mark. The CSS animation is as long. */
@@ -122,9 +123,7 @@ const FigureAnchor: React.FC<FigureAnchorProps> = ({ figure, mark, linked, title
             onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) callOut(); }}
             onBlur={() => point(null)}
         >
-            {linked.length > 0 && (
-                <span className="figure-link-dot" style={{ color: markColor(linked[0]) }} aria-hidden="true" />
-            )}
+            {linked.length > 0 && <LinkIcon icon={AiSketchIcon} />}
             {children}
         </a>
     );

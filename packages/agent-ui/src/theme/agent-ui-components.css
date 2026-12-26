@@ -830,8 +830,7 @@
     opacity: 0.9;
 }
 
-/* A link to a mark of a figure, led by a dot in the mark's colour. The rim
-   keeps marker yellow visible on a light background. */
+/* A link to a figure or a mark of it. */
 .beaver-root .figure-link {
     border-radius: 3px;
     cursor: pointer;
@@ -840,25 +839,6 @@
 .beaver-root .figure-link.is-pointed {
     background: var(--fill-quarternary);
     box-shadow: 0 0 0 2px var(--fill-quarternary);
-}
-
-.beaver-root .figure-link-dot {
-    position: relative;
-    padding-inline-start: 0.85em;
-}
-
-.beaver-root .figure-link-dot::before {
-    content: "";
-    position: absolute;
-    inset-inline-start: 0.05em;
-    top: 50%;
-    box-sizing: border-box;
-    width: 0.6em;
-    height: 0.6em;
-    border: 1px solid rgba(0, 0, 0, 0.25);
-    border-radius: 50%;
-    background: currentcolor;
-    transform: translateY(-50%);
 }
 
 /* Render error notice: shown in place of a part of the UI that failed to

@@ -25,7 +25,8 @@ import { writeHtml } from '@beaver/agent-export/html/writeHtml';
 import { writeLatex } from '@beaver/agent-export/latex/writeLatex';
 import { writeMarkdown } from '@beaver/agent-export/markdown/writeMarkdown';
 import type { FormattedCitations } from '@beaver/agent-export/types';
-import MarkedFigure, { markedSize } from '@beaver/agent-ui/chat/MarkedFigure';
+import { drawFigure, markedSize, svgMarkup } from '@beaver/agent-core/run-state/figureDrawing';
+import MarkedFigure from '@beaver/agent-ui/chat/MarkedFigure';
 import MarkdownRenderer from '../../../react/components/messages/MarkdownRenderer';
 
 const figure: FigureView = {
@@ -167,6 +168,23 @@ describe('marks on a figure', () => {
         expect(html).toContain('Peak &lt; 2021');
         expect(html).toContain('<polygon points="525,300 ');
         expect(html).toContain('aria-label="Figure 2. Marked: the bar for 2020; the last point."');
+    });
+
+    it('writes the markup of the drawing that the chat shows', () => {
+        const all: FigureMarks = {
+            ...marks,
+            items: [
+                ...marks.items,
+                { kind: 'highlight', target: 'a row', color: 'yellow', box: { left: 0.2, top: 0.3, right: 0.8, bottom: 0.35 } },
+                { kind: 'ellipse', target: 'a point', color: 'blue', box: { left: 0.2, top: 0.4, right: 0.3, bottom: 0.45 } },
+            ],
+        };
+        const src = 'data:image/png;base64,AA';
+        const shown = renderToStaticMarkup(React.createElement(MarkedFigure, { figure: { ...figure, marks: all }, marks: all, src, showMarks: true, alt: '' }));
+        const parsed = (markup: string) => markup
+            .replace(/ (?:class|role|aria-label)="[^"]*"/g, '')
+            .replace(/&(?:#60|lt);/g, '<').replace(/&(?:#34|quot);/g, '"');
+        expect(parsed(svgMarkup(drawFigure({ ...figure, marks: all }, all, src)))).toBe(parsed(shown));
     });
 
     it('leaves the figure where it is when the marks are hidden', () => {

@@ -22,6 +22,7 @@ import { getBeaverNoteFooterHTML } from '../../../utils/noteProvenance';
 import { escapeHtml } from '../../../utils/html';
 import { TimingAccumulator } from '../../../utils/timing';
 import { lookupZoteroReferences, LookupZoteroReferencesResult } from '../lookupZoteroReferences';
+import { prepareNoteFigures } from '../../figures/noteFigures';
 import type { ActionExecuteRequest, ActionValidateRequest, OperationContext } from '../operationContext';
 import { checkAborted, TimeoutContext, TimeoutError } from '../timeout';
 import { excludedLibraryMessage, getCollectionByIdOrName, getDeferredToolPreference, getLibraryByIdOrName } from '../utils';
@@ -84,6 +85,8 @@ export interface CreateNoteResultData {
     note_content?: string;
     cited_items_data?: CitedItemsData;
     warning?: string;
+    /** A sentence for the user for each figure whose image the note lacks. `warning` holds them too. */
+    missing_figures?: string[];
     /** Non-fatal citation notes (locators saved without a page, file links unavailable). */
     warnings?: string[];
     related_item_key?: string;
@@ -553,6 +556,8 @@ export interface CreateNoteApplyData {
     related_item_key?: string | null;
     /** Surfaced to the agent after creation. */
     warning?: string | null;
+    /** Views (`FigureView`) of the figures that `content` places (note_figures feature). */
+    figures?: unknown[] | null;
 }
 
 export interface CreateNoteApplyOptions {
@@ -607,6 +612,7 @@ async function createNote(
         tags,
         related_item_key: relatedItemKey,
         warning,
+        figures,
     } = actionData;
 
     if (!title || !content) {
@@ -629,11 +635,13 @@ async function createNote(
     assertLibraryNotExcluded(targetLibraryId);
 
     try {
+        const noteFigures = await ta.track('figures_ms', () =>
+            prepareNoteFigures(content, figures, targetLibraryId, ctx, operationContext));
         // The title is plain text: escape it so `&` or `<` in it can't break the heading.
-        const markdownContent = `<h1>${escapeHtml(title)}</h1>\n\n${content}`;
+        const markdownContent = `<h1>${escapeHtml(title)}</h1>\n\n${noteFigures.markdown}`;
         const renderStart = Date.now();
         const rendered = await renderNoteMarkdown(markdownContent.trim(), operationContext);
-        let htmlContent = rendered.html;
+        let htmlContent = noteFigures.withSources(rendered.html);
         ta.record('render_html_ms', Date.now() - renderStart);
 
         // Add Beaver footer with thread/run link
@@ -651,7 +659,7 @@ async function createNote(
         if (parentKey) {
             zoteroNote.parentKey = parentKey;
         }
-        zoteroNote.setNote(wrapNewNoteHtml(htmlContent));
+        zoteroNote.setNote(wrapNewNoteHtml(noteFigures.withoutImages(htmlContent)));
 
         // Resolve the related item (standalone-fallback target) up front so we
         // can attach the forward relation before the initial save.
@@ -721,6 +729,10 @@ async function createNote(
         await ta.track('save_tx_ms', () => zoteroNote.saveTx());
 
         logger(`applyCreateNote: Created note "${title}" with key ${zoteroNote.key} in library ${targetLibraryId}`, 1);
+
+        const missingFigures = await ta.track('save_figures_ms', () =>
+            noteFigures.save(zoteroNote, htmlContent, wrapNewNoteHtml));
+        const resultWarning = [warning, ...missingFigures].filter(Boolean).join(' ');
 
         // A note created by the agent is a safe, narrow continuation target:
         // allow only edits to this exact note for the remainder of this run.
@@ -794,7 +806,8 @@ async function createNote(
             ...(appliedCollectionKeys.length > 0 ? { collection_keys: appliedCollectionKeys, collection_ids: memberships.map(entry => entry.collectionId) } : {}),
             ...(appliedTags.length > 0 ? { tags: appliedTags } : {}),
             ...(noteContent ? { note_content: noteContent } : {}),
-            ...(warning ? { warning } : {}),
+            ...(resultWarning ? { warning: resultWarning } : {}),
+            ...(missingFigures.length > 0 ? { missing_figures: missingFigures } : {}),
             ...(rendered.warnings.length > 0 ? { warnings: rendered.warnings } : {}),
             ...(relatedItemKey ? { related_item_key: relatedItemKey } : {}),
         };

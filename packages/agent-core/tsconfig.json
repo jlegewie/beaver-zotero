@@ -125,6 +125,7 @@
     "./src/run-state/batchProgress.ts",
     "./src/run-state/toolResultViews.ts",
     "./src/run-state/figures.ts",
+    "./src/run-state/figureDrawing.ts",
     "./src/layouts/table.ts",
     "./src/layouts/rowActions.ts",
     "./src/layouts/tableMutations.ts",

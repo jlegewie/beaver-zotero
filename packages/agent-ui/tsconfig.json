@@ -72,6 +72,7 @@
   "files": [
     "./src/icons/index.tsx",
     "./src/icons/AiMagicIcon.tsx",
+    "./src/icons/AiSketchIcon.tsx",
     "./src/icons/ExpandIcon.tsx",
     "./src/icons/AlertCircleIcon.tsx",
     "./src/icons/AlertIcon.tsx",
@@ -250,6 +251,7 @@
     "./src/chat/useCitationViewModel.ts",
     "./src/chat/RenderErrorBoundary.tsx",
     "./src/chat/FigureLink.tsx",
+    "./src/chat/LinkIcon.tsx",
     "./src/chat/MarkedFigure.tsx",
     "./src/chat/PaperFigure.tsx",
 

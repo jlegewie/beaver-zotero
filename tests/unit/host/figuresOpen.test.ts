@@ -12,6 +12,7 @@ vi.mock('../../../src/services/images/imageProcessing', () => ({
     uint8ToBase64: () => 'AA',
     getImageWindow: () => ({
         Blob,
+        atob,
         createImageBitmap: async () => ({ width: 1870, height: 2420, close: () => {} }),
         OffscreenCanvas: class {
             getContext() { return { drawImage: () => {} }; }

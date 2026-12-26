@@ -48,14 +48,18 @@ interface ToolReturnLike {
     metadata?: { view?: unknown } | null;
 }
 
-/** The figures captured by these tool results, by figure id. */
-export function figuresOf(results: Iterable<unknown>): Map<string, FigureView> {
+/** The figures among these views, by figure id. */
+export function figuresById(views: Iterable<unknown>): Map<string, FigureView> {
     const figures = new Map<string, FigureView>();
-    for (const result of results) {
-        const view = (result as ToolReturnLike | undefined)?.metadata?.view;
+    for (const view of views) {
         if (isToolResultView(view) && view.view_type === "figure") figures.set(view.figure_id, view);
     }
     return figures;
+}
+
+/** The figures captured by these tool results, by figure id. */
+export function figuresOf(results: Iterable<unknown>): Map<string, FigureView> {
+    return figuresById(Array.from(results, (result) => (result as ToolReturnLike | undefined)?.metadata?.view));
 }
 
 const figureAtoms = new Map<string, Atom<FigureView | null>>();
