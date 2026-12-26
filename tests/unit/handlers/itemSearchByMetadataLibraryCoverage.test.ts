@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LibrariesFilterResolution, TagsFilterResolution } from '../../../src/services/agentDataProvider/utils';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     // Identity: this suite is about which libraries reach the search, not about
     // duplicate collapsing.
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateItems: vi.fn(async (items: any[]) => items),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -24,8 +25,8 @@ const mocks = vi.hoisted(() => ({
     searchItemIDsByMetadataInLibraries: vi.fn(),
     loadMetadataMatches: vi.fn(),
     getSearchableLibraryIds: vi.fn(() => [3, 1]),
-    resolveLibrariesFilter: vi.fn(() => ({ libraryIds: [3, 1], unresolved: [], excluded: [] })),
-    resolveTagsFilter: vi.fn(async () => ({ tags: [], unresolved: [] })),
+    resolveLibrariesFilter: vi.fn((): LibrariesFilterResolution => ({ libraryIds: [3, 1], unresolved: [], excluded: [] })),
+    resolveTagsFilter: vi.fn(async (): Promise<TagsFilterResolution> => ({ tags: [], unresolved: [] })),
 }));
 const {
     searchItemsByMetadata,
@@ -124,7 +125,7 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         } as any);
 
         const limits = loadMetadataMatches.mock.calls.map((c) => c[1].limit);
-        expect(limits).toEqual([30, 30]); // (5 + 10) * 2
+        expect(limits).toEqual([31, 31]); // (5 + 10) * 2 plus a truncation check
     });
 
     it('caps the per-library budget so a deep offset cannot ask for unbounded rows', async () => {
@@ -137,7 +138,25 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         } as any);
 
         const limits = loadMetadataMatches.mock.calls.map((c) => c[1].limit);
-        expect(limits).toEqual([1000, 1000]);
+        expect(limits).toEqual([1001, 1001]);
+    });
+
+    it.each([
+        [1000, 1000, 0, false],
+        [1001, 1000, 0, true],
+        [1001, 999, 1, true],
+        [1001, 0, 25, false],
+    ])('reports a cap only when it can hide results (%i hits at offset %i)', async (count, offset, size, incomplete) => {
+        matchCounts({ 3: count });
+        const result = await handleItemSearchByMetadataRequest({
+            event: 'item_search_by_metadata_request',
+            request_id: 'capped',
+            title_query: 'the',
+            limit: 25,
+            offset,
+        });
+        expect(result.items).toHaveLength(size);
+        expect(!!result.incomplete).toBe(incomplete);
     });
 
     it('passes a non-positive limit through as unlimited', async () => {
@@ -272,6 +291,7 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         } as any);
 
         expect(res.error).toBeUndefined();
+        expect(res.incomplete).toBe(true);
         expect(res.items.map((i: any) => i.item.library_id)).toEqual([1, 1]);
     });
 
@@ -336,6 +356,7 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         expect(res.error).toBeUndefined();
         expect(searchItemIDsByMetadataInLibraries.mock.calls[0][0]).toEqual([3, 1]);
         expect(res.items).toHaveLength(3);
+        expect(res.incomplete).toBe(true);
     });
 
     it('keeps the library-scoped search when only one library is searched', async () => {

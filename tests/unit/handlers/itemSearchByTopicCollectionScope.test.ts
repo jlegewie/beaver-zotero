@@ -34,7 +34,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, copies: [item] }))),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({

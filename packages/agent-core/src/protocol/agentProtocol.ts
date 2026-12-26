@@ -866,6 +866,8 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
+    /** Part of the requested scope could not be searched or a cap may have hidden matches. */
+    incomplete?: boolean;
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';
@@ -1671,7 +1673,10 @@ export interface WSReadNoteResponse {
 
 /** Search condition for zotero_search */
 export interface ZoteroSearchCondition {
-    /** Zotero field to search */
+    /**
+     * Zotero field to search, or `filename` for an attachment's file name (sent
+     * only to clients that declare `zotero_search_filename`)
+     */
     field: string;
     /** Comparison operator */
     operator: string;
@@ -3321,6 +3326,15 @@ export const CLIENT_FEATURES = {
      * to declaring clients.
      */
     LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `zotero_search` accepts a `filename` condition, matching an attachment's
+     * file name with `contains`, `doesNotContain`, `is` or `isNot`. A client
+     * without it drops the condition with a warning and searches without it,
+     * so the backend only sends it to declaring clients.
+     */
+    ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
+    /** Search already prefers a copy with a file among matching records in the chosen library. */
+    SEARCH_PREFERS_FILE: 'search_prefers_file',
     /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists

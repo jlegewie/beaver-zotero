@@ -48,6 +48,27 @@ export function safeAttachmentFilename(item: Zotero.Item): string | null {
     }
 }
 
+/**
+ * SQL expression for an attachment's file name, or '' when it has no path. It
+ * follows `safeAttachmentFilename()`: folders are left out, and a backslash
+ * separates folders only in a path that has no Zotero prefix and does not
+ * start with '/'.
+ *
+ * Built only from constants, so it is safe to inline.
+ *
+ * @param alias - alias of the `itemAttachments` table in the query, e.g. `IA`
+ */
+export function attachmentFilenameSql(alias: string): string {
+    const stored = `COALESCE(${alias}.path, '')`;
+    const path = `(CASE WHEN SUBSTR(${stored}, 1, 8) = 'storage:' THEN SUBSTR(${stored}, 9) `
+        + `WHEN SUBSTR(${stored}, 1, 12) = 'attachments:' THEN SUBSTR(${stored}, 13) `
+        + `WHEN SUBSTR(${stored}, 1, 1) = '/' THEN ${stored} `
+        + `ELSE REPLACE(${stored}, '\\', '/') END)`;
+    // SQLite cannot search from the end. Trimming every character other than
+    // '/' off the end leaves the folder part.
+    return `SUBSTR(${path}, LENGTH(RTRIM(${path}, REPLACE(${path}, '/', ''))) + 1)`;
+}
+
 export type AttachmentDocumentType = 'pdf' | 'epub';
 
 /** The content type Zotero's reader, PDF worker and annotations require. */
@@ -122,6 +143,39 @@ export function documentTypeFromStoredFields(
     if (!GENERIC_CONTENT_TYPES.has(normalized)) return null;
     const extension = filename?.match(/\.([^.]+)$/)?.[1]?.toLowerCase();
     return extension ? DOCUMENT_EXTENSIONS[extension] ?? null : null;
+}
+
+/**
+ * Find which of the given regular items have a file and which of those have a
+ * PDF or EPUB. Reads the database, so no item data has to be loaded. A web link,
+ * a trashed attachment or one without a path is not a file.
+ */
+export async function findItemsWithFiles(
+    itemIds: number[],
+): Promise<{ withFile: Set<number>; withDocument: Set<number> }> {
+    const withFile = new Set<number>();
+    const withDocument = new Set<number>();
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
+        const chunk = itemIds.slice(i, i + CHUNK_SIZE);
+        await Zotero.DB.queryAsync(
+            'SELECT parentItemID, contentType, path FROM itemAttachments '
+                + `WHERE parentItemID IN (${chunk.map(() => '?').join(', ')}) `
+                + `AND linkMode != ${Zotero.Attachments.LINK_MODE_LINKED_URL} AND path != '' `
+                + 'AND itemID NOT IN (SELECT itemID FROM deletedItems)',
+            chunk,
+            {
+                onRow: (row: any) => {
+                    const itemId = row.getResultByIndex(0);
+                    withFile.add(itemId);
+                    if (documentTypeFromStoredFields(row.getResultByIndex(1), row.getResultByIndex(2))) {
+                        withDocument.add(itemId);
+                    }
+                },
+            },
+        );
+    }
+    return { withFile, withDocument };
 }
 
 /** Attachment kinds the background pipeline extracts and indexes. */

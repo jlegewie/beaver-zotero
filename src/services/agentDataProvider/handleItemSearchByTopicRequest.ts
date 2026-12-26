@@ -9,7 +9,7 @@ import { matchesPublicationYear, matchesCreatorName } from '../../utils/searchFi
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { deduplicateItems } from '../../utils/zoteroUtils';
+import { deduplicateRankedItems } from '../../utils/zoteroUtils';
 import { agentItemFilter } from '../../utils/agentItemSupport';
 import { serializeItem } from '../../utils/zoteroSerializers';
 import {
@@ -274,7 +274,7 @@ export async function handleItemSearchByTopicRequest(
     // Load items from search results
     const itemIds = searchResults.map(r => r.itemId);
     const items = await Zotero.Items.getAsync(itemIds);
-    let validItems = items.filter((item): item is Zotero.Item => item !== null);
+    const validItems = items.filter((item): item is Zotero.Item => item !== null);
 
     if (validItems.length === 0) {
         return {
@@ -294,30 +294,17 @@ export async function handleItemSearchByTopicRequest(
     // Timing accumulator for serialization breakdown
     const ta = new TimingAccumulator();
 
-    // Load item data (needed for deduplication which checks title, DOI, ISBN, creators)
+    // Load item data (read by the filters, deduplication and serialization)
     await ta.track('data_loading_ms', () =>
         Zotero.Items.loadDataTypes(validItems, ["primaryData", "creators", "itemData", "childItems", "tags", "collections", "relations"])
     );
 
-    // Deduplicate items, prioritizing items from user's main library (library ID 1)
-    validItems = deduplicateItems(validItems, 1);
-    const deduplicatedItemIds = new Set(validItems.map(item => item.id));
-    
     // Create a map for item lookup by ID
     const itemById = new Map<number, Zotero.Item>();
     for (const item of validItems) {
         itemById.set(item.id, item);
     }
     
-    // Filter searchResults to only include items that survived deduplication
-    searchResults = searchResults.filter(result => deduplicatedItemIds.has(result.itemId));
-
-    // Create similarity map
-    const similarityByItemId = new Map<number, number>();
-    for (const result of searchResults) {
-        similarityByItemId.set(result.itemId, result.similarity);
-    }
-
     // Apply filters first (before serialization)
     const filteredItems: { item: Zotero.Item; similarity: number }[] = [];
 
@@ -350,9 +337,19 @@ export async function handleItemSearchByTopicRequest(
         });
     }
 
+    // Deduplicate items, prioritizing items from user's main library (library ID 1).
+    // Runs after the filters, so a record they reject cannot replace one they accept.
+    // The kept record takes the rank and similarity of the best-ranked copy.
+    const similarityByItemId = new Map(filteredItems.map(({ item, similarity }) => [item.id, similarity]));
+    const deduplicated = await deduplicateRankedItems(filteredItems.map(({ item }) => item), 1);
+    const rankedItems = deduplicated.map(({ kept, copies }) => ({
+        item: kept,
+        similarity: similarityByItemId.get(copies[0].id)!,
+    }));
+
     // Serialize items in parallel in bounded batches (with backfill on failures to ensure limit is reached)
-    const targetLimit = request.limit > 0 ? request.limit : filteredItems.length;
-    const candidates = filteredItems.slice(offset);
+    const targetLimit = request.limit > 0 ? request.limit : rankedItems.length;
+    const candidates = rankedItems.slice(offset);
     const BATCH_SIZE = Math.min(targetLimit, 20);
 
     // Batch-fetch best attachments and sync dates for all candidate items
@@ -410,7 +407,7 @@ export async function handleItemSearchByTopicRequest(
         ...ta.getAll(),
     };
 
-    logger(`handleItemSearchByTopicRequest: Returning ${resultItems.length} items (offset=${offset}, filtered=${filteredItems.length}), timing: ${JSON.stringify(timing)}`, 1);
+    logger(`handleItemSearchByTopicRequest: Returning ${resultItems.length} items (offset=${offset}, filtered=${rankedItems.length}), timing: ${JSON.stringify(timing)}`, 1);
 
     const response: WSItemSearchByTopicResponse = {
         type: 'item_search_by_topic',

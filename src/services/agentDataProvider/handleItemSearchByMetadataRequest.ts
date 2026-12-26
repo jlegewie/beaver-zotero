@@ -87,6 +87,7 @@ export async function handleItemSearchByMetadataRequest(
     // Accepts portable library refs ("u"/"g<groupID>"), numeric IDs, numeric-ID
     // strings, and library name substrings.
     let libraryIds: number[] = getSearchableLibraryIds();
+    let incompleteScope = false;
     if (request.libraries_filter && request.libraries_filter.length > 0) {
         const resolution = resolveLibrariesFilter(request.libraries_filter);
 
@@ -113,6 +114,7 @@ export async function handleItemSearchByMetadataRequest(
         }
 
         libraryIds = resolution.libraryIds;
+        incompleteScope = resolution.unresolved.length > 0 || resolution.excluded.length > 0;
     }
 
     // Resolve collections_filter to collection keys, bucketed by library.
@@ -205,6 +207,7 @@ export async function handleItemSearchByMetadataRequest(
         }
 
         tagNames = resolution.tags;
+        incompleteScope ||= resolution.unresolved.length > 0;
     }
 
     // Calculate offset for pagination (default 0, guard against negative values)
@@ -217,14 +220,8 @@ export async function handleItemSearchByMetadataRequest(
     // rob deduplication of the copies it prefers.
     // A non-positive limit means unlimited and is passed through as-is.
     //
-    // The cap bounds pagination depth, because every fetched row costs data loading and
-    // each page re-fetches the whole prefix. It deliberately ends pagination rather than
-    // scaling with an arbitrary offset: with a single library, a page straddling the cap
-    // comes back short and anything beyond it empty, which the model reads as the end of
-    // the results. With several libraries, offsets past the cap keep paging through the
-    // later libraries and a library with more than `MAX_ROWS_PER_LIBRARY` matches loses
-    // its tail — reaching that needs 40+ pages at the largest allowed limit. Raising the
-    // cap trades a rarely reached depth for a much slower worst case.
+    // Each page re-fetches the prefix. Bound its size and check one extra
+    // match per library to distinguish a truncated search from a complete one.
     const MAX_ROWS_PER_LIBRARY = 1000;
     const perLibraryLimit = request.limit > 0
         ? Math.min((offset + request.limit) * 2, MAX_ROWS_PER_LIBRARY)
@@ -243,6 +240,7 @@ export async function handleItemSearchByMetadataRequest(
 
     let searchedLibraries = 0;
     let failedLibraries = 0;
+    let truncated = false;
 
     const baseOptions: SearchItemsByMetadataOptions = {
         title_query: request.title_query,
@@ -252,7 +250,7 @@ export async function handleItemSearchByMetadataRequest(
         year_max: request.year_max,
         item_type: request.item_type_filter,
         tags: tagNames,
-        limit: perLibraryLimit,
+        limit: perLibraryLimit > 0 ? perLibraryLimit + 1 : perLibraryLimit,
     };
 
     // Without a collection scope, one Zotero search covers several libraries: a
@@ -287,7 +285,9 @@ export async function handleItemSearchByMetadataRequest(
                     ...baseOptions,
                     collection_keys: collectionKeys ? Array.from(collectionKeys) : undefined,
                 });
-            for (const item of results) {
+            const cut = perLibraryLimit > 0 && results.length > perLibraryLimit;
+            if (cut) truncated = true;
+            for (const item of cut ? results.slice(0, perLibraryLimit) : results) {
                 if (item.isRegularItem() && !item.deleted) {
                     const key = makeKey(item.libraryID, item.key);
                     if (!uniqueItems.has(key)) {
@@ -326,7 +326,7 @@ export async function handleItemSearchByMetadataRequest(
     let items = Array.from(uniqueItems.values());
 
     // Deduplicate items, prioritizing items from user's main library (library ID 1)
-    items = deduplicateItems(items, 1);
+    items = await deduplicateItems(items, 1);
 
     // Timing accumulator for serialization breakdown
     const ta = new TimingAccumulator();
@@ -368,8 +368,13 @@ export async function handleItemSearchByMetadataRequest(
 
     logger(`handleItemSearchByMetadataRequest: Returning ${resultItems.length} items, timing: ${JSON.stringify(timing)}`, 1);
 
+    // A full page normally has a next page. A hard cap or a short page
+    // after filtering can hide rows that pagination won't recover.
+    const incomplete = incompleteScope || failedLibraries > 0
+        || (truncated && (perLibraryLimit === MAX_ROWS_PER_LIBRARY || resultItems.length < targetLimit));
     const response: WSItemSearchByMetadataResponse = {
         type: 'item_search_by_metadata',
+        ...(incomplete ? { incomplete: true } : {}),
         ...(unresolvedCollections.length ? { unresolved_collections: unresolvedCollections } : {}),
         request_id: request.request_id,
         items: resultItems,

@@ -1,5 +1,6 @@
 import { logger } from "@beaver/agent-core/platform/logger";
 import type { CreatorJSON } from "@beaver/agent-core/types/agentActions/base";
+import { findItemsWithFiles } from "./attachmentFiles";
 import { getItemDisplayName as getDisplayNameFromItem } from "./itemDisplayName";
 import { UNRESOLVED_LIBRARY_ID } from "./libraryIdentity";
 import type { BeaverCitationMeta } from "./noteCitationMeta";
@@ -525,10 +526,12 @@ interface ItemDuplicateSignature {
     doi: string;
     /** Cleaned ISBN; empty when absent or unparseable. */
     isbn: string;
+    /** Whether a shared ISBN means the same work. A part of a volume carries the volume's ISBN. */
+    isBook: boolean;
     /** Normalized title; empty when the item has no title. */
     title: string;
-    /** Leading year of the raw date field, or NaN. */
-    year: number;
+    /** Leading year of the raw date field, when known. */
+    year?: number;
     /** "<lastname>|<first initial>" per creator, diacritic-free and lowercased. */
     creators: string[];
 }
@@ -544,6 +547,10 @@ function buildItemDuplicateSignature(item: Zotero.Item): ItemDuplicateSignature 
     const doi = (item.getField('DOI') as string) || '';
     const isbnRaw = (item.getField('ISBN') as string) || '';
     const titleRaw = (item.getField('title', false, true) as string) || '';
+    const creators = item.getCreators().filter(c => c.lastName?.trim());
+    // Chapters in a volume often share an editor even when the authors differ.
+    const primaryType = creators.length && Zotero.CreatorTypes.getPrimaryIDForType(item.itemTypeID);
+    const primary = creators.filter(c => c.creatorTypeID === primaryType);
 
     return {
         id: item.id,
@@ -552,10 +559,11 @@ function buildItemDuplicateSignature(item: Zotero.Item): ItemDuplicateSignature 
         hasIsbn: !!isbnRaw,
         doi: doi.trim().toUpperCase(),
         isbn: (isbnRaw && Zotero.Utilities.cleanISBN(isbnRaw)) || '',
+        isBook: item.itemType === 'book',
         title: titleRaw ? normalizeDuplicateTitle(titleRaw) : '',
-        year: parseInt(item.getField('date', false, true) as string),
-        creators: item.getCreators().map((c) => {
-            const lastName = Zotero.Utilities.removeDiacritics(c.lastName || '').toLowerCase();
+        year: parseInt(item.getField('date', false, true) as string, 10) || undefined,
+        creators: (primary.length ? primary : creators).map((c) => {
+            const lastName = Zotero.Utilities.removeDiacritics(c.lastName.trim()).toLowerCase();
             const firstInitial = c.firstName
                 ? Zotero.Utilities.removeDiacritics(c.firstName[0]).toLowerCase()
                 : '';
@@ -578,20 +586,25 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
     // least one value survives normalization: equal values are a duplicate, differing
     // values are not. DOIs are compared as written (case-insensitively); ISBNs are
     // cleaned first, so unparseable text counts as differing. When neither value
-    // survives there is nothing to compare, so the fallback below applies.
+    // survives there is nothing to compare, so the fallback below applies. It also
+    // applies when parts of one volume, such as book sections, share its ISBN.
     if (a.hasDoi && b.hasDoi && (a.doi || b.doi)) return a.doi === b.doi;
-    if (a.hasIsbn && b.hasIsbn && (a.isbn || b.isbn)) return a.isbn === b.isbn;
+    if (a.hasIsbn && b.hasIsbn && (a.isbn || b.isbn)) {
+        if (a.isbn !== b.isbn) return false;
+        if (a.isBook) return true;
+    }
 
     // Fall back to title plus a corroborating year or creator
     if (!a.title || a.title !== b.title) return false;
 
-    // Year match (within 1 year)
-    if (!isNaN(a.year) && !isNaN(b.year) && Math.abs(a.year - b.year) <= 1) {
-        return true;
+    // Annual reports can share a title and author in consecutive years.
+    const bothDated = a.year !== undefined && b.year !== undefined;
+    if (bothDated && a.year !== b.year) return false;
+    // A common title and year (e.g. "Editorial") cannot override conflicting credits.
+    if (a.creators.length && b.creators.length) {
+        return a.creators.some(c => b.creators.includes(c));
     }
-
-    // Creator match (at least one last name + first initial)
-    return a.creators.some((c) => b.creators.includes(c));
+    return bothDated;
 }
 
 /**
@@ -600,8 +613,9 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
  * 1. Same ID = duplicate
  * 2. Different item types = not duplicate
  * 3. Matching DOI (case-insensitive) = duplicate
- * 4. Matching ISBN (cleaned) = duplicate
- * 5. Matching normalized title + (year within 1 OR matching creator) = duplicate
+ * 4. Matching ISBN (cleaned) = duplicate for books; for other types it leaves the title to decide
+ * 5. Matching normalized title and matching years when both are known.
+ *    If both list creators, require a shared creator. Otherwise require both years.
  *
  * @param item1 First Zotero item to compare
  * @param item2 Second Zotero item to compare
@@ -614,14 +628,6 @@ export function areItemsDuplicates(item1: Zotero.Item, item2: Zotero.Item): bool
     );
 }
 
-/**
- * Deduplicate an array of Zotero items, prioritizing items from a preferred library.
- * When duplicates are found, keeps the item from the preferred library (default: 1).
- * 
- * @param items Array of Zotero items to deduplicate
- * @param preferredLibraryId Library ID to prioritize when choosing between duplicates (default: 1)
- * @returns Deduplicated array of items
- */
 /**
  * Position of the first entry greater than `value` in an ascending array.
  * Returns `sorted.length` when there is none.
@@ -637,12 +643,29 @@ function firstIndexAbove(sorted: number[], value: number): number {
     return low;
 }
 
-export function deduplicateItems(
-    items: Zotero.Item[],
-    preferredLibraryId: number = 1
-): Zotero.Item[] {
-    if (items.length <= 1) return items;
+/** The record kept for one work, and all its records in input order. */
+interface DeduplicatedItem {
+    kept: Zotero.Item;
+    copies: Zotero.Item[];
+}
 
+/**
+ * Deduplicate an array of Zotero items, in the order of each work's first record.
+ *
+ * Of several duplicates, the preferred library decides first: its first record
+ * is kept over any other library's. Within the library of the kept record, a
+ * record with a PDF or EPUB is then preferred, next one with any other file,
+ * such as a web snapshot. Otherwise the first record is kept.
+ *
+ * @param items Array of Zotero items to deduplicate, with itemData and creators loaded
+ * @param preferredLibraryId Library ID to prioritize when choosing between duplicates
+ * @returns One entry per work. `copies` lets a caller rank the work by its best
+ *   record, since `kept` may match a query less well.
+ */
+export async function deduplicateRankedItems(
+    items: Zotero.Item[],
+    preferredLibraryId: number,
+): Promise<DeduplicatedItem[]> {
     // Extract each item's fields once instead of on every comparison.
     const signatures = items.map(buildItemDuplicateSignature);
 
@@ -685,7 +708,7 @@ export function deduplicateItems(
         // value on both sides), so they must not become a shared bucket key.
         addToBucket(`#${signature.id}`, index);
         if (signature.doi) addToBucket(`d${signature.doi}`, index);
-        if (signature.isbn) addToBucket(`i${signature.isbn}`, index);
+        if (signature.isbn && signature.isBook) addToBucket(`i${signature.isbn}`, index);
         if (signature.title) {
             addToBucket(`${TITLE_PREFIX[doiClass(signature)]}${signature.title}`, index);
         }
@@ -712,13 +735,17 @@ export function deduplicateItems(
         }
     };
 
-    const result: Zotero.Item[] = [];
+    // One group of duplicates per kept record, in input order.
+    const groups: Zotero.Item[][] = [];
     const processedIndices = new Set<number>();
 
     for (let i = 0; i < items.length; i++) {
         if (processedIndices.has(i)) continue;
 
-        let bestItem = items[i];
+        const group = [items[i]];
+        // Keep evidence missing from the first record so it cannot bridge
+        // two works with conflicting identifiers, years or creators.
+        const evidence = { ...signatures[i] };
 
         // Merge i's buckets rather than collecting and sorting them. Each
         // bucket is already ascending, so a k-way merge over at most four of
@@ -733,7 +760,7 @@ export function deduplicateItems(
         for (const key of [
             `#${signatures[i].id}`,
             signatures[i].doi && `d${signatures[i].doi}`,
-            signatures[i].isbn && `i${signatures[i].isbn}`,
+            signatures[i].isBook && signatures[i].isbn && `i${signatures[i].isbn}`,
             ...titleKeysFor(signatures[i]),
         ]) {
             if (!key) continue;
@@ -762,21 +789,45 @@ export function deduplicateItems(
 
             if (processedIndices.has(j)) continue;
 
-            const otherItem = items[j];
-            if (areSignaturesDuplicates(signatures[i], signatures[j])) {
+            const candidate = signatures[j];
+            if (areSignaturesDuplicates(signatures[i], candidate)
+                && (group.length === 1 || areSignaturesDuplicates(evidence, candidate))) {
+                evidence.doi ||= candidate.doi;
+                evidence.hasDoi ||= candidate.hasDoi;
+                evidence.isbn ||= candidate.isbn;
+                evidence.hasIsbn ||= candidate.hasIsbn;
+                evidence.year ??= candidate.year;
+                if (!evidence.creators.length) evidence.creators = candidate.creators;
                 processedIndices.add(j);
-
-                // Prefer item from preferred library
-                if (otherItem.libraryID === preferredLibraryId && bestItem.libraryID !== preferredLibraryId) {
-                    bestItem = otherItem;
-                }
+                group.push(items[j]);
             }
         }
 
-        result.push(bestItem);
+        groups.push(group);
     }
 
-    return result;
+    // The records each group chooses between, all from one library.
+    const candidates = groups.map((group) => {
+        const first = group.find((item) => item.libraryID === preferredLibraryId) ?? group[0];
+        return group.filter((item) => item.libraryID === first.libraryID);
+    });
+    const undecidedIds = candidates
+        .filter((records) => records.length > 1)
+        .flatMap((records) => records.map((item) => item.id));
+    const { withFile, withDocument } = await findItemsWithFiles(undecidedIds);
+    return candidates.map((records, index) => ({
+        kept: records.find((item) => withDocument.has(item.id))
+            ?? records.find((item) => withFile.has(item.id))
+            ?? records[0],
+        copies: groups[index],
+    }));
+}
+
+/** The records {@link deduplicateRankedItems} keeps. */
+export async function deduplicateItems(
+    ...args: Parameters<typeof deduplicateRankedItems>
+): Promise<Zotero.Item[]> {
+    return (await deduplicateRankedItems(...args)).map(({ kept }) => kept);
 }
 
 

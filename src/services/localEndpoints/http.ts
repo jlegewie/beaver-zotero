@@ -270,6 +270,7 @@ async function handleMetadataSearchHttpRequest(request: any) {
 
     return {
         items: response.items,
+        incomplete: response.incomplete,
         unresolved_collections: response.unresolved_collections,
         error: response.error ?? null,
         error_code: response.error_code ?? null,
