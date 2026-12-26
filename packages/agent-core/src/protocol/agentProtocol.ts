@@ -866,6 +866,8 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
+    /** Part of the requested scope could not be searched or a cap may have hidden matches. */
+    incomplete?: boolean;
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';
@@ -3331,6 +3333,8 @@ export const CLIENT_FEATURES = {
      * so the backend only sends it to declaring clients.
      */
     ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
+    /** Search already prefers a copy with a file among matching records in the chosen library. */
+    SEARCH_PREFERS_FILE: 'search_prefers_file',
     /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists

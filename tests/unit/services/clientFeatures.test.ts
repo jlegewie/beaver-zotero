@@ -152,6 +152,7 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_special_collections',
     'list_items_standalone_attachments',
     'zotero_search_filename',
+    'search_prefers_file',
     'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',

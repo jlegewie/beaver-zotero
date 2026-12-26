@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    loadMetadataMatches,
     searchItemIDsByMetadataInLibraries,
     searchItemsByMetadata,
 } from "../../../react/utils/searchTools";
@@ -89,6 +90,36 @@ describe("searchItemsByMetadata", () => {
             1, 3, 7,
         ]);
         expect(items).toEqual([{ id: 1 }, { id: 3 }, { id: 7 }]);
+    });
+
+    it.each([
+        ['Hepatitis C', 'Hepatitis Care with vitamin C', 'Hepatitis C: care'],
+        ['Hepatitis C', 'Hépatitis Care', 'Hépatitis C'],
+        ['Y chromosome', 'Study chromosome', 'The Y chromosome'],
+        ['Vitamin A', 'Vitamin Absorption', 'Vitamin A in adults'],
+        ['Plan B', 'Plan B2', 'Plan B’s cost'],
+        ['TGF-β', 'TGF-βeta', 'TGF-β response'],
+        ['e-learning', 'online-learning', 'Using e-learning'],
+        ['(test) C', '(test) Care', '(test) C'],
+    ])('checks the boundaries of %s before limiting results', async (query, other, target) => {
+        const fixtures = [other, target].map((title, id) => ({ id, getField: () => title }));
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+        expect(await loadMetadataMatches([0, 1], { title_query: query, limit: 1 })).toEqual([fixtures[1]]);
+    });
+
+    it.each(['a', 'y', '学'])('leaves ordinary substring hits for %s alone', async query => {
+        const fixture = { id: 1 };
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue([fixture] as any);
+        expect(await loadMetadataMatches([1], { title_query: query })).toEqual([fixture]);
+    });
+
+    it('loads another batch when early substring hits are all false positives', async () => {
+        const ids = Array.from({ length: 600 }, (_, i) => i);
+        vi.mocked(Zotero.Items.getAsync).mockImplementation(async batch =>
+            batch.map(id => ({ id, getField: () => id === 230 ? 'Hepatitis C' : 'Hepatitis Care' })) as any);
+        const items = await loadMetadataMatches(ids, { title_query: 'Hepatitis C', limit: 1 });
+        expect(items.map(item => item.id)).toEqual([230]);
+        expect(Zotero.Items.getAsync).toHaveBeenCalledTimes(2);
     });
 
     it('filters years and full creator names before applying the result limit', async () => {

@@ -6,6 +6,12 @@ import { MockDBConnection } from '../../mocks/mockDBConnection';
 const VALID_ISBN = '978-0-306-40615-7';
 const OTHER_ISBN = '0-306-40615-2';
 
+beforeEach(() => {
+    vi.stubGlobal('Zotero', { ...Zotero, CreatorTypes: { getPrimaryIDForType: () => 1 } });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
 /** A regular item with the fields duplicate detection reads: a book when it has an ISBN, unless told otherwise. */
 function item(opts: {
     id: number;
@@ -28,7 +34,7 @@ function item(opts: {
             ...(opts.doi !== undefined ? { DOI: opts.doi } : {}),
             ...(opts.isbn !== undefined ? { ISBN: opts.isbn } : {}),
         },
-        creators: opts.creators ?? [],
+        creators: opts.creators?.map(c => ({ ...c, creatorTypeID: c.creatorType === 'author' ? 1 : 2 })) ?? [],
     });
     return Object.assign(mock, { itemTypeID: opts.itemTypeID ?? 2 }) as unknown as Zotero.Item;
 }
@@ -46,9 +52,9 @@ describe('areItemsDuplicates', () => {
     });
 
     describe('identifier rules', () => {
-        it('matches on an equal DOI', () => {
-            const a = item({ id: 1, doi: '10.1/AbC', title: 'One' });
-            const b = item({ id: 2, doi: '10.1/abc', title: 'Two' });
+        it('matches on an equal DOI even across publication years', () => {
+            const a = item({ id: 1, doi: '10.1/AbC', title: 'One', date: '2022' });
+            const b = item({ id: 2, doi: '10.1/abc', title: 'Two', date: '2023' });
             expect(areItemsDuplicates(a, b)).toBe(true);
         });
 
@@ -109,14 +115,14 @@ describe('areItemsDuplicates', () => {
     });
 
     describe('title fallback', () => {
-        it('matches on title plus a year within one', () => {
-            const a = item({ id: 1, title: 'Climate Policy', date: '2019' });
+        it('matches on normalized title and the same year', () => {
+            const a = item({ id: 1, title: 'Climate Policy', date: '2020' });
             const b = item({ id: 2, title: 'climate  policy!', date: '2020' });
             expect(areItemsDuplicates(a, b)).toBe(true);
         });
 
-        it('rejects a matching title when the years are further apart', () => {
-            const a = item({ id: 1, title: 'Climate Policy', date: '2015' });
+        it('rejects a matching title even one year apart', () => {
+            const a = item({ id: 1, title: 'Climate Policy', date: '2019' });
             const b = item({ id: 2, title: 'Climate Policy', date: '2020' });
             expect(areItemsDuplicates(a, b)).toBe(false);
         });
@@ -187,6 +193,35 @@ describe('deduplicateItems', () => {
         const inGroup = copies([5, 6], 3);
         await attach(6, PDF);
         expect(await deduplicateItems(inGroup, 1)).toEqual([inGroup[1]]);
+    });
+
+    it('keeps same-year chapters by different authors even with a shared editor', async () => {
+        const editorial = (id: number, lastName: string) => item({
+            id, itemType: 'bookSection', title: 'Introduction', date: '2020', isbn: VALID_ISBN,
+            creators: [{ lastName, creatorType: 'author' }, { lastName: 'Gray', creatorType: 'editor' }],
+        });
+        const records = [editorial(1, 'Marsh'), editorial(2, 'Marshall')];
+        await attach(2, PDF);
+        expect(await deduplicateItems(records, 1)).toEqual(records);
+    });
+
+    it('does not replace an annual report with a different year’s PDF, even through an undated copy', async () => {
+        const report = (id: number, date: string) => item({
+            id, date, title: 'Annual Report', creators: [{ lastName: 'Smith', creatorType: 'author' }],
+        });
+        const current = report(1, '2023');
+        const older = report(2, '2022');
+        const undated = report(3, '0000-00-00');
+        await attach(2, PDF);
+        expect(await deduplicateItems([current, older], 1)).toEqual([current, older]);
+        expect(await deduplicateItems([undated, current, older], 1)).toEqual([undated, older]);
+    });
+
+    it('keeps distinct identifiers separate even when the first result lacks one', async () => {
+        const record = (id: number, doi?: string) => item({ id, doi, title: 'Editorial', date: '2020' });
+        const records = [record(1), record(2, '10.1/a'), record(3, '10.1/b')];
+        await attach(3, PDF);
+        expect(await deduplicateItems(records, 1)).toEqual([records[0], records[2]]);
     });
 
     it.each([['PDF', PDF], ['EPUB', EPUB]])('keeps the record with a %s over one with a snapshot', async (_name, file) => {

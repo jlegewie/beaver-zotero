@@ -530,8 +530,8 @@ interface ItemDuplicateSignature {
     isBook: boolean;
     /** Normalized title; empty when the item has no title. */
     title: string;
-    /** Leading year of the raw date field, or NaN. */
-    year: number;
+    /** Leading year of the raw date field, when known. */
+    year?: number;
     /** "<lastname>|<first initial>" per creator, diacritic-free and lowercased. */
     creators: string[];
 }
@@ -547,6 +547,10 @@ function buildItemDuplicateSignature(item: Zotero.Item): ItemDuplicateSignature 
     const doi = (item.getField('DOI') as string) || '';
     const isbnRaw = (item.getField('ISBN') as string) || '';
     const titleRaw = (item.getField('title', false, true) as string) || '';
+    const creators = item.getCreators().filter(c => c.lastName?.trim());
+    // Chapters in a volume often share an editor even when the authors differ.
+    const primaryType = creators.length && Zotero.CreatorTypes.getPrimaryIDForType(item.itemTypeID);
+    const primary = creators.filter(c => c.creatorTypeID === primaryType);
 
     return {
         id: item.id,
@@ -557,9 +561,9 @@ function buildItemDuplicateSignature(item: Zotero.Item): ItemDuplicateSignature 
         isbn: (isbnRaw && Zotero.Utilities.cleanISBN(isbnRaw)) || '',
         isBook: item.itemType === 'book',
         title: titleRaw ? normalizeDuplicateTitle(titleRaw) : '',
-        year: parseInt(item.getField('date', false, true) as string),
-        creators: item.getCreators().map((c) => {
-            const lastName = Zotero.Utilities.removeDiacritics(c.lastName || '').toLowerCase();
+        year: parseInt(item.getField('date', false, true) as string, 10) || undefined,
+        creators: (primary.length ? primary : creators).map((c) => {
+            const lastName = Zotero.Utilities.removeDiacritics(c.lastName.trim()).toLowerCase();
             const firstInitial = c.firstName
                 ? Zotero.Utilities.removeDiacritics(c.firstName[0]).toLowerCase()
                 : '';
@@ -593,13 +597,14 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
     // Fall back to title plus a corroborating year or creator
     if (!a.title || a.title !== b.title) return false;
 
-    // Year match (within 1 year)
-    if (!isNaN(a.year) && !isNaN(b.year) && Math.abs(a.year - b.year) <= 1) {
-        return true;
+    // Annual reports can share a title and author in consecutive years.
+    const bothDated = a.year !== undefined && b.year !== undefined;
+    if (bothDated && a.year !== b.year) return false;
+    // A common title and year (e.g. "Editorial") cannot override conflicting credits.
+    if (a.creators.length && b.creators.length) {
+        return a.creators.some(c => b.creators.includes(c));
     }
-
-    // Creator match (at least one last name + first initial)
-    return a.creators.some((c) => b.creators.includes(c));
+    return bothDated;
 }
 
 /**
@@ -609,7 +614,8 @@ function areSignaturesDuplicates(a: ItemDuplicateSignature, b: ItemDuplicateSign
  * 2. Different item types = not duplicate
  * 3. Matching DOI (case-insensitive) = duplicate
  * 4. Matching ISBN (cleaned) = duplicate for books; for other types it leaves the title to decide
- * 5. Matching normalized title + (year within 1 OR matching creator) = duplicate
+ * 5. Matching normalized title and matching years when both are known.
+ *    If both list creators, require a shared creator. Otherwise require both years.
  *
  * @param item1 First Zotero item to compare
  * @param item2 Second Zotero item to compare
@@ -737,6 +743,9 @@ export async function deduplicateRankedItems(
         if (processedIndices.has(i)) continue;
 
         const group = [items[i]];
+        // Keep evidence missing from the first record so it cannot bridge
+        // two works with conflicting identifiers, years or creators.
+        const evidence = { ...signatures[i] };
 
         // Merge i's buckets rather than collecting and sorting them. Each
         // bucket is already ascending, so a k-way merge over at most four of
@@ -780,7 +789,15 @@ export async function deduplicateRankedItems(
 
             if (processedIndices.has(j)) continue;
 
-            if (areSignaturesDuplicates(signatures[i], signatures[j])) {
+            const candidate = signatures[j];
+            if (areSignaturesDuplicates(signatures[i], candidate)
+                && (group.length === 1 || areSignaturesDuplicates(evidence, candidate))) {
+                evidence.doi ||= candidate.doi;
+                evidence.hasDoi ||= candidate.hasDoi;
+                evidence.isbn ||= candidate.isbn;
+                evidence.hasIsbn ||= candidate.hasIsbn;
+                evidence.year ??= candidate.year;
+                if (!evidence.creators.length) evidence.creators = candidate.creators;
                 processedIndices.add(j);
                 group.push(items[j]);
             }
