@@ -108,7 +108,7 @@ export async function findStandaloneAttachment(ref: ImportFileRef, libraryID: nu
 
 /** The attachment's file as an import file, for recognition and display. */
 export async function attachmentImportFile(item: Zotero.Item, id: string): Promise<AttachmentImportFile> {
-    const filename = safeAttachmentFilename(item) || (item.getField('title') as string) || id;
+    const filename = safeAttachmentFilename(item) || (item.getField('title', false, true) as string) || id;
     const mimeType = item.attachmentContentType || '';
     const ref: ImportFileRef = {
         attachment: { library_id: item.libraryID, zotero_key: item.key, library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined },

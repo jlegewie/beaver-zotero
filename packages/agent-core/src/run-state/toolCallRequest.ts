@@ -80,10 +80,11 @@ export function extractZoteroReferencesFromToolCall(part: ToolCallPart): ZoteroI
 }
 
 /**
- * Base labels for tool calls (display names).
- * Maps tool_name to a human-readable base label.
+ * Every tool this client knows by name, with its display label. Maps that give
+ * each tool an icon or another presentation are typed by `KnownToolName`, so
+ * adding a tool here fails the typecheck until those maps cover it too.
  */
-export const TOOL_BASE_LABELS: Record<string, string> = {
+const KNOWN_TOOLS = {
     create_table: 'Create Table',
     read_table: 'Read table',
     edit_table: 'Edit Table',
@@ -188,7 +189,12 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     // Framework tools
     load_capability: 'Loading tools',
     search_tools: 'Finding tools',
-};
+} satisfies Record<string, string>;
+
+export type KnownToolName = keyof typeof KNOWN_TOOLS;
+
+/** Labels by any tool name: the backend can send tools added after this client shipped. */
+export const TOOL_BASE_LABELS: Record<string, string> = KNOWN_TOOLS;
 
 let clientToolLabels = new Map<string, string>();
 

@@ -112,7 +112,7 @@ function render(onSubmit: (answers: AskUserQuestionAnswer[]) => void, questions?
     }) as React.ReactNode;
 }
 
-const ENTER = { key: 'Enter', shiftKey: false, preventDefault: () => {} } as any;
+const ENTER = { key: 'Enter', shiftKey: false, preventDefault: () => {}, nativeEvent: { isComposing: false } } as any;
 
 describe('AskUserQuestionCard double-submit guard', () => {
     beforeEach(() => {
@@ -156,6 +156,16 @@ describe('AskUserQuestionCard double-submit guard', () => {
         findOne(tree, byAriaLabel('Submit answers')).props.onClick();
         findOne(tree, isTextarea).props.onKeyDown(ENTER);
 
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not submit on the Enter that commits composed text', () => {
+        const onSubmit = vi.fn();
+        const field = findOne(answered(onSubmit), isTextarea);
+
+        field.props.onKeyDown({ ...ENTER, nativeEvent: { isComposing: true } });
+        expect(onSubmit).not.toHaveBeenCalled();
+        field.props.onKeyDown(ENTER);
         expect(onSubmit).toHaveBeenCalledTimes(1);
     });
 

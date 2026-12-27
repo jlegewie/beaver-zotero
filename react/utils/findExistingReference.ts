@@ -191,7 +191,7 @@ export const findExistingReference = async (libraryID: number, data: FindReferen
         if (!candidate.isRegularItem()) continue; // Skip notes/attachments
         
         // A. Title Normalization Check (exact match required)
-        const candidateTitle = candidate.getField('title');
+        const candidateTitle = candidate.getField('title', false, true);
         if (normalizeString(candidateTitle) !== normalizedTitle) {
             continue;
         }

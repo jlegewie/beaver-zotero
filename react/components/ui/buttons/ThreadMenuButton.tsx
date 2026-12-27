@@ -30,7 +30,7 @@ import { streamingDoneRunIdsAtom } from '../../../atoms/agentRunAtoms';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { exportWithFeedback, fileExportMenuItem } from '../../../utils/fileExportFeedback';
 import { menuDivider, saveAsNoteMenuItem } from '../../../utils/saveNoteMenu';
-import { getBeaverNoteFooterHTML } from '../../../utils/noteActions';
+import { getBeaverNoteFooterHTML, wrapWithSchemaVersion } from '../../../utils/noteActions';
 import { addPopupMessageAtom } from '../../../utils/popupMessageUtils';
 import { selectItem, selectItemById } from '../../../utils/selectItem';
 import { flushRunProjection } from '../../../runtime/windowRunSession';
@@ -183,13 +183,13 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         if (context.targetLibraryId !== undefined) {
             newNote.libraryID = context.targetLibraryId;
         }
-        newNote.setNote(htmlContent);
+        newNote.setNote(wrapWithSchemaVersion(htmlContent));
         await newNote.saveTx();
 
         // Always add to the library tab's collection (even when items are selected)
         if (selectedCollection) {
             await Zotero.DB.executeTransaction(async () => {
-                selectedCollection.addItem(newNote.id);
+                await selectedCollection.addItem(newNote.id);
             });
         }
 
@@ -227,7 +227,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         const newNote = new Zotero.Item('note');
         newNote.libraryID = context.parentReference.library_id;
         newNote.parentKey = context.parentReference.zotero_key;
-        newNote.setNote(htmlContent);
+        newNote.setNote(wrapWithSchemaVersion(htmlContent));
         await newNote.saveTx();
 
         if (inLibraryTab) {

@@ -182,7 +182,7 @@ export const messageTableNamesAtom = atom<string[]>((get) => {
         seen.add(key);
         let title = '';
         try {
-            title = String(item.getField('title') || '');
+            title = String(item.getField('title', false, true) || '');
         } catch {
             // Item data not loaded yet: the table reads as untitled.
         }
@@ -1157,6 +1157,7 @@ export const updateReaderAttachmentAtom = atom(
 
         // Get reader item
         const item = await Zotero.Items.getAsync(reader.itemID);
+        if (item) await loadItemDisplayData([item]);
         // A newer update (or a clear) ran while the item was loading
         if (generation !== readerAttachmentGeneration) return;
         // The user can exclude the library while the item loads. Re-check

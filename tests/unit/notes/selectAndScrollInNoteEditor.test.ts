@@ -183,13 +183,16 @@ function createMockEditorView(fullText: string, options?: {
     let treeWalkerIdx = -1;
     const dom = {
         ownerDocument: {
-            createTreeWalker: vi.fn(() => ({
+            createTreeWalker: vi.fn(() => {
+                treeWalkerIdx = -1; // every walk starts over
+                return {
                 get currentNode() { return treeWalkerIdx === 0 ? textNode : null; },
                 nextNode() {
                     treeWalkerIdx++;
                     return treeWalkerIdx === 0 ? textNode : null;
                 },
-            })),
+                };
+            }),
             defaultView: {
                 frameElement: {
                     focus: vi.fn(),
@@ -1202,6 +1205,21 @@ describe('openNoteAndSearchEdit', () => {
             editedSelectStart,
             editedSelectStart + 'page 1'.length
         );
+    });
+
+    // An edit that is not applied leaves the old text in the note, so a match for
+    // the new text is somewhere else. After applying, either may still be shown.
+    it.each([[false, 0], [true, 1]])('looks for the opposite text only when applied (%s)', async (isApplied, selections) => {
+        const opposite = isApplied ? 'original' : 'new';
+        const { view, TextSelectionClass } = createMockEditorView(`An unrelated paragraph has the ${opposite} wording here.`);
+        installMockEditorInstance(1, view);
+        (globalThis as any).Zotero.Notes.open = vi.fn().mockResolvedValue(undefined);
+
+        const search = openNoteAndSearchEdit(1, 'NOTE0001', 'the original wording', 'the new wording', isApplied);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await search;
+
+        expect(TextSelectionClass.create).toHaveBeenCalledTimes(selections);
     });
 
     it('expands a single-char numeric diff to the containing word and selects it', async () => {

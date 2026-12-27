@@ -332,6 +332,21 @@ describe('handleReadNoteRequest — pagination', () => {
 });
 
 describe('handleReadNoteRequest — cited_items extraction', () => {
+    it('lists only the items cited in the returned lines', async () => {
+        vi.mocked(getOrSimplify).mockReturnValueOnce({
+            simplified: ['<p><citation id="1-SHOWN" ref="c_SHOWN_0"/></p>', '<p><citation id="1-HIDDEN" ref="c_HIDDEN_0"/></p>'].join('\n'),
+            metadata: { elements: new Map() },
+            isStale: false,
+        });
+        const note = makeMockItem();
+        (globalThis as any).Zotero.Items.getByLibraryAndKeyAsync = vi.fn(async (_libraryId: number, key: string) =>
+            key === 'ABCD1234' ? note : makeMockRegularItem(key));
+
+        const response = await handleReadNoteRequest(makeRequest({ limit: 1 }));
+
+        expect(response.cited_items?.map((item: any) => item.id)).toEqual(['1-SHOWN']);
+    });
+
     it('populates cited_items from unified, compound, and legacy item citations', async () => {
         vi.mocked(getOrSimplify).mockReturnValueOnce({
             simplified: [

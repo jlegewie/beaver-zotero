@@ -62,3 +62,17 @@ describe('model access changes', () => {
         expect(store.get(models.selectedModelAtom)).toMatchObject({ id: model.id, access_mode: 'app_key' });
     });
 });
+
+describe('the model restored at startup', () => {
+    const restored = async (stored: unknown) => {
+        vi.resetModules();
+        const { getPref } = await import('../../../src/utils/prefs');
+        vi.mocked(getPref).mockImplementation(((key: string) => (key === 'lastUsedModel' ? JSON.stringify(stored) : undefined)) as typeof getPref);
+        const fresh = await import('../../../react/atoms/models');
+        return (await import('jotai')).createStore().get(fresh.selectedModelAtom);
+    };
+
+    it('is the last one used', async () => { expect(await restored(model)).toMatchObject({ id: 'demo' }); });
+    // An id-less entry matches no model, so every request would name a model that does not exist.
+    it('is none when the saved entry has no id', async () => { expect(await restored({ ...model, id: undefined })).toBeNull(); });
+});

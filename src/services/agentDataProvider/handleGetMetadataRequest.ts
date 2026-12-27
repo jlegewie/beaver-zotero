@@ -226,7 +226,7 @@ export async function handleGetMetadataRequest(
                             item_type: regular.itemType,
                             title: regular.getDisplayTitle?.() || '',
                             creators: formatCreatorsString(regular.getCreators?.()),
-                            year: extractYear(regular.getField('date')),
+                            year: extractYear(regular.getField('date', false, true)),
                         };
                     }
                 }

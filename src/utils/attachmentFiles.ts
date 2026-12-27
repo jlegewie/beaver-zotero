@@ -16,6 +16,7 @@ export async function safeFileExists(item: Zotero.Item): Promise<boolean> {
         return false;
     }
 
+    // eslint-disable-next-line no-restricted-syntax -- the guarded call every other caller goes through
     return item.fileExists();
 }
 

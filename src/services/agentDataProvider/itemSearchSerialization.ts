@@ -167,7 +167,7 @@ export function toQuickSearchHit(
         item_type: item.itemType,
         display_name: getItemDisplayName(item),
         description,
-        title: item.getDisplayTitle?.() || item.getField('title') || undefined,
+        title: item.getDisplayTitle?.() || item.getField('title', false, true) || undefined,
         year: getYearFromItem(item),
         formatted_citation: formattedCitation,
         has_attachment: hasAttachment,

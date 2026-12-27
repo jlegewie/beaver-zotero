@@ -56,7 +56,7 @@ function displayNameOf(target: Zotero.Item): string | undefined {
  */
 function titleOf(target: Zotero.Item): string | undefined {
     try {
-        const title = target.getDisplayTitle?.() || target.getField?.('title');
+        const title = target.getDisplayTitle?.() || target.getField?.('title', false, true);
         return title || undefined;
     } catch {
         return undefined;
