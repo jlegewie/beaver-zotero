@@ -1,12 +1,12 @@
-// A label can touch uncased text ("Cの効果"), but not another cased letter
-// or a number ("Care", "C4"). Pure numbers only need digit boundaries.
+// Labels can touch uncased text ("Cの効果"). A digit may follow a single
+// letter ("D3"), but cannot precede it ("3D"). Numbers need digit boundaries.
 const labelContinuation = String.raw`[\p{Cased_Letter}\p{N}]`;
 const romanNumeral = /^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
 
-function continuation(word: string): string | undefined {
+function continuation(word: string, edge: 'left' | 'right'): string | undefined {
     if (!word || word === 'a' || word === 'y') return;
     if (/^\p{Nd}+$/u.test(word)) return '\\p{Nd}';
-    if (/^\p{Cased_Letter}$/u.test(word)) return labelContinuation;
+    if (/^\p{Cased_Letter}$/u.test(word)) return edge === 'right' ? '\\p{Cased_Letter}' : labelContinuation;
     if (/\p{Cased_Letter}/u.test(word) && /\p{Nd}/u.test(word)) return labelContinuation;
     // Accept common lowercase volume numbers without treating "mix" as 1009.
     const roman = /^[ivxl]+$/i.test(word) ? word.toUpperCase() : word;
@@ -29,8 +29,8 @@ function labelPattern(phrase: string): RegExp | undefined {
     const text = phrase.replace(formatting, '').normalize('NFKC');
     // Only the run touching each edge needs a boundary. In "卷6" that is
     // the 6 on the right, in "COVID19感染" only COVID19 on the left.
-    const left = continuation(text.match(/^[\p{Cased_Letter}\p{Nd}]+/u)?.[0] ?? '');
-    const right = continuation(text.match(/(?<![\p{Cased_Letter}\p{Nd}])[\p{Cased_Letter}\p{Nd}]+$/u)?.[0] ?? '');
+    const left = continuation(text.match(/^[\p{Cased_Letter}\p{Nd}]+/u)?.[0] ?? '', 'left');
+    const right = continuation(text.match(/(?<![\p{Cased_Letter}\p{Nd}])[\p{Cased_Letter}\p{Nd}]+$/u)?.[0] ?? '', 'right');
     if (!left && !right) return;
     const literal = normalize(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp((left ? '(?<!' + left + ')' : '') + literal + (right ? '(?!' + right + ')' : ''), 'iu');
