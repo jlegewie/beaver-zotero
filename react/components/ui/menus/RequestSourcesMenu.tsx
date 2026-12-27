@@ -18,18 +18,16 @@ import { libraryRefForLibraryID } from '../../../../src/utils/libraryIdentity';
 import { serializeCollection, serializeZoteroLibrary } from '../../../../src/utils/zoteroSerializers';
 import { loadFullItemData } from '../../../../src/utils/zoteroUtils';
 import { addPopupMessageAtom } from '../../../utils/popupMessageUtils';
-import { withAnnotationImage } from '../../../utils/annotationImage';
 import { savedSearchAttachment } from '../../../utils/zoteroReferences';
 
 type AttachmentPicks = Pick<RequestSourcesMenuProps,
     'attachments' | 'editSessionId' | 'onAddAttachments' | 'onRemoveAttachment' | 'onPendingChange'> & {
         onError?: (message: string) => void;
-        imageByteLimit?: number;
     };
 
 /** Share the attachment staging path between edited messages and project context. */
 export function useAttachmentPicks({
-    attachments, editSessionId, onAddAttachments, onRemoveAttachment, onPendingChange, onError, imageByteLimit,
+    attachments, editSessionId, onAddAttachments, onRemoveAttachment, onPendingChange, onError,
 }: AttachmentPicks) {
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const attachExternalFiles = useAttachExternalFiles();
@@ -104,18 +102,9 @@ export function useAttachmentPicks({
                 onError?.('This item cannot be added as a source.');
                 return;
             }
-            if (imageByteLimit && attachment.type === 'annotation' && attachment.annotation_type === 'image') {
-                const image = await withAnnotationImage(attachment, imageByteLimit);
-                if (image.type !== 'annotation' || !image.image_base64) {
-                    onError?.('The annotation image is unavailable or too large. Try a smaller selection.');
-                    return;
-                }
-                onAddAttachments([image], session);
-            } else {
-                onAddAttachments([attachment], session);
-            }
+            onAddAttachments([attachment], session);
         });
-    }, [editSessionId, onAddAttachments, searchableLibraryIds, trackPending, onError, imageByteLimit]);
+    }, [editSessionId, onAddAttachments, searchableLibraryIds, trackPending, onError]);
 
     const removeItem = useCallback((item: Zotero.Item) => {
         const key = itemLookupKeys(item).find((candidate) => attachedKeys.has(candidate));

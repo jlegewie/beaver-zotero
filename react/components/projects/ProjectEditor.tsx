@@ -7,7 +7,6 @@ import { useAddSourcesMenu, type AddSourcesMenuHandle } from '@beaver/agent-ui/c
 import Button from '@beaver/agent-ui/primitives/Button';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
-import { MAX_OUTPUT_IMAGE_BYTES } from '../../../src/services/images/imageProcessing';
 import { canAccessProjectSources } from '../../../src/services/threads/projectAccess';
 import { userIdAtom } from '../../atoms/auth';
 import { draftProjectIdAtom } from '../../atoms/messageComposition';
@@ -21,6 +20,7 @@ import { CancelIcon, Folder02Icon, Icon, PlusSignIcon } from '../icons/icons';
 import AddSourcesMenu from '../ui/menus/AddSourcesMenu';
 import { useAttachmentPicks } from '../ui/menus/RequestSourcesMenu';
 
+const areaAnnotationError = 'Area annotations aren’t supported in projects.';
 const entries = { libraries: false, tags: false, notes: true, files: true, scopeVerb: 'add' } as const;
 const noop = () => {};
 
@@ -108,14 +108,16 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
         verticalPosition: 'below', deleteTrailingQuery: noop, focusEditor: focusContext, setMessageContent: noop, menuRef,
     });
     const add = useCallback((incoming: MessageAttachment[]) => {
-        setAttachments(previous => mergeMessageAttachments(previous, incoming));
+        const supported = incoming.filter(a => a.type !== 'annotation' || a.annotation_type !== 'image');
+        if (supported.length !== incoming.length) setError(areaAnnotationError);
+        if (supported.length) setAttachments(previous => mergeMessageAttachments(previous, supported));
     }, []);
     const remove = useCallback((key: string) => {
         setError('');
         setAttachments(previous => previous.filter(a => messageAttachmentIdentity(a) !== key));
     }, []);
     const picks = useAttachmentPicks({
-        attachments, imageByteLimit: MAX_OUTPUT_IMAGE_BYTES, editSessionId: 0, onAddAttachments: add, onRemoveAttachment: remove, onError: setError,
+        attachments, editSessionId: 0, onAddAttachments: add, onRemoveAttachment: remove, onError: setError,
     });
     const addCollection = useCallback((collection: Zotero.Collection) => {
         if (collection.deleted || !store.get(searchableLibraryIdsAtom).includes(collection.libraryID)) {
@@ -139,13 +141,7 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
     }, [collections, remove, addCollection]);
     const libraries = useAtomValue(searchableLibraryIdsAtom);
     const unavailable = useMemo(() => !canAccessProjectSources(attachments, libraries), [attachments, libraries]);
-    const tooManyImages = useMemo(() => attachments.reduce((sum, item) => {
-        if (item.type !== 'annotation' || !item.image_base64) return sum;
-        const image = item.image_base64;
-        const padding = image.endsWith('==') ? 2 : image.endsWith('=') ? 1 : 0;
-        return sum + image.length * 3 / 4 - padding;
-    }, 0) > 10 * 1024 * 1024, [attachments]);
-    const canSave = !!name.trim() && !saving && !picks.pendingCount && !tooManyImages;
+    const canSave = !!name.trim() && !saving && !picks.pendingCount;
     const submit = async () => {
         if (!canSave) return;
         setError('');
@@ -216,7 +212,7 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
                     <textarea className="project-field" rows={4} placeholder="For example, compare the methods used by each study."
                         value={description} maxLength={16000} disabled={saving} onChange={event => setDescription(event.target.value)} />
                 </label>
-                <DragDropWrapper target={{ ...picks, disabled: saving, addCollection, addAttachments: add, onError: setError }}>
+                <DragDropWrapper target={{ ...picks, areaAnnotationError, disabled: saving, addCollection, addAttachments: add, onError: setError }}>
                     <div className="project-context">
                         <div className="display-flex items-center justify-between">
                             <span>Context <span className="font-color-tertiary">(optional)</span></span>
@@ -236,9 +232,6 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
                                 onRemoveAll: attachments.length > 1 ? () => setAttachments([]) : undefined,
                             }} />
                         ) : <div className="project-drop-hint">Drop Zotero items or files here, or use +</div>}
-                        {tooManyImages && <div className="font-color-red text-sm" role="alert">
-                            Annotation images exceed 10 MiB in total. Remove an image to save this project.
-                        </div>}
                         {unavailable && <div className="font-color-secondary text-sm" role="status">
                             Some sources belong to unavailable or excluded libraries. Beaver skips them on this device.
                         </div>}

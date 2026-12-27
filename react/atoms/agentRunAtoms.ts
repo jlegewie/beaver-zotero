@@ -529,7 +529,7 @@ const sendWSMessage = async (
         let attachments: MessageAttachment[] =
             (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item, inputs.labelsFor))))
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
-        attachments = await Promise.all(attachments.map(attachment => withAnnotationImage(attachment)));
+        attachments = await Promise.all(attachments.map(withAnnotationImage));
         assertSendGoesOn(ticket);
 
         // The ticket freezes the exact passages shown at Send, including live text.
