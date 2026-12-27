@@ -30,7 +30,7 @@ interface CreateReportRequest {
 
 /** Extracts a 4-digit year from a Zotero date field. */
 function getYear(item: Zotero.Item): string | null {
-    const raw = item.getField('date', true) as string;
+    const raw = item.getField('date', true, true) as string;
     if (!raw) return null;
     const match = /\d{4}/.exec(raw);
     return match ? match[0] : null;
@@ -97,7 +97,7 @@ async function buildSpecFromItems(
     const citations = [];
 
     for (const item of items) {
-        const itemTitle = (item.getField('title') as string) || '(untitled)';
+        const itemTitle = (item.getField('title', false, true) as string) || '(untitled)';
         const creator = (item.getField('firstCreator') as string) || '—';
         const year = getYear(item) || '—';
         const annotations = await countAnnotations(item);

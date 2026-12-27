@@ -13,7 +13,8 @@ from this repo to run inside Zotero.
 | Hot-reload dev loop | `npm start` (`zotero-plugin serve` + webpack watch) |
 | Typecheck | `npx tsc --noEmit` |
 | Package gates | `npm run typecheck:core` · `npm run typecheck:ui` |
-| Lint / format | `npm run lint:check` · `npm run lint:fix` |
+| Plugin bundle gate (modules and globals) | `npm run check:bundle` |
+| Lint / format | `npm run lint:check` · `npm run lint:fix` · `npm run lint:prune` |
 | Unit tests (no Zotero) | `npm test` · `npm run test:watch` |
 | Live / integration tests (running Zotero) | `npm run test:live` · `npm run test:integration` |
 | Single test file / name | `npx vitest run tests/unit/<path>.test.ts` · `npx vitest run -t "returns empty"` |
@@ -26,6 +27,11 @@ Notes:
 - Every `build*` script starts with `copy:agent-ui-css` and ends with both package gates.
   `npm start` runs the copy step before the watchers, then keeps it watching.
 - **Never create commits** unless explicitly asked.
+- Lint rules in `eslint-rules/` guard mistakes that broke Beaver before; see
+  [regression guardrails](docs/regression-guardrails.md). `eslint-suppressions.json` counts
+  the violations older than their rule. Fix new ones rather than raising a count, and run
+  `npm run lint:prune` after fixing an old one. Every bug fix gets a unit test that fails
+  without it.
 
 ### Dependencies and install scripts
 

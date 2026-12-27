@@ -115,7 +115,7 @@ export async function handleGetAnnotationsRequest(
                 await Zotero.Items.loadDataTypes([parent], ['primaryData', 'itemData', 'creators']);
                 let title = '';
                 try {
-                    title = (parent.getField('title') as string) || '';
+                    title = (parent.getField('title', false, true) as string) || '';
                 } catch {
                     title = parent.getDisplayTitle?.() || '';
                 }

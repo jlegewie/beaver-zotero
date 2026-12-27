@@ -49,7 +49,7 @@ import {
     createTimeoutController,
 } from './timeout';
 import { effectiveMaxFileSizeMB, effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
-import { isPdfDocument } from '../../utils/attachmentFiles';
+import { isPdfDocument, safeFileExists } from '../../utils/attachmentFiles';
 
 
 /**
@@ -160,7 +160,7 @@ export async function handleZoteroAttachmentSearchRequest(
 
         // 4. Verify file exists (skip for remote files)
         if (!isRemoteOnly) {
-            const fileExists = await zoteroItem.fileExists();
+            const fileExists = await safeFileExists(zoteroItem);
             throwIfTimedOut('file_exists_check');
             if (!fileExists) {
                 throwIfTimedOut('file_missing_response');

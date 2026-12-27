@@ -542,7 +542,7 @@ export async function handleListItemsRequest(
                     result_type: 'table',
                     item_id: modelObjectId(library.libraryID, item.key),
                     library_ref: libraryRef,
-                    title: (item.getField('title') as string) || '',
+                    title: (item.getField('title', false, true) as string) || '',
                     date_added: item.dateAdded,
                     date_modified: item.dateModified,
                 };

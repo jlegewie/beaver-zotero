@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 import { versionUpdatePopupMessage } from '../../../react/utils/versionUpdatePopup';
-import { getVersionUpdateMessageConfig, type VersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
+import { getAllVersionUpdateMessageVersions, getVersionUpdateMessageConfig, type VersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
 import { getVersionShowcase } from '../../../react/constants/versionShowcases';
 
 describe('versionUpdatePopupMessage', () => {
@@ -94,4 +94,12 @@ describe('the 0.25 release note', () => {
         expect(getVersionShowcase(config?.showcase)).toEqual(expect.any(Function));
         expect(getVersionShowcase(undefined)).toBeUndefined();
     });
+});
+
+it.each(getAllVersionUpdateMessageVersions())('release note %s links to its own changelog', (version) => {
+    const { footer } = getVersionUpdateMessageConfig(version)!;
+    if (!/changelog|announcement/i.test(footer ?? '')) return;
+    // GitHub names the full version; the website groups a minor version's patches.
+    const linked = footer!.match(/\/(?:releases\/tag|changelog)\/v([\w.-]+)["']/)?.[1];
+    expect(linked && (version === linked || version.startsWith(`${linked}.`))).toBe(true);
 });

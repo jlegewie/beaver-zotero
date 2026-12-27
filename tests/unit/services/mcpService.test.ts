@@ -678,4 +678,23 @@ describe('MCP instance endpoint ownership', () => {
         second.unregister();
         expect(Zotero.Server.Endpoints['/beaver/mcp']).toBeUndefined();
     });
+
+    describe('the HTTP endpoint', () => {
+        it('answers GET with 405, so clients stop asking for an event stream', async () => {
+            const service = new MCPService();
+            const endpoints: Record<string, any> = {};
+            const zotero = (globalThis as any).Zotero;
+            const server = zotero.Server;
+            zotero.Server = { ...server, Endpoints: endpoints };
+            try {
+                service.register();
+                const endpoint = new endpoints['/beaver/mcp']();
+                expect(endpoint.supportedMethods).toContain('GET');
+                expect((await endpoint.init({ ...makeRequest(null), method: 'GET' }))[0]).toBe(405);
+            } finally {
+                service.unregister();
+                zotero.Server = server;
+            }
+        });
+    });
 });

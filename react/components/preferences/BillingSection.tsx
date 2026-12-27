@@ -1,6 +1,7 @@
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useState } from "react";
 import Button from "@beaver/agent-ui/primitives/Button";
+import { isImeKeyEvent } from "@beaver/agent-ui/primitives/ime";
 import {SettingsGroup, SettingsRow, SectionLabel, DocLink} from "./components/SettingsElements";
 import { CreditPricing } from './CreditPricing';
 import EarnCreditsSection from "../featureCredits/EarnCreditsSection";
@@ -661,7 +662,7 @@ const BillingSection: React.FC = () => {
                             onChange={(e) => setCreditThresholdText(e.target.value)}
                             onBlur={commitCreditThreshold}
                             onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur();
+                                if (!isImeKeyEvent(e.nativeEvent) && e.key === 'Enter') e.currentTarget.blur();
                             }}
                             onClick={(e) => e.stopPropagation()}
                             className="py-1 px-2 preference-input preference-input-numeric text-sm font-color-primary"

@@ -18,6 +18,7 @@ import {
 } from '@beaver/agent-core/run-state/askUserQuestionAnswers';
 import Button from '../primitives/Button';
 import IconButton from '../primitives/IconButton';
+import { isImeKeyEvent } from '../primitives/ime';
 import Tooltip from '../primitives/Tooltip';
 import {
     ArrowLeftIcon,
@@ -294,6 +295,7 @@ export const AskUserQuestionCard: React.FC<AskUserQuestionCardProps> = ({
                                         e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
                                     }}
                                     onKeyDown={(e) => {
+                                        if (isImeKeyEvent(e.nativeEvent)) return;
                                         if (e.key === 'Enter' && !e.shiftKey) {
                                             e.preventDefault();
                                             handleNext();

@@ -164,7 +164,7 @@ export function openTableWindow(
         return { win: existing, reused: true };
     }
 
-    const title = options.initial?.spec.title || String(item.getField('title') || '') || 'Table';
+    const title = options.initial?.spec.title || String(item.getField('title', false, true) || '') || 'Table';
     const win = Services.ww.openWindow(
         null as any,
         TABLE_WINDOW_URL,

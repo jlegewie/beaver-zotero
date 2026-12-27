@@ -1,0 +1,850 @@
+{
+  "packages/agent-core/src/transport/agentService.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "packages/agent-core/src/transport/providerConnection.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/auth/OTPVerification.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/chat/BatchItemRows.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/chat/CitedSourcesList.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    }
+  },
+  "packages/agent-ui/src/chat/RenderErrorBoundary.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/layouts/research/ResearchTable.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 6
+    }
+  },
+  "packages/agent-ui/src/layouts/research/useColumnDrag.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "packages/agent-ui/src/layouts/useRowWindow.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/primitives/ContextMenu.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "packages/agent-ui/src/primitives/SearchMenu.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/agent-ui/src/primitives/Tooltip.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/agents/toolResultProcessing.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/atoms/agentRunAtoms.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/atoms/featureCredits.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/atoms/messageComposition.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    },
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/atoms/scanOcrNotice.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "react/atoms/threads.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/components/Header.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/PopupOverlayContainer.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/PreferencesWindow.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/RecentChats.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "react/components/agentRuns/ContextCompressionIndicator.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/EditNotePreview.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    },
+    "beaver/sync-item-lookup": {
+      "count": 4
+    },
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "react/components/agentRuns/RunErrorDisplay.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/RunStatusIndicator.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/ScreenReaderRunAnnouncer.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "react/components/agentRuns/SuggestionsView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/TableToolCallView.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/ThinkingPartView.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/ThreadView.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 6
+    }
+  },
+  "react/components/agentRuns/ToolCallPartView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "no-restricted-syntax": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/UserRequestView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/toolResultViews/AnnotationResultRow.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/agentRuns/toolResultViews/AttachmentSearchResultView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    }
+  },
+  "react/components/agentRuns/toolResultViews/ItemListResultView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/auth/SignInForm.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 7
+    }
+  },
+  "react/components/dialog/DialogContainer.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/dialog/ErrorReportDialog.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/featureCredits/FeatureCreditCompletionContent.tsx": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/components/input/DragDropWrapper.tsx": {
+    "beaver/sync-item-lookup": {
+      "count": 3
+    }
+  },
+  "react/components/input/InputArea.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 4
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/components/input/MessageCollectionButton.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/input/MessageItemButton.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 5
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/input/MessageItemChipPopup.tsx": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/components/input/ThreadPresenceBar.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/messages/MessageAttachmentDisplay.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/preferences/ActionCard.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/components/preferences/ActionsPreferenceSection.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "react/components/preferences/AdvancedSection.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/preferences/BillingSection.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/preferences/DeferredToolPreferenceSetting.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/preferences/PermissionsSection.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "react/components/preferences/PreferencePage.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 8
+    }
+  },
+  "react/components/runStatusPopup/useLiveRunCard.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/components/tables/TableDocumentChooser.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/tables/TableFillControl.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 5
+    }
+  },
+  "react/components/tables/TableTabView.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    }
+  },
+  "react/components/tables/TableVersionHistory.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/tables/card/TableCard.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/components/tables/card/TableCardDropZone.tsx": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/components/tables/card/TableColumnsStep.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 5
+    }
+  },
+  "react/components/tables/card/cardItems.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/components/tables/card/liveSources.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/components/ui/buttons/DeferredToolPreferenceButton.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/ui/buttons/DevToolsMenuButton.tsx": {
+    "beaver/sync-item-lookup": {
+      "count": 4
+    }
+  },
+  "react/components/ui/buttons/ThreadMenuButton.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/ui/buttons/UserAccountMenuButton.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/ui/menus/AddSourcesMenu.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/ui/menus/hooks/useCollectionsMenu.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/ui/menus/hooks/useLibrariesMenu.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/ui/menus/hooks/useNotesMenu.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/components/ui/menus/hooks/useSourcesMenu.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/components/ui/menus/hooks/useTagsMenu.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/components/ui/popup/FloatingPopupContainer.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/components/ui/popup/ReaderTipContent.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/hooks/useAutoScroll.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/hooks/useBackgroundProcessingStatus.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/hooks/useBeaverWindowContext.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/hooks/useBilling.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 5
+    }
+  },
+  "react/hooks/useEventSubscription.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/hooks/useFindInChat.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/hooks/useObservePaneCollapse.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/hooks/useOnboardingPopups.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/hooks/usePreference.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/hooks/useReaderTabSelection.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/hooks/useSelectionContextMenu.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/hooks/useTableList.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/hooks/useThreadHistory.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 7
+    }
+  },
+  "react/hooks/useThreadProtocolHandler.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/hooks/useToggleSidebar.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/hooks/useZoteroContext.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/citationExport.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/ActionButtons.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/ActionPreview.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "beaver/sync-item-lookup": {
+      "count": 1
+    },
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/AgentActionItemButtons.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/AgentActionView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "no-restricted-syntax": {
+      "count": 2
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/AnnotationToolCallView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 4
+    }
+  },
+  "react/host/zotero/components/CreateAnnotationsPreview.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/EditAnnotationsPreview.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/EditMetadataPreview.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "react/host/zotero/components/EditNoteGroupView.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    },
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/EditNoteRowView.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/ManageCollectionsPreview.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    }
+  },
+  "react/host/zotero/components/OrganizeItemsPreview.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/importCard/useImportedPdfs.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/components/importCard/useItemsRevision.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/pdfRecovery/usePdfRecoveryCard.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "react/host/zotero/components/reviewChanges/NoteArtifactCards.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/itemData.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/navigation.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/host/zotero/noteWriter.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/runtime/navigation.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "react/runtime/windowRunHost.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/utils/diffPreviewCoordinator.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "react/utils/epubVisualizer/epubReaderView.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/utils/extractionVisualizer.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "react/utils/noteEditorDiffPreview.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 5
+    },
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/utils/popupMessageUtils.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "react/utils/sourceUtils.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    },
+    "beaver/sync-item-lookup": {
+      "count": 3
+    }
+  },
+  "react/utils/zoteroTabContext.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 4
+    }
+  },
+  "react/utils/zoteroTargetContext.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 4
+    }
+  },
+  "src/beaver-extract/FigureTextFilter.ts": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "src/beaver-extract/MuPDFWorkerClient.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/ParagraphDetector.ts": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "src/beaver-extract/regions/gridCandidates.ts": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/regions/pageSignals.ts": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/regions/regionItems.ts": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/regions/tableRows.ts": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/worker/docCache.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/beaver-extract/worker/index.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/modules/agentPageView/index.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/modules/readerToolbarMenu.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/services/actions/actionItemTargets.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/services/agentDataProvider/handlePrepareCitationRequest.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/services/agentRuns/runEngine.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 2
+    }
+  },
+  "src/services/artifacts/tableLibrary.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/services/artifacts/view/readerTableView.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/services/backgroundQueue/ocrExecutor.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/services/database.ts": {
+    "beaver/query-rows": {
+      "count": 22
+    }
+  },
+  "src/services/export/exportRuntime.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/services/localEndpoints/handlers/testTableHandlers.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/services/restorePreviewEditor.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/services/tableFills/index.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/ui/tableTab.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/ui/tableTabProbe.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/utils/backgroundTasks.ts": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 1
+    }
+  },
+  "src/utils/editNoteValidation.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/utils/noteCitationBuilders.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/utils/noteCitationExpand.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/utils/noteHtmlSimplifier.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/utils/noteWrapper.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  },
+  "src/utils/zoteroItemHelpers.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 2
+    }
+  },
+  "src/utils/zoteroUtils.ts": {
+    "beaver/sync-item-lookup": {
+      "count": 1
+    }
+  }
+}

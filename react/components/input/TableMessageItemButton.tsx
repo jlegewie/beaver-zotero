@@ -20,7 +20,7 @@ export function TableMessageItemButton({
             title={
                 current?.status === "available"
                     ? current.title
-                    : String(item.getField("title") || "Table")
+                    : String(item.getField("title", false, true) || "Table")
             }
             unavailable={current?.status === "unavailable" ? current : null}
             remove={onRemove ? { onRemove, onRemoveAll } : undefined}

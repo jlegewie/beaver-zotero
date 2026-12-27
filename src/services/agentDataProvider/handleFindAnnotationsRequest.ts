@@ -427,7 +427,7 @@ async function buildParentInfo(
 
         let title = '';
         try {
-            title = (parent.getField('title') as string) || '';
+            title = (parent.getField('title', false, true) as string) || '';
         } catch {
             title = parent.getDisplayTitle?.() || '';
         }
@@ -723,7 +723,7 @@ export async function handleFindAnnotationsRequest(
                 return invalidResponse(request, `Unknown annotation type: ${annotationType}`, 'invalid_annotation_type');
             }
             const page = await loadAnnotationItems(dbResult.ids);
-            return serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
+            return await serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
         }
 
         const search = new Zotero.Search() as unknown as ZoteroSearchWritable;
@@ -773,7 +773,7 @@ export async function handleFindAnnotationsRequest(
         const note: string | null = null;
         const totalCount = candidates.length;
         const page = candidates.slice(offset, offset + limit);
-        return serializeAnnotationPage(request, page, totalCount, note);
+        return await serializeAnnotationPage(request, page, totalCount, note);
     } catch (error: any) {
         logger(`handleFindAnnotationsRequest: Failed: ${error}`, 1);
         return invalidResponse(

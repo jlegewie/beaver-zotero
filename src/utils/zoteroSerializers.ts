@@ -486,7 +486,7 @@ export function serializeAttachmentStub(item: Zotero.Item, contentKind?: Content
         attachment_id: modelObjectId(item.libraryID, item.key),
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
         parent_item_id: item.parentKey ? modelObjectId(item.libraryID, item.parentKey) : null,
-        title: item.getField?.('title') || item.getDisplayTitle?.() || null,
+        title: item.getField?.('title', false, true) || item.getDisplayTitle?.() || null,
         filename: safeAttachmentFilename(item),
         content_kind: contentKind ?? getContentKind(item),
     };
