@@ -57,6 +57,23 @@ describe("searchItemsByMetadata", () => {
         };
     });
 
+    it('requires every title and creator term but allows different coauthors to match', async () => {
+        const items = await searchItemsByMetadata(4, {
+            title_terms: ['trial', 'maple'],
+            creator_terms: ['Ames', 'Lee'],
+            tags: ['policing'],
+        });
+        const conditions = executedSearches[0].conditions;
+        expect(conditions.filter(([name]) => name === 'title' || name === 'creator')).toEqual([
+            ['title', 'contains', 'trial'],
+            ['title', 'contains', 'maple'],
+            ['creator', 'contains', 'Ames'],
+            ['creator', 'contains', 'Lee'],
+        ]);
+        expect(conditions).not.toContainEqual(['joinMode', 'any', undefined]);
+        expect(items.map(item => item.id)).toEqual([3, 7]);
+    });
+
     it("ORs tags using separate library-scoped AND searches before sorting and limiting", async () => {
         const items = await searchItemsByMetadata(4, {
             title_query: "schools",
@@ -103,6 +120,15 @@ describe("searchItemsByMetadata", () => {
         ['TGF-β', 'TGF-βeta', 'TGF-β response'],
         ['e-learning', 'online-learning', 'Using e-learning'],
         ['(test) C', '(test) Care', '(test) C'],
+        ['Atlas Volume II', 'Atlas Volume III, Part II', 'Atlas Volume Ⅱ'],
+        ['ii trial', 'III trial', 'II trial'],
+        ['Series B1', 'Series B12', 'Series Ｂ１'],
+        ['Ｂ１ study', 'AB1 study', 'B1 study'],
+        ['Volume ６', 'Volume ６１', 'Volume 6'],
+        ['CO2 emissions', 'XCO2 emissions', 'CO<sub>2</sub> emissions'],
+        ['微积分II', '微积分III', '微积分II入門'],
+        ['卷6', '卷60', '卷６上'],
+        ['COVID19感染', 'ACOVID19感染', 'COVID19感染2020年'],
     ])('checks the boundaries of %s before limiting results', async (query, other, target) => {
         const fixtures = [other, target].map((title, id) => ({ id, getField: () => title }));
         vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
@@ -134,6 +160,32 @@ describe("searchItemsByMetadata", () => {
         }
     });
 
+    it.each([
+        [['Volume', '2'], 'Handbook Volume 12', 'Handbook Volume 2'],
+        [['C', '6'], 'Care 6', '6: <i>C</i>'],
+        [['C', '6'], 'C 16', '6: Cの効果'],
+        [['D'], 'Vitamin D3', 'Vitamin D'],
+        [['S'], 'The trader’s handbook', 'The trader’s handbook, Part S'],
+        [['L'], "L'art", "L'art, Part L"],
+        [['Volume', 'II'], 'Volume III', 'Volume Ⅱ'],
+        [['xiv'], 'XIVa', 'XIV'],
+        [['B1'], 'B12', 'Ｂ１'],
+        [['Ｂ１'], 'AB1', 'B₁'],
+        [['6'], '第６０巻', '第６巻'],
+        [['C'], 'ビタミンＣ３', 'ビタミンＣの効果'],
+        [['H1N1'], 'H1N12', 'H1N1'],
+        [['2B'], '12B', '2B'],
+        [['CO2'], 'CO<sub>20</sub>', 'CO<sub>2</sub>'],
+        [['B1'], 'B<sup>12</sup>', 'B<span class="nocase">1</span>'],
+        [['微积分II'], '微积分III', '微积分II入門'],
+        [['卷6'], '卷60', '卷６上'],
+        [['COVID19感染'], 'ACOVID19感染', 'COVID19感染2020年'],
+    ] as const)('checks whole labels in %j before limiting candidates', async (terms, other, target) => {
+        const fixtures = [other, target].map(title => ({ getField: () => title }));
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+        expect(await loadMetadataMatches([0, 1], { title_terms: [...terms], limit: 1 })).toEqual([fixtures[1]]);
+    });
+
     it('checks the mapped title of a statute', async () => {
         const statute = { getField: (field: string, _: boolean, base: boolean) =>
             field === 'title' && base ? 'Education Amendments, Title X' : '' };
@@ -141,10 +193,11 @@ describe("searchItemsByMetadata", () => {
         expect(await loadMetadataMatches([1], { title_query: 'Title X' })).toEqual([statute]);
     });
 
-    it.each(['a', 'y', '学'])('leaves ordinary substring hits for %s alone', async query => {
+    it.each(['a', 'y', '学', 'mix', 'civil', 'trial'])('leaves ordinary substring hits for %s alone', async query => {
         const fixture = { id: 1 };
         vi.mocked(Zotero.Items.getAsync).mockResolvedValue([fixture] as any);
         expect(await loadMetadataMatches([1], { title_query: query })).toEqual([fixture]);
+        expect(await loadMetadataMatches([1], { title_terms: [query] })).toEqual([fixture]);
     });
 
     it('loads another batch when early substring hits are all false positives', async () => {

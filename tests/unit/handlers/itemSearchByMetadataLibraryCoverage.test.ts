@@ -57,6 +57,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 
 import { librariesFilterError, tagsFilterError } from '../../../src/services/agentDataProvider/utils';
 import { handleItemSearchByMetadataRequest } from '../../../src/services/agentDataProvider/handleItemSearchByMetadataRequest';
+import { deduplicateItems } from '../../../src/utils/zoteroUtils';
 
 /** A regular, non-trashed item the handler will accept. */
 function searchHit(libraryID: number, n: number) {
@@ -97,6 +98,62 @@ beforeEach(() => {
 });
 
 describe('handleItemSearchByMetadataRequest library coverage', () => {
+    it.each([{ title_terms: ['trial', 'maple'] }, { creator_terms: ['Ames', 'Lee'] }])(
+        'deduplicates term matches across libraries before taking a page for %o', async terms => {
+            matchCounts({ 3: 1, 1: 1 });
+            vi.mocked(deduplicateItems).mockImplementationOnce(async items => items.slice(1));
+            const result = await handleItemSearchByMetadataRequest({
+                event: 'item_search_by_metadata_request',
+                request_id: 'terms',
+                ...terms,
+                limit: 1,
+            });
+            expect(searchItemIDsByMetadataInLibraries).toHaveBeenCalledWith([3, 1], expect.objectContaining(terms));
+            expect(result.items.map(row => row.item.library_id)).toEqual([1]);
+        },
+    );
+
+    it('keeps the same candidates as the requested prefix grows across duplicate-heavy libraries', async () => {
+        matchCounts({ 3: 8, 1: 1 });
+        for (const limit of [2, 3]) {
+            vi.mocked(deduplicateItems).mockImplementationOnce(async items =>
+                items.filter((_, index) => index === 0 || index >= 5));
+            const result = await handleItemSearchByMetadataRequest({
+                event: 'item_search_by_metadata_request',
+                request_id: 'terms',
+                title_terms: ['trial', 'maple'],
+                limit,
+            });
+            expect(result.items.map(row => row.item.zotero_key)).toEqual(
+                ['L3K0000', 'L3K0005', 'L3K0006'].slice(0, limit));
+        }
+    });
+
+    it('reports a truncated term search even when the requested page is full', async () => {
+        matchCounts({ 3: 201 });
+        const result = await handleItemSearchByMetadataRequest({
+            event: 'item_search_by_metadata_request',
+            request_id: 'terms',
+            title_terms: ['volume', 'II'],
+            limit: 1,
+        });
+        expect(result.items).toHaveLength(1);
+        expect(result.incomplete).toBe(true);
+    });
+
+    it('rejects blank terms even when a library filter would otherwise list everything', async () => {
+        const result = await handleItemSearchByMetadataRequest({
+            event: 'item_search_by_metadata_request',
+            request_id: 'blank',
+            libraries_filter: [1],
+            title_terms: ['  '],
+            limit: 1,
+        });
+        expect(result.error_code).toBe('invalid_request');
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
+        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+    });
+
     it('searches every requested library with one shared search', async () => {
         matchCounts({ 3: 9, 1: 30 });
 

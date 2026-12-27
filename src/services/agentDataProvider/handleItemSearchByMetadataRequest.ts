@@ -56,8 +56,21 @@ export async function handleItemSearchByMetadataRequest(
     let searchEndTime = 0;
     let serializationEndTime = 0;
     
+    for (const terms of [request.title_terms, request.creator_terms]) {
+        if (terms != null && (!Array.isArray(terms) || terms.some(term => typeof term !== 'string' || !term.trim()))) {
+            return {
+                type: 'item_search_by_metadata',
+                request_id: request.request_id,
+                items: [],
+                error: 'Search terms must be lists of nonempty strings.',
+                error_code: 'invalid_request',
+            };
+        }
+    }
+
     // Validate: at least one query parameter or filter must be provided
-    const hasQuery = !!request.title_query ||
+    const hasTerms = !!request.title_terms?.length || !!request.creator_terms?.length;
+    const hasQuery = !!request.title_query || hasTerms ||
                      !!request.author_query ||
                      !!request.publication_query;
     const collectionsFilter = request.collections_filter ?? [];
@@ -222,13 +235,18 @@ export async function handleItemSearchByMetadataRequest(
     // Each page re-fetches the prefix. Bound its size and check one extra
     // match per library to distinguish a truncated search from a complete one.
     const MAX_ROWS_PER_LIBRARY = 1000;
-    const perLibraryLimit = request.limit > 0
+    // The fallback pages through the first 100 works. Keep the same pool of
+    // candidates on every page even if many rows in one library are duplicates.
+    const TERM_ROWS_PER_LIBRARY = 200;
+    const perLibraryLimit = hasTerms ? TERM_ROWS_PER_LIBRARY : request.limit > 0
         ? Math.min((offset + request.limit) * 2, MAX_ROWS_PER_LIBRARY)
         : request.limit;
 
     logger('handleItemSearchByMetadataRequest: Metadata search', {
         libraryIds,
         title_query: request.title_query,
+        title_term_count: request.title_terms?.length,
+        creator_term_count: request.creator_terms?.length,
         author_query: request.author_query,
         publication_query: request.publication_query,
     }, 1);
@@ -243,6 +261,8 @@ export async function handleItemSearchByMetadataRequest(
 
     const baseOptions: SearchItemsByMetadataOptions = {
         title_query: request.title_query,
+        title_terms: request.title_terms,
+        creator_terms: request.creator_terms,
         author_query: request.author_query,
         publication_query: request.publication_query,
         year_min: request.year_min,
@@ -370,7 +390,7 @@ export async function handleItemSearchByMetadataRequest(
     // A full page normally has a next page. A hard cap or a short page
     // after filtering can hide rows that pagination won't recover.
     const incomplete = incompleteScope || failedLibraries > 0
-        || (truncated && (perLibraryLimit === MAX_ROWS_PER_LIBRARY || resultItems.length < targetLimit));
+        || (truncated && (hasTerms || perLibraryLimit === MAX_ROWS_PER_LIBRARY || resultItems.length < targetLimit));
     const response: WSItemSearchByMetadataResponse = {
         type: 'item_search_by_metadata',
         ...(incomplete ? { incomplete: true } : {}),

@@ -1,35 +1,57 @@
-// Only the ends of a literal substring can run into another word. Check the
-// boundary at that occurrence, so "Hepatitis Care with vitamin C" is not a hit.
-const wordCharacter = String.raw`[\p{L}\p{N}\p{M}]`;
-const firstLetter = new RegExp('^\\p{L}(?!' + wordCharacter + ')', 'u');
-const lastLetter = new RegExp('(?<!' + wordCharacter + ')\\p{L}$', 'u');
-
 // A label can touch uncased text ("Cの効果"), but not another cased letter
-// or a number ("Care", "C4").
+// or a number ("Care", "C4"). Pure numbers only need digit boundaries.
 const labelContinuation = String.raw`[\p{Cased_Letter}\p{N}]`;
+const romanNumeral = /^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
 
-const accents = new RegExp('\\p{M}+', 'gu');
-const foldAccents = (text: string) => text.normalize('NFD').replace(accents, '');
+function continuation(word: string): string | undefined {
+    if (!word || word === 'a' || word === 'y') return;
+    if (/^\p{Nd}+$/u.test(word)) return '\\p{Nd}';
+    if (/^\p{Cased_Letter}$/u.test(word)) return labelContinuation;
+    if (/\p{Cased_Letter}/u.test(word) && /\p{Nd}/u.test(word)) return labelContinuation;
+    // Accept common lowercase volume numbers without treating "mix" as 1009.
+    const roman = /^[ivxl]+$/i.test(word) ? word.toUpperCase() : word;
+    if (romanNumeral.test(roman)) return labelContinuation;
+}
 
-/** Extra checks for standalone letters in a Zotero title substring search. */
-export function titleLabelFilter(query?: string | null): ((title: string) => boolean) | undefined {
-    const phrase = query?.trim();
-    if (!phrase) return;
-    // Detect labels before Zotero lowercases A/Y. Keep marks in the phrase
-    // itself so Zotero can normalize it the same way as the title.
-    const labelText = foldAccents(phrase);
-    const first = firstLetter.exec(labelText)?.[0];
-    const last = lastLetter.exec(labelText)?.[0];
-    const isLabel = (letter?: string) => letter && letter !== 'a' && letter !== 'y'
-        && letter.toLowerCase() !== letter.toUpperCase();
-    const left = isLabel(first) ? '(?<!' + labelContinuation + ')' : '';
-    const right = isLabel(last) ? '(?!' + labelContinuation + ')' : '';
-    if (!left && !right) return;
+// Inline formatting doesn't split a word. Older hosts lack normalizeForSearch.
+const formatting = /<\/?(?:i|b|sub|sup)>|<span (?:style="font-variant:small-caps;"|class="nocase")>|<\/span>/gi;
+
+function normalize(text: string): string {
     const internal = Zotero.Utilities.Internal as { normalizeForSearch?: (value: string) => string };
-    const normalize = internal?.normalizeForSearch ?? foldAccents;
-    const literal = normalize(phrase).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(left + literal + right, 'iu');
-    return title => pattern.test(normalize(title));
+    return internal?.normalizeForSearch?.(text)
+        ?? text.replace(formatting, '').normalize('NFKD').replace(/\p{M}+/gu, '');
+}
+
+// Check the boundaries at the matching occurrence. Another label elsewhere
+// in the title cannot turn "Atlas Volume III" into a hit for "Atlas Volume II".
+function labelPattern(phrase: string): RegExp | undefined {
+    // Detect labels before Zotero lowercases A/Y or folds Roman numerals.
+    const text = phrase.replace(formatting, '').normalize('NFKC');
+    // Only the run touching each edge needs a boundary. In "卷6" that is
+    // the 6 on the right, in "COVID19感染" only COVID19 on the left.
+    const left = continuation(text.match(/^[\p{Cased_Letter}\p{Nd}]+/u)?.[0] ?? '');
+    const right = continuation(text.match(/(?<![\p{Cased_Letter}\p{Nd}])[\p{Cased_Letter}\p{Nd}]+$/u)?.[0] ?? '');
+    if (!left && !right) return;
+    const literal = normalize(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp((left ? '(?<!' + left + ')' : '') + literal + (right ? '(?!' + right + ')' : ''), 'iu');
+}
+
+export function titleLabelFilter(query?: string | null): ((title: string) => boolean) | undefined {
+    const pattern = query && labelPattern(query.trim());
+    if (pattern) return title => pattern.test(normalize(title));
+}
+
+/** Check labels before a different volume or part can win duplicate selection. */
+export function titleTermFilter(terms?: string[]): ((title: string) => boolean) | undefined {
+    const patterns = terms?.map(labelPattern).filter((p): p is RegExp => !!p);
+    if (!patterns?.length) return;
+    return title => {
+        // Neither the s in "trader's" nor the l in "l'art" is a label.
+        const text = normalize(title)
+            .replace(/(?<=[\p{L}\p{N}])['’‘ʼ`]\p{L}(?![\p{L}\p{N}])/gu, '')
+            .replace(/(?<![\p{L}\p{N}])\p{L}['’‘ʼ`](?=[\p{L}\p{N}]{2})/gu, '');
+        return patterns.every(pattern => pattern.test(text));
+    };
 }
 
 /** Inclusive publication-year matching; unknown years never satisfy a bound. */

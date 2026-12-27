@@ -825,6 +825,10 @@ export interface WSItemSearchByMetadataRequest extends WSBaseEvent {
     // Query parameters (at least one required, combined with AND)
     /** Keyword or phrase from the title (substring match) */
     title_query?: string;
+    /** All terms in any order. Numbers, single letters, Roman numerals and alphanumeric labels match whole. */
+    title_terms?: string[];
+    /** Each term must occur in a creator name, possibly on different creators. */
+    creator_terms?: string[];
     /** Author name to search (substring match) */
     author_query?: string;
     /** Publication/journal name to search (substring match) */
@@ -3335,6 +3339,8 @@ export const CLIENT_FEATURES = {
     ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
     /** Search already prefers a copy with a file among matching records in the chosen library. */
     SEARCH_PREFERS_FILE: 'search_prefers_file',
+    /** Metadata search accepts title_terms and creator_terms before deduplication and paging. */
+    METADATA_SEARCH_TERMS: 'metadata_search_terms',
     /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists
