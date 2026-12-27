@@ -374,6 +374,30 @@ describe('processCitationsAtom', () => {
 
         expect(store.get(citationKeyToMarkerAtom)).toEqual({});
     });
+
+    it('takes back the number a citation was given before it turned out invalid', () => {
+        const store = createStore();
+        const ref = (zotero_key: string): CitationRef => ({ kind: 'zotero', library_id: 1, library_ref: 'u', zotero_key });
+        store.set(citationKeyToMarkerAtom, {
+            'zotero:u-FIRST': '1',
+            'zotero:u-UNKNOWN': '2',
+            'zotero:u-SECOND': '3',
+        });
+        store.set(citationsAtom, [
+            citation({ citation_id: 'c1', requested_ref: ref('FIRST'), resolved_ref: ref('FIRST') }),
+            citation({ citation_id: 'c2', requested_ref: ref('UNKNOWN'), invalid: true }),
+            citation({ citation_id: 'c3', requested_ref: ref('SECOND'), resolved_ref: ref('SECOND') }),
+            // An invalid passage of a source that is cited validly elsewhere.
+            citation({ citation_id: 'c4', requested_ref: ref('FIRST'), invalid: true }),
+        ]);
+
+        store.set(processCitationsAtom);
+
+        const markers = store.get(citationKeyToMarkerAtom);
+        expect(markers['zotero:u-FIRST']).toBe('1');
+        expect(markers['zotero:u-SECOND']).toBe('2');
+        expect(markers).not.toHaveProperty('zotero:u-UNKNOWN');
+    });
 });
 
 describe('citation type guards', () => {
