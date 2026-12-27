@@ -1,3 +1,4 @@
+import { projectEditorAtom } from "../atoms/threadList";
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
 import { EMPTY_STACK_MEMORY, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
@@ -106,6 +107,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
             // A table window has no chat to clear.
             if (runtime.kind !== "table") store.set(clearThreadAtom);
             if (generation !== -1) store.set(resetUserModelStateAtom);
+            store.set(projectEditorAtom, null);
             store.set(clearComposerAtom);
             store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
             store.set(clearMessageContextAtom);

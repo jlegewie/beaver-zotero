@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { getPref } from '../../../src/utils/prefs';
 import { ZoteroIcon, ZOTERO_ICONS } from '../icons/ZoteroIcon';
 import { CSSItemTypeIcon, CSSIcon } from '../icons/zotero';
-import { isValidAnnotationType, type ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import { type MessageAttachment, isValidAnnotationType, type ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { selectionFromAnnotation } from '../../../src/runtime/readerSelection';
 import { toQuoteAttachment } from '../../types/attachments/converters';
 import { getCurrentReader } from '../../utils/readerUtils';
@@ -32,6 +32,15 @@ function draggedAnnotations(transfer: DataTransfer): any[] {
 interface DragDropWrapperProps {
     children: React.ReactNode;
     overlayBorderRadius?: number;
+    target?: {
+        disabled: boolean;
+        onError(message: string): void;
+        addItem(item: Zotero.Item): void;
+        addCollection(collection: Zotero.Collection): void;
+        addAttachments(attachments: MessageAttachment[]): void;
+        attachFiles(paths: string[]): void;
+        trackPending(work: () => Promise<void>): Promise<void>;
+    };
 }
 
 /** True when the drag carries a saved search or a built-in view (Unfiled Items, …). */
@@ -86,6 +95,7 @@ const getDroppedFiles = (dataTransfer: DataTransfer): Array<{ path: string }> =>
 
 const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
     children,
+    target,
     overlayBorderRadius = 6
 }) => {
     // Drag and drop states
@@ -163,6 +173,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
 
     // Show error message temporarily
     const showErrorMessage = (message: string) => {
+        if (target) return target.onError(message);
         setDragError(message);
         
         // Clear any existing timeout
@@ -497,6 +508,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
         setDragCount(0);
         setDraggedView(null);
 
+        if (target?.disabled) return;
+
         // Do not proceed if the number of items is too large
         const itemCount = e.dataTransfer.types.includes('zotero/item')
             ? e.dataTransfer.getData('zotero/item').split(',').length
@@ -517,8 +530,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 const ids = itemIDs.split(',').map(id => parseInt(id));
                 const items = await Zotero.Items.getAsync(ids);
                 
-                // Add items to current message items
-                await addItemsToCurrentMessageItems(items);
+                if (target) items.forEach(target.addItem);
+                else await addItemsToCurrentMessageItems(items);
             }
             return;
         }
@@ -541,6 +554,10 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                     return;
                 }
                 
+                if (target) {
+                    validCollections.forEach(target.addCollection);
+                    return;
+                }
                 // Add valid collection IDs to the message filters
                 // Following the same pattern as AddSourcesMenu.handleSelectCollection
                 const validCollectionIds = validCollections.map(c => c.id);
@@ -563,7 +580,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 showErrorMessage(error ?? 'Saved search or view not supported');
                 return;
             }
-            addViewsToCurrentMessage(views);
+            if (target) target.addAttachments(views);
+            else addViewsToCurrentMessage(views);
             return;
         }
 
@@ -574,7 +592,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 showErrorMessage('Selection changed. Drag the passage again.');
                 return;
             }
-            store.set(attachQuoteAtom, live);
+            if (target) target.addAttachments([live]);
+            else store.set(attachQuoteAtom, live);
             return;
         }
 
@@ -594,7 +613,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                         const source = Zotero.Items.get(data.attachmentItemID);
                         const quote = source && selection && toQuoteAttachment(source, selection, 'manual');
                         if (quote) {
-                            store.set(attachQuoteAtom, quote);
+                            if (target) target.addAttachments([quote]);
+                            else store.set(attachQuoteAtom, quote);
                             continue;
                         }
                     } catch {
@@ -605,7 +625,8 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 }
                 const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryID, data.id);
                 if (item && item.isAnnotation() && isValidAnnotationType(item.annotationType)) {
-                    await addItemToCurrentMessageItems(item);
+                    if (target) target.addItem(item);
+                    else await addItemToCurrentMessageItems(item);
                 }
             }
             return;
@@ -619,6 +640,10 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 return;
             }
 
+            if (target) {
+                target.attachFiles(files.map(file => file.path));
+                return;
+            }
             // Shareable action files (.beaveraction) are imported as actions,
             // not attached as message files. Any other dropped files continue
             // through the external-file attach path below.
@@ -643,7 +668,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
             onDragOver={handleDragOver}
             onDragEnter={handleDragEnter}
             onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
+            onDrop={target ? e => void target.trackPending(() => handleDrop(e)) : handleDrop}
             className="relative"
             style={{ width: '100%' }}
         >
@@ -686,7 +711,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                             : dragType === 'annotation'
                             ? `Drop here to add ${dragCount} annotation${dragCount !== 1 ? 's' : ''}`
                             : dragType === 'collection'
-                            ? `Drop here to filter by ${dragCount} collection${dragCount !== 1 ? 's' : ''}`
+                            ? `Drop here to ${target ? 'add' : 'filter by'} ${dragCount} collection${dragCount !== 1 ? 's' : ''}`
                             : dragType === 'view'
                             ? (dragCount === 1 && draggedView
                                 ? `Drop here to add ${draggedView.name}`

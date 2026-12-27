@@ -1,9 +1,10 @@
+import { ProjectHistory } from '../projects/ProjectHistory';
 import React, { useState, useEffect } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { useAtomValue, useStore } from 'jotai';
 import DraftGroup from './DraftGroup';
-import { chatDraftsAtom } from '../../atoms/threadList';
+import { chatDraftsAtom, projectsAtom, projectsFailedAtom } from '../../atoms/threadList';
 import { currentThreadIdAtom, type ThreadData } from '../../atoms/threads';
 import type { ThreadHistory } from '../../hooks/useThreadHistory';
 import type { TableListEntry } from '../../../src/services/artifacts/tableLibrary';
@@ -80,6 +81,8 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
 }) => {
     const store = useStore();
     const drafts = useAtomValue(chatDraftsAtom);
+    const projects = useAtomValue(projectsAtom);
+    const projectsFailed = useAtomValue(projectsFailedAtom);
     const query = history.searchQuery.trim();
     const [matches, setMatches] = useState<Set<string>>();
     const user = drafts[0]?.userId;
@@ -128,7 +131,8 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
         />
     ));
 
-    const chatRow = (thread: ThreadData) => (
+    // A pinned or active chat can also appear inside its open project.
+    const renderChat = (thread: ThreadData, rowId: string) => (
         <ChatHistoryRow
             key={thread.id}
             thread={thread}
@@ -140,7 +144,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             inWindow={inWindow}
             isForeign={isForeign?.(thread) ?? false}
             renameField={renameField}
-            renaming={editingThreadId === thread.id}
+            renaming={editingThreadId === rowId}
             onSelect={t => {
                 // Even if history failed, the session may now show its
                 // existing runs or a retry prompt. A declined load stays here.
@@ -149,12 +153,15 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
                 });
             }}
             onTogglePin={history.togglePin}
-            onStartRename={t => setEditingThreadId(t.id)}
+            onStartRename={() => setEditingThreadId(rowId)}
             onRename={(t, name) => { setEditingThreadId(null); void history.renameThread(t.id, name); }}
             onCancelRename={() => setEditingThreadId(null)}
             onDelete={t => { void history.deleteThread(t.id); }}
         />
     );
+
+    const chatRow = (thread: ThreadData) => renderChat(thread, thread.id);
+    const projectRow = (thread: ThreadData) => renderChat(thread, `project:${thread.id}`);
 
     // What the list shows: browsing tables, or a search's or filter's
     // results, where matching tables come before the chats.
@@ -179,7 +186,8 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     const firstMessages = showChatDrafts ? drafts.filter(({ id, threadId, preview }) =>
         threadId === null && (!query || matches?.has(id) || preview.toLowerCase().includes(query.toLowerCase()))) : [];
     // Pinned chats come from every known chat, not only this view's page.
-    const hasRows = groups.length > 0 || pinnedThreads.length > 0;
+    const showProjects = history.showPinnedGroup && !query && (projects.length > 0 || projectsFailed);
+    const hasRows = groups.length > 0 || pinnedThreads.length > 0 || showProjects;
     // Tables match as the user types; chats once the search settles. Until
     // then no chat result is "not found".
     const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');
@@ -217,6 +225,13 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             {showChats && (
                 <>
                     {pinnedThreads.length > 0 && group('Pinned', 'Pinned chats', pinnedThreads.map(chatRow))}
+                    {showProjects && group('Projects', 'Projects', <>
+                        {projectsFailed && <Button variant="ghost-secondary" onClick={() => void Zotero.Beaver.threads.loadProjects(true)}>
+                            Retry loading projects
+                        </Button>}
+                        {projects.map(project => <ProjectHistory key={project.id} project={project}
+                            history={history} chatRow={projectRow} onOpened={onChatOpened} />)}
+                    </>)}
                     {combined ? (
                         groups.length > 0 && group(kindHeading('chats'), 'Matching chats', groups.flatMap(g => g.threads).map(chatRow))
                     ) : groups.map((dateGroup, index) => group(

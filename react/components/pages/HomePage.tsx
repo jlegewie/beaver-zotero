@@ -81,16 +81,14 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                         {isCreditsFirstRun ? 'Welcome! Where should we start?' : 'How can I help you?'}
                     </div>
 
-                    {/* Input area, with at most one tray tucked under it. The
-                        table notice and a feature-credit setup card take
-                        precedence over the actions tray. */}
+                    {/* Keep project selection visible even while a notice replaces actions. */}
                     <div className="home-composer-dock">
                         <DragDropWrapper>
                             <InputArea inputRef={inputRef} verticalPosition="below" hideTablePlusToolsNotice hideScanOcrNotice />
                         </DragDropWrapper>
                         {showTableNotice && <TablePlusToolsNotice placement="tray" />}
                         {setupOnScreen && <FeatureCreditsCard />}
-                        {showActionsTray && !allLibrariesExcluded && !showTableNotice && !setupOnScreen && <HomeActionsTray />}
+                        <HomeActionsTray showActions={showActionsTray && !allLibrariesExcluded && !showTableNotice && !setupOnScreen} />
                     </div>
 
                     {/* Action launcher — one button per home-screen action,

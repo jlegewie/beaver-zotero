@@ -63,7 +63,7 @@ vi.mock('../../../react/components/preferences/BillingSection', () => ({ formatP
 vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    return { AlertIcon: NullIcon, Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
+    return { Folder02Icon: NullIcon, Folder03Icon: NullIcon, SettingsIcon: NullIcon, AlertIcon: NullIcon, Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
         DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon,
         BubbleChatQuestionIcon: NullIcon, LibraryIcon: NullIcon, LinkIcon: NullIcon, PictureInPictureIcon: NullIcon };
 });
@@ -76,7 +76,7 @@ import WindowNav from '../../../react/components/window/WindowNav';
 
 import { createStore } from 'jotai';
 import { runActivityAtom, unseenChatsAtom } from '../../../react/atoms/runActivity';
-import { storedChatDraftsAtom } from '../../../react/atoms/threadList';
+import { projectsAtom, threadViewsAtom, threadEntitiesAtom, storedChatDraftsAtom } from '../../../react/atoms/threadList';
 
 /** The chats with a response going. */
 const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, threadIds.map((threadId, i) => ({
@@ -144,6 +144,57 @@ it('marks the new chat drafts heading once for multiple drafts', () => {
     expect(group.querySelector('.beaver-window-nav-group-label .thread-draft-icon')).not.toBeNull();
 });
 
+const projects = ['Greenhouse', 'Ocean'].map(name => ({
+    id: name.toLowerCase(), data: { name, version: 1, description: null, attachments: [] },
+}));
+
+it('expands a project between pinned and recent chats and loads its own page', () => {
+    const loadThreadPage = vi.fn();
+    Zotero.Beaver = { threads: { retainView: () => () => {}, loadThreadPage } } as any;
+    mocks.history = makeHistory({ viewKey: 'base', showPinnedGroup: true, pinnedThreads: [{ ...thread, id: 'pin', name: 'Pinned' }] });
+    mocks.store.set(projectsAtom, projects);
+    mocks.store.set(threadViewsAtom, new Map([['base|project:ocean', { status: 'ready', ids: ['child'] }]]));
+    mocks.store.set(threadEntitiesAtom, new Map([['child', { ...thread, id: 'child', name: 'Waves', projectId: 'ocean' }]]));
+    render();
+    const folder = container.querySelector<HTMLButtonElement>('[data-project-id="ocean"] button')!;
+    expect(Array.from(container.querySelectorAll('section')).map(s => s.getAttribute('aria-label')))
+        .toEqual(['Pinned chats', 'Projects', 'Today chats']);
+    expect(folder.getAttribute('aria-expanded')).toBe('false');
+    expect(loadThreadPage).not.toHaveBeenCalled();
+    act(() => folder.click());
+    expect(loadThreadPage).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'ocean' }));
+    expect(folder.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-thread-id="child"]')?.textContent).toContain('Waves');
+    act(() => folder.click());
+    expect(container.querySelector('[data-thread-id="child"]')).toBeNull();
+});
+
+it('changes a filed chat from the hover submenu and keeps its current project read-only', () => {
+    const moveThread = vi.fn();
+    Zotero.Beaver = { threads: { moveThread } } as any;
+    mocks.history = makeHistory({ groups: [{ label: 'Today', threads: [{ ...thread, projectId: 'ocean' }] }] });
+    mocks.store.set(projectsAtom, projects);
+    render();
+    rightClick(rowButton(), 80, 60);
+    const change = menu()!.querySelector<HTMLElement>('[aria-label="Change project"]')!;
+    act(() => { change.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    const submenu = container.querySelector<HTMLElement>('[role="menu"][aria-label="Change project"]')!;
+    expect(submenu.textContent).toContain('CurrentOcean');
+    const choices = Array.from(submenu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(choices.map(c => c.getAttribute('aria-label'))).toEqual(['Greenhouse', 'New Project', 'Remove from Project']);
+    act(() => choices[0].click());
+    expect(moveThread).toHaveBeenCalledWith(thread.id, 'greenhouse');
+});
+
+it('keeps removal accessible while Change project is disabled for the only project', () => {
+    mocks.history = makeHistory({ groups: [{ label: 'Today', threads: [{ ...thread, projectId: 'ocean' }] }] });
+    mocks.store.set(projectsAtom, projects.slice(1));
+    render();
+    act(() => menuButton().click());
+    expect(menu()!.querySelector('[aria-label="Change project"]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(menu()!.querySelector('[aria-label="Remove from Project"]')).not.toBeNull();
+});
+
 describe('thread row menu', () => {
     it('opens the row menu at the pointer on right-click, suppressing the native menu', () => {
         render();
@@ -158,7 +209,7 @@ describe('thread row menu', () => {
         expect(menu()!.style.top).toBe('240px');
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
         // In the separate window there is no "Open in Beaver window".
-        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Move to Project', 'Copy link to chat', 'Delete chat…']);
         expect(row().classList.contains('history-row-menu-open')).toBe(true);
     });
 
@@ -382,7 +433,7 @@ describe('chats that need the user, and chats responding', () => {
         expect(row().querySelectorAll('button')).toHaveLength(2);
         rightClick(rowButton(), 120, 240);
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
-        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Move to Project', 'Copy link to chat', 'Delete chat…']);
     });
 });
 
@@ -427,6 +478,21 @@ describe('renaming a chat', () => {
         });
     };
     const rerender = () => act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+
+    it('renames only the selected copy of a pinned project chat', () => {
+        Zotero.Beaver = { threads: { retainView: () => () => {}, loadThreadPage: vi.fn() } } as any;
+        const pinned = { ...thread, projectId: 'ocean', isPinned: true };
+        mocks.history = makeHistory({ viewKey: 'base', showPinnedGroup: true, pinnedThreads: [pinned], groups: [] });
+        mocks.store.set(projectsAtom, projects);
+        mocks.store.set(threadViewsAtom, new Map([['base|project:ocean', { status: 'ready', ids: [thread.id] }]]));
+        mocks.store.set(threadEntitiesAtom, new Map([[thread.id, pinned]]));
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('[data-project-id="ocean"] button')!.click());
+        expect(container.querySelectorAll('[data-thread-id="thread-1"]')).toHaveLength(2);
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        expect(container.querySelectorAll('.history-row-rename')).toHaveLength(1);
+        expect(row().contains(renameInput())).toBe(true);
+    });
 
     it('keeps what was typed when the row moves to another group while it is renamed', async () => {
         setRunning('thread-1');

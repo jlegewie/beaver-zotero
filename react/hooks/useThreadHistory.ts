@@ -8,6 +8,7 @@ import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { showAllThreadInstancesAtom } from '../atoms/ui';
 import { ThreadData, loadThreadAtom } from '../atoms/threads';
 import {
+    projectsAtom,
     threadEntitiesAtom,
     threadViewsAtom,
     threadViewKey,
@@ -105,6 +106,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const showAllInstances = useAtomValue(showAllThreadInstancesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
+    const projects = useAtomValue(projectsAtom);
     const entities = useAtomValue(threadEntitiesAtom);
     const views = useAtomValue(threadViewsAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
@@ -169,6 +171,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     const showPinnedGroup = !activeQuery && !filter;
     useEffect(() => {
         if (!user || enabled !== true || !showPinnedGroup) return;
+        void Zotero.Beaver.threads.loadProjects();
         loadPinned({ key: viewKey, scope });
     }, [user, enabled, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
 
@@ -241,9 +244,16 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     // from a search), so every active chat has a row.
     const groups = useMemo(() => {
         if (!showPinnedGroup) return groupThreadsByDate(visibleRows);
-        const rows = withActiveChats(visibleRows, [...attention.needsInput, ...attention.responding]);
-        return groupThreadsByDate(rows.filter(t => !t.isPinned));
-    }, [showPinnedGroup, visibleRows, attention]);
+        const folders = new Set(projects.map(p => p.id));
+        const recent = visibleRows.filter(t => !t.projectId || !folders.has(t.projectId));
+        // A collapsed folder must not hide a pending question or a new reply.
+        const active = [...attention.needsInput, ...attention.responding];
+        for (const id of attention.attentionIds) {
+            const thread = entities.get(id);
+            if (thread?.projectId && !active.some(t => t.id === id)) active.push(thread);
+        }
+        return groupThreadsByDate(withActiveChats(recent, active).filter(t => !t.isPinned));
+    }, [showPinnedGroup, visibleRows, attention, projects, entities]);
 
     const { selectThread, togglePin, deleteThread, isPinPending: isPinPendingFor } = useChatRowActions(viewKey);
 

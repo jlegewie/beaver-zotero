@@ -5,7 +5,9 @@ import {
     isThreadAgentMismatch,
     PIN_RECONCILE_TIMEOUT_MS,
 } from "@beaver/agent-core/transport/threadService";
-import type { ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
+import { copyIn } from "../agentRuns/copyIn";
+import { assertProjectAccess } from "./projectAccess";
+import type { Project, ProjectDataV1, ProjectPatch, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { logger } from "@beaver/agent-core/platform/logger";
 import { isThreadNotFound } from "@beaver/agent-core/types/apiErrors";
 import {
@@ -30,6 +32,7 @@ export type {
     ThreadListViewState,
 } from "./types";
 interface LoadPageParams {
+    projectId?: string;
     key: string;
     query: string;
     scope?: ZoteroInstanceRef;
@@ -37,6 +40,8 @@ interface LoadPageParams {
     force?: boolean;
 }
 export interface ThreadRepositorySnapshot {
+    projects: readonly Project[];
+    projectsFailed: boolean;
     revision: number;
     entities: Map<string, ThreadData>;
     views: Map<string, ThreadListViewState>;
@@ -172,9 +177,15 @@ export class ThreadRepository {
             import("@beaver/agent-core/transport/threadService").ThreadModel
         >
     >();
+    private projects: readonly Project[] = [];
+    private projectsFailed = false;
+    private projectsLoadedAt = 0;
+    private projectsVersion = 0;
+    private loadingProjects = false;
     private revision = 0;
     private invalidationSeq = 0;
     private accountGeneration: number | undefined;
+    private deletedProjects = new Set<string>();
     private tombstones = new Set<string>();
     private changedAt = new Map<string, number>();
     private mutationTails = new Map<string, Promise<unknown>>();
@@ -218,6 +229,8 @@ export class ThreadRepository {
     getSnapshot(): ThreadRepositorySnapshot {
         return {
             revision: this.revision,
+            projects: this.projects,
+            projectsFailed: this.projectsFailed,
             entities: new Map(
                 [...this.entities].map(([id, value]) => [id, { ...value }]),
             ),
@@ -292,6 +305,7 @@ export class ThreadRepository {
             const entry = existing
                 ? { ...thread, isPinned: existing.isPinned }
                 : { ...thread };
+            if (entry.projectId && this.deletedProjects.has(entry.projectId)) entry.projectId = null;
             if (!entry.awaitingInput && (this.awaitingSetHere.get(thread.id) ?? 0) > Date.now()) {
                 entry.awaitingInput = entities.get(thread.id)?.awaitingInput ?? null;
             }
@@ -445,6 +459,7 @@ export class ThreadRepository {
         }
     }
     async loadThreadPage({
+        projectId,
         key,
         query,
         scope,
@@ -471,15 +486,17 @@ export class ThreadRepository {
                           null,
                           scope,
                           includeOtherCount,
+                          projectId,
                       );
                 const rows = response.data.map(threadModelToThreadData);
                 for (const row of rows) if (this.listedHere.has(row.id)) this.listedByServer.add(row.id);
-                const gone = query ? [] : this.awaitingNotReturned(rows, response.has_more, scope);
+                const gone = query || projectId ? [] : this.awaitingNotReturned(rows, response.has_more, scope);
                 this.upsertThreads({ threads: [...rows, ...gone], stamp });
                 const ids = rows.map((t) => t.id);
                 return (v) => ({
                     ...v,
-                    ids: query ? ids : mergeIds(ids, [...this.listedHere]),
+                    ids: query ? ids : mergeIds(ids, [...this.listedHere].filter(id =>
+                        !projectId || this.entities.get(id)?.projectId === projectId)),
                     cursor: response.next_cursor,
                     hasMore: response.has_more,
                     otherInstanceCount:
@@ -523,11 +540,13 @@ export class ThreadRepository {
             .map((thread) => ({ ...thread, awaitingInput: null, updatedAt: new Date(served(thread)).toISOString() }));
     }
     async loadMoreThreads({
+        projectId,
         key,
         query,
         scope,
     }: {
         key: string;
+        projectId?: string;
         query: string;
         scope?: ZoteroInstanceRef;
     }) {
@@ -550,6 +569,8 @@ export class ThreadRepository {
                           THREAD_PAGE_SIZE,
                           view.cursor,
                           scope,
+                          false,
+                          projectId,
                       );
                 const rows = response.data.map(threadModelToThreadData);
                 for (const row of rows) if (this.listedHere.has(row.id)) this.listedByServer.add(row.id);
@@ -767,9 +788,13 @@ export class ThreadRepository {
         this.touchedAt.clear();
         this.revision++;
         this.tombstones.clear();
+        this.deletedProjects.clear();
         this.changedAt.clear();
         this.mutationTails.clear();
-        this.change({ generation: this.generation + 1, entities: new Map(), views: new Map(), pins: new Map() });
+        this.projectsLoadedAt = 0;
+        this.projectsVersion++;
+        this.loadingProjects = false;
+        this.change({ projects: [], projectsFailed: false, generation: this.generation + 1, entities: new Map(), views: new Map(), pins: new Map() });
         this.inFlight.clear();
         this.retryAfter.clear();
     }
@@ -814,7 +839,7 @@ export class ThreadRepository {
      * window finds it before a list load brings it. The next load replaces the
      * entry with the server's.
      */
-    rememberNewChat(id: string, name: string | null): void {
+    rememberNewChat(id: string, name: string | null, projectId?: string | null): void {
         if (this.tombstones.has(id)) return;
         this.listedHere.add(id);
         const now = new Date().toISOString();
@@ -823,6 +848,7 @@ export class ThreadRepository {
             threads: [{
                 id,
                 name: name ?? "",
+                projectId: projectId ?? null,
                 createdAt: now,
                 updatedAt: now,
                 zoteroUserId: instance?.zoteroUserId ?? null,
@@ -835,7 +861,9 @@ export class ThreadRepository {
         });
         const views = new Map(this.views);
         for (const [key, view] of this.views) {
-            if (isPlainView(key)) views.set(key, { ...view, ids: mergeIds(view.ids, [id]) });
+            if (isPlainView(key) || (projectId && key.endsWith(`|project:${projectId}`))) {
+                views.set(key, { ...view, ids: mergeIds(view.ids, [id]) });
+            }
         }
         this.change({ views });
     }
@@ -931,6 +959,7 @@ export class ThreadRepository {
                 const current = this.entities.get(id);
                 return {
                     ...row,
+                    project_id: current ? current.projectId : row.project_id,
                     name: current?.name ?? row.name,
                     starred: current?.isPinned ?? row.starred,
                 };
@@ -945,6 +974,74 @@ export class ThreadRepository {
         this.metadataLoads.set(id, request);
         return request;
     }
+    async loadProjects(force = false): Promise<void> {
+        if (this.loadingProjects || (!force && Date.now() - this.projectsLoadedAt < THREAD_VIEW_TTL)) return;
+        const generation = this.generation;
+        const version = this.projectsVersion;
+        this.loadingProjects = true;
+        try {
+            const rows = await threadService.getProjects();
+            if (!this.owns(generation) || version !== this.projectsVersion) return;
+            this.projectsLoadedAt = Date.now();
+            const projects = rows.filter(p => p.data.version === 1);
+            projects.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+            this.change({ projects, projectsFailed: false });
+        } catch {
+            if (this.owns(generation) && version === this.projectsVersion) this.change({ projectsFailed: true });
+        } finally {
+            if (this.owns(generation)) {
+                this.loadingProjects = false;
+                if (version !== this.projectsVersion) void this.loadProjects(true);
+            }
+        }
+    }
+
+    async saveProject(...[id, input]: [null, ProjectDataV1] | [string, ProjectPatch]): Promise<Project> {
+        const generation = this.generation;
+        const data = copyIn(input);
+        let saved: Project;
+        try {
+            saved = await threadService.saveProject(id, data, () => assertProjectAccess(data.attachments ?? []));
+        } catch (error) {
+            if (id && this.owns(generation)) void this.loadProjects(true);
+            throw error;
+        }
+        if (!this.owns(generation)) throw new Error("Account changed");
+        if (this.deletedProjects.has(saved.id)) throw new Error("Project was deleted");
+        this.projectsVersion++;
+        this.change({ projectsFailed: false, projects: [saved, ...this.projects.filter(p => p.id !== saved.id)] });
+        return saved;
+    }
+
+    async deleteProject(id: string): Promise<void> {
+        const generation = this.generation;
+        await threadService.deleteProject(id);
+        if (!this.owns(generation)) return;
+        this.projectsVersion++;
+        this.deletedProjects.add(id);
+        const entities = new Map(this.entities);
+        for (const [key, chat] of entities) {
+            if (chat.projectId !== id) continue;
+            entities.set(key, { ...chat, projectId: null });
+            this.changedAt.set(key, ++this.revision);
+        }
+        this.change({ entities, projects: this.projects.filter(p => p.id !== id) });
+        this.invalidateViews();
+    }
+
+    moveThread(id: string, projectId: string | null): Promise<void> {
+        return this.mutate(id, async () => {
+            const stamp = this.stamp();
+            const row = await threadService.moveThread(id, projectId);
+            if (!this.owns(stamp.generation)) return;
+            this.upsertThreads({ threads: [threadModelToThreadData(row)], stamp });
+            if (!row.project_id || !this.deletedProjects.has(row.project_id)) {
+                this.patchThread(id, { projectId: row.project_id ?? null });
+            }
+            this.invalidateViews();
+        });
+    }
+
     renameThread(id: string, name: string): Promise<void> {
         return this.mutate(id, async () => {
             const stamp = this.stamp();

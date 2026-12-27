@@ -5,7 +5,7 @@ import type { ChatDraft } from "../../src/services/threads/chatDrafts";
 import { chatDraftsAtom } from "./threadList";
 import { parkComposer, prepareDraft, replyDraft, restoreChatDraftAtom } from "./chatDrafts";
 import { takeUnsentMessageAtom } from "./unsentMessages";
-import { canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
+import { draftProjectIdAtom, canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
@@ -263,6 +263,7 @@ export const newThreadAtom = atom(
         options?: {
             /** The initiating window, or null for a headless request. */
             window?: Window | null;
+            projectId?: string;
             skipAutoPopulate?: boolean;
             /** Resume a saved first message in a new chat. */
             resumeDraft?: ChatDraft;
@@ -336,6 +337,7 @@ export const newThreadAtom = atom(
             resetThreadSelectorCaches();
             if (!options?.preserveDraft) set(clearComposerAtom);
             else set(currentMessageQuotesAtom, []);
+            if (options?.projectId) set(draftProjectIdAtom, options.projectId);
             set(resetMessageUIStateAtom);
             set(clearExternalReferenceCacheAtom);
             // Update message items from Zotero selection or reader

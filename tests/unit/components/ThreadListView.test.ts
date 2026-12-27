@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     views: { views: true },
     user: {},
     drafts: {},
+    projects: {},
     draftIds: {},
     deleted: {},
     setDeleted: vi.fn(),
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('jotai', () => ({
     useAtomValue: (atom: unknown) => {
         if (atom === mocks.user) return { id: 'user' };
+        if (atom === mocks.projects) return [];
         if (atom === mocks.drafts) return mocks.records;
         if (atom === mocks.draftIds) return new Set(mocks.records.map(r => r.threadId));
         return atom === mocks.views ? new Map() : null;
@@ -35,9 +37,11 @@ vi.mock('jotai', () => ({
     useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : atom === mocks.deleted ? mocks.setDeleted : vi.fn(),
     useStore: () => ({ get: () => mocks.current, set: mocks.openDraft }),
 }));
+vi.mock('../../../react/utils/popupMessageUtils', () => ({ addPopupMessageAtom: {} }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
 vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {}, newThreadAtom: {} }));
-vi.mock('../../../react/atoms/threadList', () => ({ chatDraftsAtom: mocks.drafts, deletedDraftsAtom: mocks.deleted, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
+vi.mock('../../../react/atoms/messageComposition', () => ({ draftProjectIdAtom: {} }));
+vi.mock('../../../react/atoms/threadList', () => ({ projectsAtom: mocks.projects, projectsFailedAtom: {}, projectEditorAtom: {}, chatDraftsAtom: mocks.drafts, deletedDraftsAtom: mocks.deleted, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: mocks.user }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
 vi.mock('../../../src/utils/zoteroDataLoading', () => ({

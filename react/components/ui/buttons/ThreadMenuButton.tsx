@@ -1,3 +1,5 @@
+import { useProjectMenu } from '../../projects/ProjectMenus';
+import { threadEntitiesAtom } from '../../../atoms/threadList';
 import { citationMapAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { allRunsAtom, runsCountAtom, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
@@ -68,6 +70,8 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     const surfaceWindow = useSurfaceWindow();
     const [, forceUpdate] = useState({});
     const threadId = useAtomValue(currentThreadIdAtom);
+    const entities = useAtomValue(threadEntitiesAtom);
+    const projectMenu = useProjectMenu(threadId, threadId ? entities.get(threadId)?.projectId : null);
     // Derived from the thread store, so this entry cannot disagree with the
     // chat lists. `null` means the open chat is not in the store yet — a
     // zotero://beaver deep link, or a chat created in this session — which is
@@ -334,6 +338,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                     </span>
                 ) : undefined,
             },
+            ...projectMenu(),
             menuDivider('thread-actions-divider'),
             {
                 label: 'Find in chat',

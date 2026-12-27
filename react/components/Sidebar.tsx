@@ -1,3 +1,5 @@
+import { ChatProject } from './projects/ProjectMenus';
+import { ProjectEditor } from './projects/ProjectEditor';
 import React, { useCallback, useRef, useState, type ReactNode } from 'react';
 import InputArea from "./input/InputArea"
 import AskUserQuestionPanel from "./input/AskUserQuestionPanel"
@@ -414,6 +416,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
 
                 {/* Header */}
                 {header}
+                {isThreadView && currentThreadId && !isThreadListView && <ChatProject threadId={currentThreadId} />}
 
                 {/* Content area - relative container for overlay positioning */}
                 <div className="flex-1 min-h-0 display-flex flex-col relative overflow-hidden">
@@ -510,6 +513,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                     )}
                 </div>
 
+                <ProjectEditor />
                 <DraftStatus />
 
                 {/* Credit info bar - always visible at bottom. In a chat, a failing
