@@ -3860,9 +3860,9 @@
     justify-content: flex-end;
 }
 
-/* The first span wraps the action button. Keep it shrinkable when the
- * tooltip or menu renders another sibling after it. */
-.beaver-root .home-actions-tray > span:first-of-type {
+/* Keep the width cap and padding offsets on the same tray item while
+ * the menu button mounts and removes its tooltip. */
+.beaver-root .home-actions-tray-menu {
     min-width: 0;
     max-width: min(calc(100% + 6px), 18rem);
     margin: -3px -6px -3px 0;

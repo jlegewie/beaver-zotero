@@ -9,7 +9,18 @@ import { HomeActionButtons } from '@beaver/agent-ui/chat/HomeActionButtons';
 import { renderContentWithSlashPills } from '@beaver/agent-ui/chat/slashCommandRendering';
 import { AddSourcesButton, ComposerControls, SendButton, StopButton } from '@beaver/agent-ui/composer/ComposerControls';
 import { SettingsRow } from '@beaver/agent-ui/primitives/SettingsElements';
-import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
+import HomeActionsTray from '../../../react/components/HomeActionsTray';
+
+vi.mock('../../../react/atoms/actions', async () => {
+    const { atom } = await import('jotai');
+    return { actionGroupsAtom: atom([{ id: 'items', label: 'A long selection', actions: [] }]) };
+});
+vi.mock('../../../react/components/projects/ProjectMenus', () => ({
+    ProjectPicker: () => h('button', { className: 'project-picker' }),
+}));
+vi.mock('../../../react/hooks/useActionRunner', () => ({ useActionRunner: () => ({}) }));
+vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
+vi.mock('../../../react/ui/openPreferencesWindow', () => ({ openPreferencesWindow: vi.fn() }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -50,20 +61,34 @@ it('keeps the button variant sizing ahead of Zotero utilities across window type
     expect(getComputedStyle(button).gap).toBe('6px');
 });
 
-it('keeps the home action label constrained while its tooltip is visible', () => {
+it('keeps the same two tray items and sizing when the action tooltip appears', () => {
     container.className = 'beaver-root';
-    render(h('div', { className: 'home-actions-tray' },
-        h('button', { className: 'project-picker' }),
-        h(MenuButton, { menuItems: [], buttonLabel: 'A long selection', tooltipContent: 'Actions' })));
+    render(h(HomeActionsTray, { showActions: true }));
     container.appendChild(document.createElement('style')).textContent = readFileSync('addon/content/styles/beaver.css', 'utf8');
-    const button = container.querySelector('button:not(.project-picker)')!;
-    const anchor = button.parentElement!;
-    const maxWidth = getComputedStyle(anchor).maxWidth;
-    expect(parseFloat(getComputedStyle(anchor).minWidth)).toBe(0);
+    const tray = container.querySelector('.home-actions-tray')!;
+    const button = tray.querySelector('button:not(.project-picker)')!;
+    const slot = tray.lastElementChild!;
+    const checkLayout = () => {
+        expect(tray.children).toHaveLength(2);
+        expect(tray.lastElementChild).toBe(slot);
+        expect(slot.contains(button)).toBe(true);
+        const style = getComputedStyle(slot);
+        expect(style.display).toBe('grid');
+        expect(style.gridTemplateColumns).toBe('minmax(0, 1fr)');
+        expect(parseFloat(style.minWidth)).toBe(0);
+        expect(style.maxWidth).toContain('18rem');
+        expect(style.marginTop).toBe('-3px');
+        expect(style.marginBottom).toBe('-3px');
+        expect(parseFloat(getComputedStyle(button).minWidth)).toBe(0);
+        expect(getComputedStyle(button).maxWidth).toBe('100%');
+    };
+    checkLayout();
     act(() => { button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
-    expect(container.querySelector('[role="tooltip"]')).not.toBeNull();
-    expect(parseFloat(getComputedStyle(anchor).minWidth)).toBe(0);
-    expect(getComputedStyle(anchor).maxWidth).toBe(maxWidth);
+    expect(tray.querySelector('[role="tooltip"]')).not.toBeNull();
+    checkLayout();
+    act(() => { button.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+    expect(tray.querySelector('[role="tooltip"]')).toBeNull();
+    checkLayout();
 });
 
 it('opens the picker without submitting and switches Send to Stop without host controls', () => {
