@@ -43,37 +43,40 @@ const HomeActionsTray: React.FC<{ showActions: boolean }> = ({ showActions }) =>
     return (
         <div className="home-tray is-line home-actions-tray">
             <ProjectPicker />
+            {/* Keep the grid inline so the tooltip anchor can shrink even with a cached stylesheet. */}
             {shown && (
-                <MenuButton
-                    variant="ghost-secondary"
-                    className="home-actions-tray-button"
-                    ariaLabel={`Actions for ${shown.label}`}
-                    tooltipContent={`Actions for ${shown.subject ?? 'this selection'}`}
-                    maxWidth="280px"
-                    maxHeight="360px"
-                    menuItems={menuItems}
-                    align="end"
-                    header={
-                        <div className="home-actions-menu-header">
-                            <div className="home-actions-menu-header-lead">Actions for</div>
-                            <div className="home-actions-menu-header-name">
-                                {shown.iconInfo && (
-                                    <span className="scale-80 flex-shrink-0 display-flex items-center">
-                                        <GroupIcon info={shown.iconInfo} />
-                                    </span>
-                                )}
-                                <span className="truncate">{shown.label}</span>
+                <span className="home-actions-tray-menu" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)" }}>
+                    <MenuButton
+                        variant="ghost-secondary"
+                        className="home-actions-tray-button"
+                        ariaLabel={`Actions for ${shown.label}`}
+                        tooltipContent={`Actions for ${shown.subject ?? 'this selection'}`}
+                        maxWidth="280px"
+                        maxHeight="360px"
+                        menuItems={menuItems}
+                        align="end"
+                        header={
+                            <div className="home-actions-menu-header">
+                                <div className="home-actions-menu-header-lead">Actions for</div>
+                                <div className="home-actions-menu-header-name">
+                                    {shown.iconInfo && (
+                                        <span className="scale-80 flex-shrink-0 display-flex items-center">
+                                            <GroupIcon info={shown.iconInfo} />
+                                        </span>
+                                    )}
+                                    <span className="truncate">{shown.label}</span>
+                                </div>
                             </div>
-                        </div>
-                    }
-                    customContent={
-                        <>
-                            <Icon icon={ZapIcon} size={12} className="flex-shrink-0" />
-                            <span className="truncate">{shown.shortLabel ?? shown.label}</span>
-                            <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0 home-actions-tray-caret" />
-                        </>
-                    }
-                />
+                        }
+                        customContent={
+                            <>
+                                <Icon icon={ZapIcon} size={12} className="flex-shrink-0" />
+                                <span className="truncate">{shown.shortLabel ?? shown.label}</span>
+                                <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0 home-actions-tray-caret" />
+                            </>
+                        }
+                    />
+                </span>
             )}
         </div>
     );
