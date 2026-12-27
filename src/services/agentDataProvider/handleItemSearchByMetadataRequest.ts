@@ -225,8 +225,8 @@ export async function handleItemSearchByMetadataRequest(
     // Calculate offset for pagination (default 0, guard against negative values)
     const offset = Math.max(0, request.offset ?? 0);
 
-    // Per-library search limit. Deduplication runs before the page slice and
-    // agentItemFilter after it, so each search has to over-fetch to fill a page of
+    // Per-library search limit. Deduplication and eligibility filtering run
+    // before the page slice, so each search has to over-fetch to fill a page of
     // `limit` items at `offset`. Every library is searched with this budget before the
     // union is deduplicated and sliced — stopping early would both hide libraries and
     // rob deduplication of the copies it prefers.
@@ -360,9 +360,9 @@ export async function handleItemSearchByMetadataRequest(
 
     // Serialize items in parallel in bounded batches (with backfill on failures to ensure limit is reached)
     const targetLimit = request.limit > 0 ? request.limit : items.length;
-    const candidates = items.slice(offset).filter(item => agentItemFilter(item));
+    const candidates = items.filter(item => agentItemFilter(item)).slice(offset);
 
-    const resultItems = await serializeItemSearchRows(
+    const { items: resultItems, candidateIndexes } = await serializeItemSearchRows(
         candidates,
         targetLimit,
         ta,
@@ -389,11 +389,12 @@ export async function handleItemSearchByMetadataRequest(
 
     // A full page normally has a next page. A hard cap or a short page
     // after filtering can hide rows that pagination won't recover.
-    const incomplete = incompleteScope || failedLibraries > 0
+    const incomplete = incompleteScope || failedLibraries > 0 || candidateIndexes !== undefined
         || (truncated && (hasTerms || perLibraryLimit === MAX_ROWS_PER_LIBRARY || resultItems.length < targetLimit));
     const response: WSItemSearchByMetadataResponse = {
         type: 'item_search_by_metadata',
         ...(incomplete ? { incomplete: true } : {}),
+        ...(candidateIndexes?.length ? { item_offsets: candidateIndexes.map(index => offset + index) } : {}),
         ...(unresolvedCollections.length ? { unresolved_collections: unresolvedCollections } : {}),
         request_id: request.request_id,
         items: resultItems,

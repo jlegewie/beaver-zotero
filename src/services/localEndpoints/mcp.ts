@@ -880,7 +880,7 @@ async function handleSearchByMetadata(args: any): Promise<any> {
 
     return {
         has_more: hasMore,
-        next_offset: hasMore ? offset + limit : null,
+        next_offset: hasMore ? (response.item_offsets?.[limit] ?? offset + limit) : null,
         results: items.map((item) => formatSearchResultItem(item, false)),
         ...(response.incomplete ? { incomplete: true } : {}),
         ...(response.unresolved_collections ? { unresolved_collections: response.unresolved_collections } : {}),

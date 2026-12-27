@@ -870,8 +870,10 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
-    /** Part of the requested scope could not be searched or a cap may have hidden matches. */
+    /** Part of the scope could not be searched, a match could not be read, or a cap may have hidden matches. */
     incomplete?: boolean;
+    /** Absolute zero-based positions of items among eligible matches when serialization skipped rows. */
+    item_offsets?: number[];
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';

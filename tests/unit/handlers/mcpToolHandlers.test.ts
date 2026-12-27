@@ -873,6 +873,21 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(result.content[0].text).toContain('Search failed');
         });
 
+        it('resumes at the extra metadata result when a skipped row leaves a gap', async () => {
+            mockHandleItemSearchByMetadataRequest.mockResolvedValue({
+                type: 'item_search_by_metadata',
+                items: [makeSearchResultItem(), makeSearchResultItem()],
+                incomplete: true,
+                item_offsets: [4, 6],
+            });
+            const result = await callTool(endpoint, 'search_by_metadata', {
+                author_query: 'Smith', limit: 1, offset: 4,
+            });
+            expect(JSON.parse(result.content[0].text)).toMatchObject({
+                has_more: true, next_offset: 6, incomplete: true,
+            });
+        });
+
         it('handles has_more pagination correctly', async () => {
             const items = Array.from({ length: 4 }, () => makeSearchResultItem());
             mockHandleItemSearchByMetadataRequest.mockResolvedValue({

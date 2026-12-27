@@ -58,6 +58,8 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
 import { librariesFilterError, tagsFilterError } from '../../../src/services/agentDataProvider/utils';
 import { handleItemSearchByMetadataRequest } from '../../../src/services/agentDataProvider/handleItemSearchByMetadataRequest';
 import { deduplicateItems } from '../../../src/utils/zoteroUtils';
+import { agentItemFilter } from '../../../src/utils/agentItemSupport';
+import { serializeItem } from '../../../src/utils/zoteroSerializers';
 
 /** A regular, non-trashed item the handler will accept. */
 function searchHit(libraryID: number, n: number) {
@@ -98,6 +100,41 @@ beforeEach(() => {
 });
 
 describe('handleItemSearchByMetadataRequest library coverage', () => {
+    it('resumes at the first unreturned candidate after a skipped row and backfill', async () => {
+        matchCounts({ 3: 6 });
+        const request = {
+            event: 'item_search_by_metadata_request' as const,
+            request_id: 'resume',
+            title_query: 'trial',
+            limit: 2,
+        };
+        // The first candidate is ineligible, and the first eligible one is on an earlier page.
+        vi.mocked(agentItemFilter).mockReturnValueOnce(false);
+        vi.mocked(serializeItem).mockRejectedValueOnce(new Error('unreadable item'));
+        const page = await handleItemSearchByMetadataRequest({ ...request, offset: 1 });
+        expect(page.items.map(row => row.item.zotero_key)).toEqual(['L3K0003', 'L3K0004']);
+        expect(page.item_offsets).toEqual([2, 3]);
+        expect(page.incomplete).toBe(true);
+
+        vi.mocked(agentItemFilter).mockReturnValueOnce(false);
+        const next = await handleItemSearchByMetadataRequest({ ...request, offset: page.item_offsets![1] });
+        expect(next.items.map(row => row.item.zotero_key)).toEqual(['L3K0004', 'L3K0005']);
+        expect(next.item_offsets).toBeUndefined();
+    });
+
+    it.each([1, 2])('reports a skipped result even with %i candidate(s) for a one-item page', async count => {
+        matchCounts({ 3: count });
+        vi.mocked(serializeItem).mockRejectedValueOnce(new Error('unreadable item'));
+        const result = await handleItemSearchByMetadataRequest({
+            event: 'item_search_by_metadata_request',
+            request_id: 'unreadable',
+            title_query: 'trial',
+            limit: 1,
+        });
+        expect(result.items.map(row => row.item.zotero_key)).toEqual(count === 1 ? [] : ['L3K0001']);
+        expect(result.incomplete).toBe(true);
+    });
+
     it.each([{ title_terms: ['trial', 'maple'] }, { creator_terms: ['Ames', 'Lee'] }])(
         'deduplicates term matches across libraries before taking a page for %o', async terms => {
             matchCounts({ 3: 1, 1: 1 });

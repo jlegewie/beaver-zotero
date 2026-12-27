@@ -314,12 +314,13 @@ export async function handleItemQuickSearchRequest(
         // `total_count` and promises that offsets page a stable list, so a page
         // that comes back short is the honest outcome; the item that failed is
         // one that could not have been returned on any page.
-        items = await serializeItemSearchRows(
+        const pageResult = await serializeItemSearchRows(
             page.map(entry => entry.item),
             page.length,
             ta,
             'handleItemQuickSearchRequest',
         );
+        items = pageResult.items;
     } else {
         // The search loaded only what ranking compares; the compact row also
         // reads child items, and note or parent data for anything that is not
