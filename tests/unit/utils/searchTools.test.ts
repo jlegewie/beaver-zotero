@@ -123,12 +123,12 @@ describe("searchItemsByMetadata", () => {
         ['Atlas Volume II', 'Atlas Volume III, Part II', 'Atlas Volume Ⅱ'],
         ['ii trial', 'III trial', 'II trial'],
         ['Series B1', 'Series B12', 'Series Ｂ１'],
-        ['Ｂ１ study', 'AB1 study', 'B1 study'],
+        ['２B study', '12B study', '2B study'],
         ['Volume ６', 'Volume ６１', 'Volume 6'],
-        ['CO2 emissions', 'XCO2 emissions', 'CO<sub>2</sub> emissions'],
+        ['emissions of CO2', 'emissions of CO<sub>20</sub>', 'emissions of CO<sub>2</sub>'],
         ['微积分II', '微积分III', '微积分II入門'],
         ['卷6', '卷60', '卷６上'],
-        ['COVID19感染', 'ACOVID19感染', 'COVID19感染2020年'],
+        ['19感染', '119感染', 'COVID19感染2020年'],
     ])('checks the boundaries of %s before limiting results', async (query, other, target) => {
         const fixtures = [other, target].map((title, id) => ({ id, getField: () => title }));
         vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
@@ -168,9 +168,9 @@ describe("searchItemsByMetadata", () => {
         [['S'], 'The trader’s handbook', 'The trader’s handbook, Part S'],
         [['L'], "L'art", "L'art, Part L"],
         [['Volume', 'II'], 'Volume III', 'Volume Ⅱ'],
-        [['xiv'], 'XIVa', 'XIV'],
+        [['xiv'], 'XIVe', 'XIVa'],
         [['B1'], 'B12', 'Ｂ１'],
-        [['Ｂ１'], 'AB1', 'B₁'],
+        [['Ｂ１'], 'B１２', 'B₁'],
         [['6'], '第６０巻', '第６巻'],
         [['C'], 'ビタミン３Ｃ', 'ビタミンＣ３'],
         [['H1N1'], 'H1N12', 'H1N1'],
@@ -179,11 +179,25 @@ describe("searchItemsByMetadata", () => {
         [['B1'], 'B<sup>12</sup>', 'B<span class="nocase">1</span>'],
         [['微积分II'], '微积分III', '微积分II入門'],
         [['卷6'], '卷60', '卷６上'],
-        [['COVID19感染'], 'ACOVID19感染', 'COVID19感染2020年'],
+        [['19感染'], '119感染', 'COVID19感染2020年'],
     ] as const)('checks whole labels in %j before limiting candidates', async (terms, other, target) => {
         const fixtures = [other, target].map(title => ({ getField: () => title }));
         vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
         expect(await loadMetadataMatches([0, 1], { title_terms: [...terms], limit: 1 })).toEqual([fixtures[1]]);
+    });
+
+    it.each([
+        ['p53 mutations', 'TP53 mutations in carcinoma'],
+        ['A1c targets', 'HbA1c targets'],
+        ['CO2 emissions', 'XCO<sub>2</sub> emissions'],
+        ['Ｂ１ study', 'AB1 study'],
+        ['COVID19感染', 'ACOVID19感染'],
+        ['CD', 'CD8 T cells'],
+    ])('keeps Zotero matches for %s inside longer words', async (query, title) => {
+        const fixture = { getField: () => title };
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue([fixture] as any);
+        expect(await loadMetadataMatches([1], { title_query: query })).toEqual([fixture]);
+        expect(await loadMetadataMatches([1], { title_terms: query.split(' ') })).toEqual([fixture]);
     });
 
     it('checks the mapped title of a statute', async () => {
