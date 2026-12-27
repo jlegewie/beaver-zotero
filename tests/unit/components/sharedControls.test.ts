@@ -9,6 +9,7 @@ import { HomeActionButtons } from '@beaver/agent-ui/chat/HomeActionButtons';
 import { renderContentWithSlashPills } from '@beaver/agent-ui/chat/slashCommandRendering';
 import { AddSourcesButton, ComposerControls, SendButton, StopButton } from '@beaver/agent-ui/composer/ComposerControls';
 import { SettingsRow } from '@beaver/agent-ui/primitives/SettingsElements';
+import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -47,6 +48,22 @@ it('keeps the button variant sizing ahead of Zotero utilities across window type
     expect(getComputedStyle(button).fontSize).toBe('0.9rem');
     button.className = 'variant-surface-light import-row-pdf';
     expect(getComputedStyle(button).gap).toBe('6px');
+});
+
+it('keeps the home action label constrained while its tooltip is visible', () => {
+    container.className = 'beaver-root';
+    render(h('div', { className: 'home-actions-tray' },
+        h('button', { className: 'project-picker' }),
+        h(MenuButton, { menuItems: [], buttonLabel: 'A long selection', tooltipContent: 'Actions' })));
+    container.appendChild(document.createElement('style')).textContent = readFileSync('addon/content/styles/beaver.css', 'utf8');
+    const button = container.querySelector('button:not(.project-picker)')!;
+    const anchor = button.parentElement!;
+    const maxWidth = getComputedStyle(anchor).maxWidth;
+    expect(parseFloat(getComputedStyle(anchor).minWidth)).toBe(0);
+    act(() => { button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    expect(container.querySelector('[role="tooltip"]')).not.toBeNull();
+    expect(parseFloat(getComputedStyle(anchor).minWidth)).toBe(0);
+    expect(getComputedStyle(anchor).maxWidth).toBe(maxWidth);
 });
 
 it('opens the picker without submitting and switches Send to Stop without host controls', () => {

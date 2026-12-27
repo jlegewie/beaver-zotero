@@ -3860,11 +3860,9 @@
     justify-content: flex-end;
 }
 
-/* The button's tooltip wraps it in its own element (the menu and tooltip
- * render after it); both must be allowed to shrink for a long label to
- * truncate. The wrapper's negative margin keeps the caret where it would sit
- * without the button's hover padding. */
-.beaver-root .home-actions-tray > :last-child:not(.project-picker) {
+/* The first span wraps the action button. Keep it shrinkable when the
+ * tooltip or menu renders another sibling after it. */
+.beaver-root .home-actions-tray > span:first-of-type {
     min-width: 0;
     max-width: min(calc(100% + 6px), 18rem);
     margin: -3px -6px -3px 0;

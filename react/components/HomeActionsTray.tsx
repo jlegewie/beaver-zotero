@@ -45,7 +45,7 @@ const HomeActionsTray: React.FC<{ showActions: boolean }> = ({ showActions }) =>
             <ProjectPicker />
             {shown && (
                 <MenuButton
-                    variant="ghost"
+                    variant="ghost-secondary"
                     className="home-actions-tray-button"
                     ariaLabel={`Actions for ${shown.label}`}
                     tooltipContent={`Actions for ${shown.subject ?? 'this selection'}`}
