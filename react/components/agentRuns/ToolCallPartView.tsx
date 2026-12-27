@@ -525,7 +525,7 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         <div
             id={`tool-${part.tool_call_id}`}
             className={`
-                rounded-card flex flex-col min-w-0
+                rounded-card min-w-0
                 ${effectiveExpanded ? 'border-card' : 'border-transparent'}
                 ${hasExpandedResult ? 'mb-2' : ''}
             `}

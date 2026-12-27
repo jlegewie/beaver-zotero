@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from 'eslint';
-import { afterAll, describe, it } from 'vitest';
+import { ESLint, Linter, RuleTester } from 'eslint';
+import { afterAll, describe, expect, it } from 'vitest';
 // @ts-expect-error -- plain JS plugin, loaded by eslint.config.mjs
 import beaver from '../../../eslint-rules/index.mjs';
 
@@ -118,4 +118,37 @@ run('ime-keys', {
         { code: `<input onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (isImeKeyEvent(e.nativeEvent)) return; }} />;`, messageId: 'ime' },
         { code: `function onKeyDown(e: KeyboardEvent<HTMLInputElement>) { if (e.key !== 'Escape') return; close(); }`, messageId: 'ime' },
     ],
+});
+
+/** The bans in eslint.config.mjs, as they apply to a component. */
+describe("the class 'flex'", async () => {
+    const { rules } = await new ESLint().calculateConfigForFile('react/components/Sidebar.tsx');
+    const reports = (code: string) => new Linter().verify(code, {
+        files: ['**/*.tsx'],
+        languageOptions: { parser: tsParser, parserOptions: { ecmaFeatures: { jsx: true } } },
+        rules: { 'no-restricted-syntax': rules['no-restricted-syntax'] },
+    } as Linter.Config, 'component.tsx').filter((message) => message.message.includes("class 'flex'") || message.fatal);
+
+    it.each([
+        '<div className="flex" />;',
+        '<div className={`rounded-md flex ${open ? "mb-2" : ""}`} />;',
+        '<Card headerClassName="p-3 flex" />;',
+        `const container = ['flex flex-col-reverse gap-2', className].join(' ');`,
+        `const containerClassName = 'flex p-4';`,
+        `const rowClasses = ['flex', open && 'mb-2'].filter(Boolean).join(' ');`,
+        // eslint-disable-next-line no-restricted-syntax -- the mistake under test
+        'const container = `\n    gap-2\n    flex ${extra}\n`;',
+    ])('is reported in %s', (code) => {
+        expect(reports(code).map((message) => message.ruleId)).toEqual(['no-restricted-syntax']);
+    });
+
+    it.each([
+        '<div className="display-flex flex-col inline-flex flex-1" />;',
+        `<div style={{ display: single ? 'flex' : 'block' }} />;`,
+        `const hint = 'Items sit in a flex container.';`,
+        `const containerClassName = 'display-flex flex-col gap-2';`,
+        `const display = single ? 'flex' : 'block';`,
+    ])('is not reported in %s', (code) => {
+        expect(reports(code)).toEqual([]);
+    });
 });

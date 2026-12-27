@@ -100,11 +100,6 @@
       "count": 1
     }
   },
-  "react/components/PopupOverlayContainer.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "react/components/PreferencesWindow.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -115,30 +110,12 @@
       "count": 3
     }
   },
-  "react/components/agentRuns/ContextCompressionIndicator.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "react/components/agentRuns/EditNotePreview.tsx": {
     "@typescript-eslint/no-floating-promises": {
       "count": 3
     },
     "beaver/sync-item-lookup": {
       "count": 4
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "react/components/agentRuns/RunErrorDisplay.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "react/components/agentRuns/RunStatusIndicator.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "react/components/agentRuns/ScreenReaderRunAnnouncer.tsx": {
@@ -151,16 +128,6 @@
       "count": 1
     }
   },
-  "react/components/agentRuns/TableToolCallView.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "react/components/agentRuns/ThinkingPartView.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "react/components/agentRuns/ThreadView.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 6
@@ -168,9 +135,6 @@
   },
   "react/components/agentRuns/ToolCallPartView.tsx": {
     "@typescript-eslint/no-floating-promises": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
       "count": 1
     },
     "react-hooks/exhaustive-deps": {
@@ -414,11 +378,6 @@
       "count": 1
     }
   },
-  "react/components/ui/popup/FloatingPopupContainer.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "react/components/ui/popup/ReaderTipContent.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -529,9 +488,6 @@
     },
     "beaver/sync-item-lookup": {
       "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 2
     }
   },
   "react/host/zotero/components/AgentActionItemButtons.tsx": {
@@ -542,9 +498,6 @@
   "react/host/zotero/components/AgentActionView.tsx": {
     "@typescript-eslint/no-floating-promises": {
       "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 2
     },
     "react-hooks/exhaustive-deps": {
       "count": 2
@@ -568,22 +521,9 @@
       "count": 1
     }
   },
-  "react/host/zotero/components/EditMetadataPreview.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
   "react/host/zotero/components/EditNoteGroupView.tsx": {
     "@typescript-eslint/no-floating-promises": {
       "count": 3
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "react/host/zotero/components/EditNoteRowView.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "react/host/zotero/components/ManageCollectionsPreview.tsx": {

@@ -366,7 +366,7 @@ export const ActionPreview: React.FC<{
         const noteLibraryId = resolvedNoteLibraryId ?? undefined;
 
         return (
-            <div className="flex flex-col gap-3">
+            <div className="display-flex flex-col gap-3">
                 {edits.map((edit, position) => {
                     const editIndex = typeof edit?.index === 'number' ? edit.index : position;
                     const op = (edit?.operation ?? 'str_replace') as import('@beaver/agent-core/types/agentActions/editNote').EditNoteOperation;
@@ -378,7 +378,7 @@ export const ActionPreview: React.FC<{
                         : undefined;
 
                     return (
-                        <div key={`edit-${editIndex}`} className="flex flex-col gap-1">
+                        <div key={`edit-${editIndex}`} className="display-flex flex-col gap-1">
                             {/* Row labels only separate STACKED diffs (full edits[]
                                 render). Group rows slice to one edit each and are
                                 already delimited by row borders — no label there.

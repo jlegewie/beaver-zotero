@@ -134,7 +134,7 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                 id={`run-error-${runId}`}
                 role="alert"
                 className={`
-                    rounded-md flex flex-col min-w-0 border-error
+                    rounded-md min-w-0 border-error
                     ${isExpanded ? 'mb-2' : ''}
                 `}
                 style={{ background: 'var(--tag-red-quinary)' }}

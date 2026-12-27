@@ -106,7 +106,7 @@ export const RunStatusIndicator: React.FC<RunStatusIndicatorProps> = ({ status, 
 
     // Structure matches ThinkingPartView for smooth visual transition
     return (
-        <div className={`rounded-md flex flex-col min-w-0 border-transparent ${followsText ? 'mt-2' : ''}`}>
+        <div className={`rounded-md min-w-0 border-transparent ${followsText ? 'mt-2' : ''}`}>
             <div className="display-flex flex-row py-15">
                 <button
                     type="button"
