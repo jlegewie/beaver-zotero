@@ -10,7 +10,7 @@ import {
     getExistingMuPDFWorkerClient,
     type PDFWorkerSlotName,
 } from '../../beaver-extract';
-import { isWorkerExceptionName } from '../../beaver-extract/workerFailure';
+import { isGeckoErrorCode, isWorkerExceptionName } from '../../beaver-extract/workerFailure';
 import type { WSWorkerDiagnostics } from '@beaver/agent-core/protocol/agentProtocol';
 
 // The low-level RPC accepts arbitrary operation names. Only built-in names
@@ -73,6 +73,7 @@ export function collectWorkerFailureDiagnostics(
             phase?: string;
             reason?: string;
             exceptionName?: string;
+            exceptionResult?: number;
             restartPromptShown?: boolean;
         };
         const slot = failure.slotName === 'hot' || failure.slotName === 'background'
@@ -103,6 +104,7 @@ export function collectWorkerFailureDiagnostics(
         }
         const name = failure.exceptionName;
         if (isWorkerExceptionName(name)) snapshot.exception_name = name;
+        if (isGeckoErrorCode(failure.exceptionResult)) snapshot.exception_result = failure.exceptionResult;
         if (typeof failure.restartPromptShown === 'boolean') snapshot.restart_prompt_shown = failure.restartPromptShown;
         return snapshot;
     } catch {

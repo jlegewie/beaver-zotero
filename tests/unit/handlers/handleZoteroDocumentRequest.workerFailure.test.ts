@@ -56,7 +56,9 @@ describe('worker failures on document responses', () => {
     it('reports a failed module import and prewarm on the websocket envelope without exposing the exception', async () => {
         const documents = new InstanceDocuments();
         vi.stubGlobal('ChromeUtils', {
-            importESModule: () => { throw new DOMException('/private/marker', 'NetworkError'); },
+            importESModule: () => {
+                throw Object.assign(new DOMException('/private/marker', 'NetworkError'), { result: 0x80520012 });
+            },
         });
         const log = vi.fn();
         const { config } = configurePDFForTests({ log });
@@ -75,6 +77,7 @@ describe('worker failures on document responses', () => {
             worker_diagnostics: {
                 slot: 'hot', failure_kind: 'spawn', failure_phase: 'module_import',
                 failure_reason: 'import_failed', exception_name: 'NetworkError',
+                exception_result: 0x80520012,
                 prewarm_status: 'failed', restart_prompt_shown: false,
                 spawn_count: 0, retry_count: 0, spawn_retry_count: 1,
                 consecutive_start_failures: 2, lease_reaped: false, has_worker: false,
@@ -114,13 +117,15 @@ describe('worker failures on document responses', () => {
     it('reports a full queue without inheriting a previous spawn cause or retrying', async () => {
         const { config } = configurePDFForTests();
         const createWorker = vi.fn()
-            .mockImplementationOnce(() => { throw new DOMException('private', 'SecurityError'); })
+            .mockImplementationOnce(() => {
+                throw Object.assign(new DOMException('private', 'SecurityError'), { result: 0x80530012 });
+            })
             .mockReturnValue({ postMessage: vi.fn(), terminate: vi.fn() });
         configurePDF({ ...config, createWorker, maxQueuedOperations: 0 });
         const read = () => handleZoteroDocumentRequest({ ...request, external_file_key: 'EXTKEY01' });
         expect((await read()).worker_diagnostics).toMatchObject({
             failure_kind: 'spawn', failure_phase: 'construction', failure_reason: 'construction_failed',
-            exception_name: 'SecurityError', spawn_retry_count: 0,
+            exception_name: 'SecurityError', exception_result: 0x80530012, spawn_retry_count: 0,
         });
         const held = getMuPDFWorkerClient().getPageCount(new Uint8Array([1])).catch(() => {});
         try {
@@ -134,6 +139,7 @@ describe('worker failures on document responses', () => {
                 },
             });
             expect(response.worker_diagnostics).not.toHaveProperty('exception_name');
+            expect(response.worker_diagnostics).not.toHaveProperty('exception_result');
             expect(createWorker).toHaveBeenCalledTimes(2);
         } finally {
             await disposeMuPDFWorker();

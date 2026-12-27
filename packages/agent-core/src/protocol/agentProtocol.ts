@@ -1213,6 +1213,9 @@ export interface WSWorkerDiagnostics {
     failure_reason?: 'import_failed' | 'construction_failed' | 'worker_error' | 'message_error'
         | 'post_failed' | 'configure_timeout' | 'not_configured' | 'worker_changed' | 'queue_full' | 'unknown';
     exception_name?: string;
+    /** Gecko failure code (nsresult) of the exception, e.g. 0x80520012 for a
+     * missing file. */
+    exception_result?: number;
     /** Current or last worker's warm-up. Normal teardown interrupts it.
      * A newly spawned worker starts at not_attempted. */
     prewarm_status?: 'not_attempted' | 'pending' | 'succeeded' | 'failed' | 'interrupted';

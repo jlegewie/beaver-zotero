@@ -27,6 +27,20 @@ function workerExceptionName(error: unknown): string | undefined {
     }
 }
 
+/** Gecko failure codes (nsresult) are 32-bit integers with the high bit set. */
+export function isGeckoErrorCode(code: unknown): code is number {
+    return Number.isInteger(code) && (code as number) >= 0x80000000 && (code as number) <= 0xffffffff;
+}
+
+function geckoErrorCode(error: unknown): number | undefined {
+    try {
+        const code = (error as { result?: unknown } | null)?.result;
+        return isGeckoErrorCode(code) ? code : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export type StaleReason = "worker_error" | "message_error" | "post_failed"
     | "configure_timeout" | "not_configured" | "worker_changed" | "unknown";
 
@@ -35,6 +49,7 @@ export class StaleWorkerError extends Error {
     restartPromptShown?: boolean;
     slotName?: PDFWorkerSlotName;
     readonly exceptionName?: string;
+    readonly exceptionResult?: number;
 
     constructor(
         message: string,
@@ -45,6 +60,7 @@ export class StaleWorkerError extends Error {
         super(message);
         this.name = "StaleWorkerError";
         this.exceptionName = workerExceptionName(cause);
+        this.exceptionResult = geckoErrorCode(cause);
     }
 }
 
@@ -53,6 +69,7 @@ export class WorkerSpawnError extends Error {
     restartPromptShown?: boolean;
     slotName?: PDFWorkerSlotName;
     readonly exceptionName?: string;
+    readonly exceptionResult?: number;
     readonly retryable: boolean;
 
     constructor(
@@ -63,6 +80,7 @@ export class WorkerSpawnError extends Error {
         super(message);
         this.name = "WorkerSpawnError";
         this.exceptionName = workerExceptionName(cause);
+        this.exceptionResult = geckoErrorCode(cause);
         this.retryable = !!this.exceptionName && transientSpawnErrors.has(this.exceptionName);
     }
 }

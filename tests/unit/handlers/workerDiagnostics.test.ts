@@ -69,22 +69,24 @@ describe('collectWorkerDiagnostics', () => {
     it('uses the failing shared operation’s slot and allowlists its cross-bundle metadata', () => {
         const diagnostics = collectWorkerFailureDiagnostics({
             name: 'StaleWorkerError', slotName: 'background', phase: 'operation', reason: 'worker_error',
-            exceptionName: 'TypeError', restartPromptShown: false, message: 'private',
+            exceptionName: 'TypeError', exceptionResult: 0x80520012, restartPromptShown: false, message: 'private',
         }, 'hot');
         expect(getExistingMuPDFWorkerClient).toHaveBeenCalledWith('background');
         expect(diagnostics).toMatchObject({
             slot: 'background', failure_kind: 'stale', failure_phase: 'operation',
-            failure_reason: 'worker_error', exception_name: 'TypeError', restart_prompt_shown: false,
+            failure_reason: 'worker_error', exception_name: 'TypeError', exception_result: 0x80520012,
+            restart_prompt_shown: false,
         });
         expect(JSON.stringify(diagnostics)).not.toContain('private');
         mockClient.getStats.mockReturnValue({ ...STATS, lastLeaseReapOp: 'private' });
         const unknown = collectWorkerFailureDiagnostics({
             name: 'StaleWorkerError', phase: 'private', reason: 'private',
-            exceptionName: 'PrivateError', restartPromptShown: 'private',
+            exceptionName: 'PrivateError', exceptionResult: 'private', restartPromptShown: 'private',
         }, 'hot');
         expect(unknown).toMatchObject({ failure_phase: 'unknown', failure_reason: 'unknown' });
         expect(unknown?.last_lease_reap_op).toBeNull();
         expect(unknown).not.toHaveProperty('exception_name');
+        expect(unknown).not.toHaveProperty('exception_result');
         expect(unknown).not.toHaveProperty('restart_prompt_shown');
     });
 
