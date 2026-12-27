@@ -825,7 +825,7 @@ export interface WSItemSearchByMetadataRequest extends WSBaseEvent {
     // Query parameters (at least one required, combined with AND)
     /** Keyword or phrase from the title (substring match) */
     title_query?: string;
-    /** All terms in any order. Numbers, single letters, Roman numerals and alphanumeric labels match whole. */
+    /** All terms in any order. Single letters and small Roman numerals match as labels, and numbers are never split. */
     title_terms?: string[];
     /** Each term must occur in a creator name, possibly on different creators. */
     creator_terms?: string[];

@@ -1,16 +1,20 @@
-// Labels can touch uncased text ("Cの効果"). A digit may follow a single
-// letter ("D3"), but cannot precede it ("3D"). Numbers need digit boundaries.
-const labelContinuation = String.raw`[\p{Cased_Letter}\p{N}]`;
-const romanNumeral = /^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+// What may not touch an edge of the phrase. A single letter ("Vitamin D") or a
+// small Roman numeral ("Volume II") is a label: a digit may follow it ("D3"),
+// but not precede it ("3D"). A numeral may also take one subtype letter, a-d or
+// α-δ ("Stage IIIB"), except VI, where VI + a is the word "via". Uncased text can
+// touch a label ("Cの効果"). Other words can sit inside a longer one ("p53" in
+// "TP53"), as long as no number is split.
+// Numerals with L, C, D or M are mostly abbreviations ("CD", "MI").
+const romanNumeral = /^X{0,3}(IX|IV|V?I{0,3})$/i;
 
 function continuation(word: string, edge: 'left' | 'right'): string | undefined {
     if (!word || word === 'a' || word === 'y') return;
-    if (/^\p{Nd}+$/u.test(word)) return '\\p{Nd}';
-    if (/^\p{Cased_Letter}$/u.test(word)) return edge === 'right' ? '\\p{Cased_Letter}' : labelContinuation;
-    if (/\p{Cased_Letter}/u.test(word) && /\p{Nd}/u.test(word)) return labelContinuation;
-    // Accept common lowercase volume numbers without treating "mix" as 1009.
-    const roman = /^[ivxl]+$/i.test(word) ? word.toUpperCase() : word;
-    if (romanNumeral.test(roman)) return labelContinuation;
+    const isNumeral = romanNumeral.test(word);
+    if (isNumeral || /^\p{Cased_Letter}$/u.test(word)) {
+        if (edge === 'left') return '[\\p{Cased_Letter}\\p{N}]';
+        return (isNumeral && !/^vi$/i.test(word) ? '(?![a-dα-δ](?!\\p{Cased_Letter}))' : '') + '\\p{Cased_Letter}';
+    }
+    if ((edge === 'left' ? /^\p{Nd}/u : /\p{Nd}$/u).test(word)) return '\\p{Nd}';
 }
 
 // Inline formatting doesn't split a word. Older hosts lack normalizeForSearch.
