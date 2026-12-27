@@ -7,7 +7,7 @@ import {
 } from "@beaver/agent-core/transport/threadService";
 import { copyIn } from "../agentRuns/copyIn";
 import { assertProjectAccess } from "./projectAccess";
-import type { Project, ProjectDataV1, ProjectPatch, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
+import type { Project, ProjectDataV1, ProjectPatch, ProjectSummary, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { logger } from "@beaver/agent-core/platform/logger";
 import { isThreadNotFound } from "@beaver/agent-core/types/apiErrors";
 import {
@@ -40,7 +40,7 @@ interface LoadPageParams {
     force?: boolean;
 }
 export interface ThreadRepositorySnapshot {
-    projects: readonly Project[];
+    projects: readonly ProjectSummary[];
     projectsFailed: boolean;
     revision: number;
     entities: Map<string, ThreadData>;
@@ -177,7 +177,7 @@ export class ThreadRepository {
             import("@beaver/agent-core/transport/threadService").ThreadModel
         >
     >();
-    private projects: readonly Project[] = [];
+    private projects: readonly ProjectSummary[] = [];
     private projectsFailed = false;
     private projectsLoadedAt = 0;
     private projectsVersion = 0;
@@ -996,6 +996,14 @@ export class ThreadRepository {
         }
     }
 
+    /** Keep full instructions and sources local to the settings dialog. */
+    async getProject(id: string): Promise<Project> {
+        const generation = this.generation;
+        const project = await threadService.getProject(id);
+        if (!this.owns(generation) || this.deletedProjects.has(id)) throw new Error("Project is no longer available");
+        return project;
+    }
+
     async saveProject(...[id, input]: [null, ProjectDataV1] | [string, ProjectPatch]): Promise<Project> {
         const generation = this.generation;
         const data = copyIn(input);
@@ -1003,13 +1011,16 @@ export class ThreadRepository {
         try {
             saved = await threadService.saveProject(id, data, () => assertProjectAccess(data.attachments ?? []));
         } catch (error) {
-            if (id && this.owns(generation)) void this.loadProjects(true);
+            if (this.owns(generation)) void this.loadProjects(true);
             throw error;
         }
         if (!this.owns(generation)) throw new Error("Account changed");
         if (this.deletedProjects.has(saved.id)) throw new Error("Project was deleted");
         this.projectsVersion++;
-        this.change({ projectsFailed: false, projects: [saved, ...this.projects.filter(p => p.id !== saved.id)] });
+        const { version, name } = saved.data;
+        const summary: ProjectSummary = { ...saved, data: { version, name } };
+        this.change({ projects: [summary, ...this.projects.filter(p => p.id !== saved.id)] });
+        if (this.projectsFailed) void this.loadProjects(true);
         return saved;
     }
 

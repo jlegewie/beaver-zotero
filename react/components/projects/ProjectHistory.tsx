@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import type { Project } from '@beaver/agent-core/transport/threadService';
+import type { ProjectSummary } from '@beaver/agent-core/transport/threadService';
 import HistoryRow from '@beaver/agent-ui/primitives/HistoryRow';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
@@ -15,7 +15,7 @@ import { ChattingIcon, DeleteIcon, EditIcon, Folder02Icon, Folder03Icon, Icon, S
 import ChatLoadFailure from '../ChatLoadFailure';
 
 interface Props {
-    project: Project;
+    project: ProjectSummary;
     history: ThreadHistory;
     chatRow: (thread: ThreadData) => React.ReactNode;
     onOpened?: () => void;

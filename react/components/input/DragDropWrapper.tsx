@@ -556,6 +556,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 
                 if (target) {
                     validCollections.forEach(target.addCollection);
+                    if (validCollections.length < ids.length) target.onError('Some collections were unavailable or excluded.');
                     return;
                 }
                 // Add valid collection IDs to the message filters
@@ -580,8 +581,13 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
                 showErrorMessage(error ?? 'Saved search or view not supported');
                 return;
             }
-            if (target) target.addAttachments(views);
-            else addViewsToCurrentMessage(views);
+            if (target) {
+                target.addAttachments(views);
+                if (e.dataTransfer.types.includes('zotero/search')
+                    && views.length < e.dataTransfer.getData('zotero/search').split(',').length) {
+                    target.onError('Some saved searches were unavailable or excluded.');
+                }
+            } else addViewsToCurrentMessage(views);
             return;
         }
 

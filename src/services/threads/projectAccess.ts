@@ -15,7 +15,7 @@ export function canAccessProjectSources(attachments: MessageAttachment[], librar
 
 /** Check again on each dispatch, including a request retried after token refresh. */
 export function assertProjectAccess(attachments: MessageAttachment[]): void {
-    const libraries = Zotero.Beaver?.libraryScopeInitialized ? Zotero.Beaver.searchableLibraryIds : [];
+    const libraries = Zotero.Beaver?.libraryScopeInitialized ? Zotero.Beaver.searchableLibraryIds ?? [] : [];
     if (!canAccessProjectSources(attachments, libraries)) {
         throw new Error('Remove unavailable or excluded sources before saving this project.');
     }

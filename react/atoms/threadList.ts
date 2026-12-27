@@ -1,4 +1,4 @@
-import type { Project } from '@beaver/agent-core/transport/threadService';
+import type { ProjectSummary } from '@beaver/agent-core/transport/threadService';
 import type { ChatDraft, ChatDraftStore } from "../../src/services/threads/chatDrafts";
 import { atom } from "jotai";
 import { runActivityAtom } from "./runActivity";
@@ -40,9 +40,9 @@ export const chatDraftsAtom = atom(get => {
 export const draftThreadIdsAtom = atom(get => new Set(get(chatDraftsAtom).map(record => record.threadId)));
 
 /** Window-local projections; only the instance repository performs network/cache writes. */
-export const projectsAtom = atom<readonly Project[]>([]);
+export const projectsAtom = atom<readonly ProjectSummary[]>([]);
 export const projectsFailedAtom = atom(false);
-export type ProjectEditorState = { project?: Project; moveThreadId?: string; select?: boolean };
+export type ProjectEditorState = { project?: ProjectSummary; moveThreadId?: string; select?: boolean };
 export const projectEditorAtom = atom<ProjectEditorState | null>(null);
 export const threadEntitiesAtom = atom<Map<string, ThreadData>>(new Map());
 export const threadViewsAtom = atom<Map<string, ThreadListViewState>>(

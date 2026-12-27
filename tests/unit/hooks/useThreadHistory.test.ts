@@ -24,7 +24,7 @@ function chat(id: string) {
     return { id, name: id, projectId: 'p', isPinned: false, createdAt: '2026-01-02', updatedAt: '2026-01-02' };
 }
 
-it('keeps active and unseen project chats visible once while ordinary project chats stay filed', () => {
+it('keeps Recent independent of project membership, including quiet and active chats', () => {
     const store = getDefaultStore();
     const root = createRoot(document.createElement('div'));
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -42,7 +42,7 @@ it('keeps active and unseen project chats visible once while ordinary project ch
             store.set(threadEntitiesAtom, new Map(ids.map(id => [id, chat(id)])));
             store.set(threadViewsAtom, new Map([[history.viewKey, { ...EMPTY_THREAD_VIEW, ids }]]));
         });
-        expect(history.groups.flatMap(g => g.threads.map(t => t.id)).sort()).toEqual(['finished', 'running', 'waiting']);
+        expect(history.groups.flatMap(g => g.threads.map(t => t.id)).sort()).toEqual(['finished', 'quiet', 'running', 'waiting']);
     } finally {
         act(() => root.unmount());
         store.set(projectsAtom, []);

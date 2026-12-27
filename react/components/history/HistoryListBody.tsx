@@ -131,7 +131,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
         />
     ));
 
-    // A pinned or active chat can also appear inside its open project.
+    // A chat can appear in Recent or Pinned and inside its open project.
     const renderChat = (thread: ThreadData, rowId: string) => (
         <ChatHistoryRow
             key={thread.id}

@@ -32,7 +32,7 @@ describe('project storage and thread membership', () => {
         repo.subscribe(viewer);
         await repo.saveProject(null, { ...data, attachments: [] });
         expect(post).toHaveBeenCalledWith('/api/v1/projects', data, expect.objectContaining({ assertDispatch: expect.any(Function) }));
-        expect(repo.getSnapshot().projects).toEqual([project]);
+        expect(repo.getSnapshot().projects).toEqual([{ ...project, data: { version: 1, name: 'Reading' } }]);
         await repo.moveThread('t', 'p');
         expect(repo.getSnapshot().entities.get('t')?.projectId).toBe('p');
         await repo.moveThread('t', null);
@@ -43,6 +43,31 @@ describe('project storage and thread membership', () => {
         const snapshot = viewer.mock.lastCall![0];
         expect(snapshot.projects).toEqual([]);
         expect(snapshot.entities.get('t')).toMatchObject({ name: 'Chat', projectId: null });
+    });
+
+    it('retries a failed list after creating a project and keeps the warning until recovery', async () => {
+        const get = vi.spyOn(threadService, 'get').mockRejectedValue(new Error('offline'));
+        vi.spyOn(threadService, 'post').mockResolvedValue(project);
+        await repo.loadProjects();
+        await repo.saveProject(null, { ...data, attachments: [] });
+        expect(get).toHaveBeenCalledTimes(2);
+        expect(repo.getSnapshot().projectsFailed).toBe(true);
+        expect(repo.getSnapshot().projects.map(p => p.id)).toEqual(['p']);
+        get.mockResolvedValueOnce([project, { ...project, id: 'q' }]);
+        await repo.loadProjects(true);
+        expect(repo.getSnapshot().projectsFailed).toBe(false);
+        expect(repo.getSnapshot().projects.map(p => p.id)).toEqual(['p', 'q']);
+    });
+
+    it('loads full context on demand without putting it in any list snapshot', async () => {
+        const summary = { ...project, data: { version: 1, name: 'Reading' } };
+        const get = vi.spyOn(threadService, 'get').mockResolvedValueOnce([summary]).mockResolvedValueOnce(project);
+        await repo.loadProjects();
+        expect(repo.getSnapshot().projects).toEqual([summary]);
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(await repo.getProject('p')).toEqual(project);
+        expect(get).toHaveBeenLastCalledWith('/api/v1/projects/p', expect.anything());
+        expect(repo.getSnapshot().projects).toEqual([summary]);
     });
 
     it('sends a conditional rename without re-uploading unavailable sources', async () => {

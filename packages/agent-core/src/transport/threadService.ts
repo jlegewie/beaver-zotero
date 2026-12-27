@@ -17,11 +17,15 @@ export interface ProjectPatch {
     attachments?: MessageAttachment[];
 }
 
-export interface Project {
+export interface ProjectSummary {
     id: string;
-    data: ProjectDataV1;
+    data: Pick<ProjectDataV1, 'version' | 'name'>;
     created_at: string;
     updated_at: string;
+}
+
+export interface Project extends ProjectSummary {
+    data: ProjectDataV1;
 }
 
 /**
@@ -198,6 +202,8 @@ const PIN_TIMEOUT_MS = 15000;
  * answers would leave the chat undeletable and refuse sends into it.
  */
 const THREAD_WRITE_TIMEOUT_MS = 20000;
+// Full project transfers can carry 10 MiB of images encoded as base64 in each direction.
+const PROJECT_CONTEXT_TIMEOUT_MS = 120_000;
 
 /** Leave enough room inside PIN_LOCK_TTL_MS for an ambiguous PATCH to be read back. */
 export const PIN_RECONCILE_TIMEOUT_MS = 10000;
@@ -231,12 +237,16 @@ export class ThreadService extends ApiService {
         return this.get<ThreadModel>(`/api/v1/threads/${threadId}`, options);
     }
 
-    getProjects(): Promise<Project[]> {
+    getProjects(): Promise<ProjectSummary[]> {
         return this.get('/api/v1/projects', { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
     }
 
+    getProject(id: string): Promise<Project> {
+        return this.get(`/api/v1/projects/${id}`, { timeoutMs: PROJECT_CONTEXT_TIMEOUT_MS });
+    }
+
     saveProject(id: string | null, data: ProjectDataV1 | ProjectPatch, assertDispatch: () => void): Promise<Project> {
-        const options = { timeoutMs: THREAD_WRITE_TIMEOUT_MS, assertDispatch };
+        const options = { timeoutMs: PROJECT_CONTEXT_TIMEOUT_MS, assertDispatch };
         return id
             ? this.patch(`/api/v1/projects/${id}`, data, options)
             : this.post('/api/v1/projects', data, options);

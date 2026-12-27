@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
 import { MAX_QUOTE_TEXT_BYTES, mergeMessageAttachments, messageAttachmentIdentity, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { Project } from '@beaver/agent-core/transport/threadService';
 import { isApiError } from '@beaver/agent-core/types/apiErrors';
 import { useAddSourcesMenu, type AddSourcesMenuHandle } from '@beaver/agent-ui/composer/useAddSourcesMenu';
 import Button from '@beaver/agent-ui/primitives/Button';
@@ -30,16 +31,69 @@ export function ProjectEditor() {
         if (user) void Zotero.Beaver.threads.loadProjects();
     }, [user]);
     if (!editor || !user) return null;
-    return <ProjectForm key={editor.project?.id ?? 'new'} editor={editor} close={() => setEditor(null)} />;
+    const close = () => setEditor(null);
+    return editor.project
+        ? <ProjectSettings key={editor.project.id} id={editor.project.id} editor={editor} close={close} />
+        : <ProjectForm editor={editor} close={close} />;
 }
 
-function ProjectForm({ editor, close }: {
-    editor: ProjectEditorState;
-    close: () => void;
-}) {
+type FormProps = { editor: ProjectEditorState; close: () => void };
+
+function trapTab(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Tab') {
+        const fields = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled');
+        const first = fields[0], last = fields[fields.length - 1];
+        if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first)?.focus();
+        }
+    }
+}
+
+function ProjectSettings({ id, ...props }: FormProps & { id: string }) {
+    const [project, setProject] = useState<Project | null>(null);
+    const [failure, setFailure] = useState<'missing' | 'retry' | null>(null);
+    useEffect(() => {
+        if (failure) return;
+        let current = true;
+        void Zotero.Beaver.threads.getProject(id).then(
+            data => { if (current) setProject(data); },
+            error => {
+                if (!current) return;
+                const missing = isApiError(error) && error.status === 404;
+                if (missing) void Zotero.Beaver.threads.loadProjects(true);
+                setFailure(missing ? 'missing' : 'retry');
+            },
+        );
+        return () => { current = false; };
+    }, [id, failure]);
+    if (project) return <ProjectForm {...props} project={project} />;
+    return (
+        <div className="project-overlay">
+            <div className="project-editor" role="dialog" aria-modal="true" aria-label="Project Settings"
+                onKeyDown={event => {
+                    event.stopPropagation();
+                    if (event.key === 'Escape') props.close();
+                    trapTab(event);
+                }}>
+                <span role="status">{failure === 'missing' ? 'This project is no longer available.'
+                    : failure ? 'Could not load Project Settings.' : 'Loading Project Settings…'}</span>
+                <div className="display-flex justify-end gap-2">
+                    <Button autoFocus variant="subtle" onClick={props.close}>Cancel</Button>
+                    {failure === 'retry' && <Button variant="solid" onClick={event => {
+                        event.currentTarget.parentElement?.querySelector('button')?.focus();
+                        setFailure(null);
+                    }}>Retry</Button>}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function ProjectForm({ editor, close, project }: FormProps & { project?: Project }) {
     const store = useStore();
     const [navigation] = useState(() => store.get(threadNavigationSeqAtom));
-    const { project, moveThreadId, select } = editor;
+    const { moveThreadId, select } = editor;
     const [name, setName] = useState(project?.data.name ?? '');
     const [description, setDescription] = useState(project?.data.description ?? '');
     const [attachments, setAttachments] = useState<MessageAttachment[]>(project?.data.attachments ?? []);
@@ -85,7 +139,13 @@ function ProjectForm({ editor, close }: {
     }, [collections, remove, addCollection]);
     const libraries = useAtomValue(searchableLibraryIdsAtom);
     const unavailable = useMemo(() => !canAccessProjectSources(attachments, libraries), [attachments, libraries]);
-    const canSave = !!name.trim() && !saving && !picks.pendingCount;
+    const tooManyImages = useMemo(() => attachments.reduce((sum, item) => {
+        if (item.type !== 'annotation' || !item.image_base64) return sum;
+        const image = item.image_base64;
+        const padding = image.endsWith('==') ? 2 : image.endsWith('=') ? 1 : 0;
+        return sum + image.length * 3 / 4 - padding;
+    }, 0) > 10 * 1024 * 1024, [attachments]);
+    const canSave = !!name.trim() && !saving && !picks.pendingCount && !tooManyImages;
     const submit = async () => {
         if (!canSave) return;
         setError('');
@@ -123,26 +183,21 @@ function ProjectForm({ editor, close }: {
             setSaving(false);
             setError(isApiError(error) && error.status === 409
                 ? 'This project changed elsewhere. Copy your edits, then reopen Project Settings to see the latest version.'
-                : 'Could not save this project. Your edits are still here. Try again.');
+                : project ? 'Could not save this project. Your edits are still here. Try again.'
+                    : 'Could not confirm creation. Check your project list before trying again to avoid a duplicate.');
         }
     };
 
     return (
         <div className="project-overlay" ref={setPortal}>
             <form className="project-editor" role="dialog" aria-modal="true" aria-label={project ? 'Project Settings' : 'New Project'}
+                onDropCapture={() => setError('')}
                 onSubmit={event => { event.preventDefault(); void submit(); }}
                 onKeyDown={event => {
                     if (menu.isOpen || isImeKeyEvent(event.nativeEvent)) return;
                     event.stopPropagation();
                     if (event.key === 'Escape' && !saving) { event.preventDefault(); close(); }
-                    if (event.key === 'Tab') {
-                        const fields = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled');
-                        const first = fields[0], last = fields[fields.length - 1];
-                        if (event.target === (event.shiftKey ? first : last)) {
-                            event.preventDefault();
-                            (event.shiftKey ? last : first)?.focus();
-                        }
-                    }
+                    trapTab(event);
                 }}>
                 <div className="display-flex items-center justify-between">
                     <strong className="text-xl">{project ? 'Project Settings' : 'New Project'}</strong>
@@ -162,7 +217,7 @@ function ProjectForm({ editor, close }: {
                         value={description} maxLength={16000} disabled={saving} onChange={event => setDescription(event.target.value)} />
                 </label>
                 <DragDropWrapper target={{ ...picks, disabled: saving, addCollection, addAttachments: add, onError: setError }}>
-                    <div className="project-context" onDropCapture={() => setError('')}>
+                    <div className="project-context">
                         <div className="display-flex items-center justify-between">
                             <span>Context <span className="font-color-tertiary">(optional)</span></span>
                             <AddSourcesMenu ref={menuRef} isMenuOpen={menu.isOpen} menuPosition={menu.position}
@@ -181,6 +236,9 @@ function ProjectForm({ editor, close }: {
                                 onRemoveAll: attachments.length > 1 ? () => setAttachments([]) : undefined,
                             }} />
                         ) : <div className="project-drop-hint">Drop Zotero items or files here, or use +</div>}
+                        {tooManyImages && <div className="font-color-red text-sm" role="alert">
+                            Annotation images exceed 10 MiB in total. Remove an image to save this project.
+                        </div>}
                         {unavailable && <div className="font-color-secondary text-sm" role="status">
                             Some sources belong to unavailable or excluded libraries. Beaver skips them on this device.
                         </div>}
