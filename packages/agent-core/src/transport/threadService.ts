@@ -1,6 +1,32 @@
+import type { MessageAttachment } from '../types/attachments/apiTypes';
 import { ApiService } from './apiService';
 import { isApiError, isSessionRefreshError, isServerError } from '../types/apiErrors';
 
+
+export interface ProjectDataV1 {
+    version: 1;
+    name: string;
+    description: string | null;
+    attachments: MessageAttachment[];
+}
+
+export interface ProjectPatch {
+    updated_at: string;
+    name: string;
+    description?: string | null;
+    attachments?: MessageAttachment[];
+}
+
+export interface ProjectSummary {
+    id: string;
+    data: Pick<ProjectDataV1, 'version' | 'name'>;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface Project extends ProjectSummary {
+    data: ProjectDataV1;
+}
 
 /**
  * Interface for the 'threads' table row
@@ -12,6 +38,7 @@ import { isApiError, isSessionRefreshError, isServerError } from '../types/apiEr
 export interface ThreadModel {
     id: string;
     user_id: string;
+    project_id?: string | null;
     name?: string;
     // The pin flag. Named `starred` because that is the column and route
     // vocabulary the backend shipped with; the UI calls it "pinned".
@@ -208,6 +235,29 @@ export class ThreadService extends ApiService {
         return this.get<ThreadModel>(`/api/v1/threads/${threadId}`, options);
     }
 
+    getProjects(): Promise<ProjectSummary[]> {
+        return this.get('/api/v1/projects', { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
+    }
+
+    getProject(id: string): Promise<Project> {
+        return this.get(`/api/v1/projects/${id}`, { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
+    }
+
+    saveProject(id: string | null, data: ProjectDataV1 | ProjectPatch, assertDispatch: () => void): Promise<Project> {
+        const options = { timeoutMs: THREAD_WRITE_TIMEOUT_MS, assertDispatch };
+        return id
+            ? this.patch(`/api/v1/projects/${id}`, data, options)
+            : this.post('/api/v1/projects', data, options);
+    }
+
+    deleteProject(id: string): Promise<void> {
+        return this.delete(`/api/v1/projects/${id}`, { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
+    }
+
+    moveThread(id: string, projectId: string | null): Promise<ThreadModel> {
+        return this.patch(`/api/v1/threads/${id}/project`, { project_id: projectId }, { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
+    }
+
     /**
      * Renames a thread
      * @param threadId The ID of the thread to rename
@@ -292,7 +342,8 @@ export class ThreadService extends ApiService {
         limit: number = 10,
         after: string | null = null,
         scope?: ZoteroInstanceRef,
-        includeOtherCount: boolean = false
+        includeOtherCount: boolean = false,
+        projectId?: string
     ): Promise<PaginatedThreadsResponse> {
         const params = new URLSearchParams({ limit: String(limit) });
         if (after) {
@@ -300,6 +351,7 @@ export class ThreadService extends ApiService {
         }
         appendInstanceScopeParams(params, scope);
         appendAgentScopeParam(params);
+        if (projectId) params.set('project_id', projectId);
         if (includeOtherCount) {
             params.set('include_other_count', 'true');
         }

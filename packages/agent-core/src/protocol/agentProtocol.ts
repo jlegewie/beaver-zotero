@@ -3878,6 +3878,8 @@ export interface AgentRunRequest {
     run_id: string;
     /** Thread ID (new UUID for new thread, existing UUID for continuation) */
     thread_id: string | null;
+    /** Assign a new chat to this project at admission. */
+    project_id?: string;
     /** Authoritative tail observed by the caller; null asserts an empty thread. */
     expected_tail_run_id?: string | null;
     /** The user's message */

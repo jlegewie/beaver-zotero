@@ -101,6 +101,7 @@ import {
 } from "../../../react/atoms/agentRunAtoms";
 import { popupMessagesAtom } from "../../../react/atoms/ui";
 import { selectedModelAtom } from "../../../react/atoms/models";
+import { projectsAtom, projectsFailedAtom } from "../../../react/atoms/threadList";
 import { sessionAtom } from "../../../react/atoms/auth";
 
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
@@ -112,6 +113,7 @@ import {
     threadRunsAtom,
 } from "@beaver/agent-core/run-state/atoms";
 import {
+    draftProjectIdAtom,
     currentMessageContentAtom,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
@@ -160,6 +162,11 @@ beforeEach(() => {
     chatStore().set(isWSChatPendingAtom, false);
     chatStore().set(wsErrorAtom, null);
     store.set(sessionAtom, { user: { id: "user-1" } } as any);
+    store.set(draftProjectIdAtom, null);
+    store.set(projectsFailedAtom, false);
+    store.set(projectsAtom, ["research", "deleted"].map(id => ({
+        id, data: { version: 1, name: id, description: null, attachments: [] }, created_at: "", updated_at: "",
+    })));
     store.set(currentMessageContentAtom, "my draft");
     store.set(currentMessageItemsAtom, []);
     store.set(currentMessageCollectionsAtom, []);
@@ -190,12 +197,14 @@ describe("writer admission at the real send entry point", () => {
         },
     );
 
-    it("resumes a failed first run with the persisted server tail", async () => {
+    it("sends the project only on the first request and resumes with the persisted server tail", async () => {
+        store.set(draftProjectIdAtom, "research");
         chatStore().set(currentThreadIdAtom, null);
         store.set(selectedModelAtom, { name: "test-model", provider: "test" } as any);
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
         await store.set(sendWSMessageAtom, "hello");
+        expect(connectMock.mock.calls[0][0].project_id).toBe("research");
         const firstRun = store.get(activeRunAtom)!;
         callbacks.onRequestAck({ runId: firstRun.id });
         callbacks.onThread("new-thread");
@@ -208,6 +217,7 @@ describe("writer admission at the real send entry point", () => {
         await store.set(resumeFromRunAtom, firstRun.id);
 
         expect(connectMock).toHaveBeenCalledTimes(2);
+        expect(connectMock.mock.calls[1][0]).not.toHaveProperty("project_id");
         expect(connectMock.mock.calls[1][0]).toMatchObject({
             thread_id: "new-thread", expected_tail_run_id: firstRun.id,
             user_prompt: { is_resume: true, resumes_run_id: firstRun.id },
@@ -916,6 +926,32 @@ describe("a message sent just before the window opens another chat", () => {
         await store.set(sendWSMessageAtom, "my draft");
         callbacks.onError({ event: "error", type: "thread_admission_unavailable", message: "This server does not support safe concurrent chats. Update the server before continuing." });
         expect(refused).toHaveBeenCalledExactlyOnceWith("This server does not support safe concurrent chats. Update the server before continuing");
+    });
+
+    it.each(["cold", "cached"])("keeps a %s draft out of a backend that cannot confirm the project", async state => {
+        chatStore().set(currentThreadIdAtom, null);
+        const id = state === "cached" ? "research" : "unavailable";
+        store.set(projectsFailedAtom, state === "cached");
+        store.set(draftProjectIdAtom, id);
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe(id);
+        expect(store.get(popupMessagesAtom)).toContainEqual(expect.objectContaining({ title: "Project unavailable" }));
+    });
+
+    it.each(["project_not_found", "project_unavailable"])("returns the draft to the project picker on %s", async type => {
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        chatStore().set(currentThreadIdAtom, null);
+        store.set(draftProjectIdAtom, "deleted");
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(store.get(draftProjectIdAtom)).toBeNull();
+        callbacks.onError({ event: "error", type, run_id: store.get(activeRunAtom)!.id, message: "Gone" });
+        await settle();
+        expect(store.get(threadConflictAtom)).toBeNull();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe("deleted");
     });
 
     it("does not block a chat the server never named when it could not admit its first message", async () => {

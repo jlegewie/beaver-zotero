@@ -1149,7 +1149,7 @@ export class InstanceAgentRuns {
             // and the session takes the name the list may already have.
             if (named) {
                 Zotero.Beaver?.db?.chatDrafts?.nameChat(session.id, threadId!);
-                Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
+                Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom), session.newChatProjectId);
             }
         }
         this.followSyncPause(entry);

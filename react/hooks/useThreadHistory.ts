@@ -169,6 +169,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     const showPinnedGroup = !activeQuery && !filter;
     useEffect(() => {
         if (!user || enabled !== true || !showPinnedGroup) return;
+        void Zotero.Beaver.threads.loadProjects();
         loadPinned({ key: viewKey, scope });
     }, [user, enabled, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
 

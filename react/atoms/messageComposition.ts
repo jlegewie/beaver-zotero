@@ -100,6 +100,7 @@ export const validateFiltersAtom = atom((get) => {
 /**
 * Current user message and sources
 */
+export const draftProjectIdAtom = atom<string | null>(null);
 export const currentMessageContentAtom = atom<string>('');
 
 /**
@@ -332,6 +333,7 @@ export const composerResetTokenAtom = atom<number>(0);
 /** Capture the editable draft independently of an expanded submission prompt. */
 export function readComposerDraft(get: Getter) {
     return {
+        projectId: get(draftProjectIdAtom),
         content: get(currentMessageContentAtom),
         pills: get(currentMessagePillsAtom),
         readerAction: get(readerActionContextAtom),
@@ -381,6 +383,7 @@ export const hasComposerDraftAtom = atom(get => {
 export const clearComposerAtom = atom(
     null,
     (get, set) => {
+        set(draftProjectIdAtom, null);
         set(removePopupMessageAtom, 'draft-sources');
         set(currentMessageContentAtom, '');
         set(currentMessageQuotesAtom, []);

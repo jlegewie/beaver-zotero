@@ -178,6 +178,8 @@
     "./src/icons/CalendarIcon.tsx",
     "./src/icons/ListBulletIcon.tsx",
     "./src/icons/FolderIcon.tsx",
+    "./src/icons/Folder02Icon.tsx",
+    "./src/icons/Folder03Icon.tsx",
     "./src/icons/ThreeIcon.tsx",
     "./src/icons/TickIcon.tsx",
     "./src/icons/TissuePaperIcon.tsx",
