@@ -55,11 +55,17 @@ const unsafeFileExistsBan = {
     selector: "CallExpression[callee.property.name='fileExists'][arguments.length=0]",
     message: "item.fileExists() throws on linked-URL attachments. Use safeFileExists(item) from src/utils/attachmentFiles.",
 };
+/** The class `flex`: in a className attribute or variable, or beside other layout classes in any string. */
+const flexClass = "(^|\\s)flex(\\s|$)";
+const flexInClassList = `^(?=.*${flexClass}).*(^|\\s)(flex|gap|items|justify|min-w|min-h)-`;
 /** JSX that renders without an error and looks or behaves wrong. */
 const jsxTraps = [
     {
-        selector: "JSXAttribute[name.name='className'] :matches(Literal[value=/(^|\\s)flex(\\s|$)/], TemplateElement[value.raw=/(^|\\s)flex(\\s|$)/])",
-        message: "Zotero's own stylesheet defines the class 'flex' (as flex: 1). Use 'display-flex'.",
+        selector: [
+            `:matches(JSXAttribute[name.name=/[cC]lassName$/], VariableDeclarator[id.name=/class(es|Name)?$/i]) :matches(Literal[value=/${flexClass}/], TemplateElement[value.raw=/${flexClass}/])`,
+            `:matches(Literal[value=/${flexInClassList}/s], TemplateElement[value.raw=/${flexInClassList}/s])`,
+        ].join(", "),
+        message: "Zotero owns the class 'flex': it sets flex: 1, not display: flex, so gap, items-* and flex-col do nothing. Use 'display-flex' to lay the element out, 'flex-1' to let it grow, or neither for a plain block. They look different: check the result.",
     },
     {
         selector: "JSXAttribute[name.name=/^(stroke|fill|clip|stop|text|font|color|dominant|alignment)-/]",
