@@ -55,7 +55,7 @@ function getRealmSafeTimers(): PDFTimerFunctions | undefined {
  * The plugin publishes worker failures to attached renderers.
  */
 export interface ConfigurePDFForBeaverOptions {
-    onWorkerStartFailure?: (info: WorkerStartFailureInfo) => void;
+    onWorkerStartFailure?: (info: WorkerStartFailureInfo) => boolean | void;
 }
 
 /**

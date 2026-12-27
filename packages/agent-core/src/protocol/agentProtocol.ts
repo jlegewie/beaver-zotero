@@ -1188,12 +1188,8 @@ export type ZoteroDocumentErrorCode =
     | 'mode_mismatch';
 
 /**
- * Compact health snapshot of the local PDF worker slot, attached to timeout
- * error responses so backend traces can distinguish a wedged worker (lease
- * reap, respawn churn) from a merely slow operation. Only attached when the
- * timed-out request actually posted work to the worker slot — never for
- * pre-dispatch failures or non-PDF paths, whose timeouts are unrelated to
- * worker state. Counters are cumulative for the current Zotero session.
+ * Health of the PDF worker slot that failed or timed out. Counters are
+ * cumulative for the session. Failure details describe this operation only.
  */
 export interface WSWorkerDiagnostics {
     /** Worker slot that served the request. */
@@ -1210,6 +1206,18 @@ export interface WSWorkerDiagnostics {
     spawn_count: number;
     /** Stale-worker retries this session. */
     retry_count: number;
+    /** Synchronous spawn retries, counted separately from stale-worker retries. */
+    spawn_retry_count?: number;
+    failure_kind?: 'spawn' | 'stale' | 'queue_full';
+    failure_phase?: 'module_import' | 'construction' | 'configure' | 'operation' | 'queue' | 'unknown';
+    failure_reason?: 'import_failed' | 'construction_failed' | 'worker_error' | 'message_error'
+        | 'post_failed' | 'configure_timeout' | 'not_configured' | 'worker_changed' | 'queue_full' | 'unknown';
+    exception_name?: string;
+    /** Current or last worker's warm-up. Normal teardown interrupts it.
+     * A newly spawned worker starts at not_attempted. */
+    prewarm_status?: 'not_attempted' | 'pending' | 'succeeded' | 'failed' | 'interrupted';
+    /** Whether a renderer enqueued the restart prompt during this operation. */
+    restart_prompt_shown?: boolean;
     /** Consecutive worker start failures. */
     consecutive_start_failures: number;
     /** Whether a live worker exists right now. */
@@ -1359,7 +1367,7 @@ export interface WSZoteroDocumentResponse {
     ocr_job_id?: string | null;
     /** Why a scan has no text, on a PDF's `no_text_layer` response; the backend renders the text. */
     ocr_reason?: OcrReason | null;
-    /** Worker health snapshot, attached to timeout error responses. */
+    /** Worker health snapshot on timeout or worker_unavailable. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Original PDF length in bytes, when known. */
     source_size_bytes?: number;
