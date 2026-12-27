@@ -40,7 +40,7 @@ export class BeaverInstance {
     private readonly idPrefix = `main-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     private disposed = false;
     private subscriptions = new Map<WindowRuntime, Set<() => void>>();
-    private notifications = new Map<string, Set<(detail: any) => void>>();
+    private notifications = new Map<string, Set<(detail: any) => unknown>>();
 
     constructor() {
         // Release a reader-width wrapper an earlier plugin version left behind.
@@ -193,16 +193,16 @@ export class BeaverInstance {
         return () => { this.subscriptions.get(runtime)?.delete(cleanup); };
     }
 
-    subscribeWindow(runtime: WindowRuntime, name: string, callback: (detail: any) => void): () => void {
+    subscribeWindow(runtime: WindowRuntime, name: string, callback: (detail: any) => unknown): () => void {
         const remove = this.subscribe(name, detail => {
-            if (runtime.status !== 'closing') callback(detail);
+            if (runtime.status !== 'closing') return callback(detail);
         });
         const unsubscribe = () => { remove(); this.subscriptions.get(runtime)?.delete(unsubscribe); };
         this.addWindowCleanup(runtime, unsubscribe);
         return unsubscribe;
     }
 
-    subscribe(name: string, callback: (detail: any) => void): () => void {
+    subscribe(name: string, callback: (detail: any) => unknown): () => void {
         if (this.disposed) return () => {};
         let listeners = this.notifications.get(name);
         if (!listeners) this.notifications.set(name, listeners = new Set());
@@ -247,13 +247,19 @@ export class BeaverInstance {
         }
     }
 
-    publish(name: string, detail: unknown): void {
+    /** A listener may synchronously acknowledge handling a notification. */
+    publish(name: string, detail: unknown): boolean | undefined {
         // Retained state and subscribers never receive a caller-owned mutable object.
         if (this.disposed || Zotero.__beaverShuttingDown) return;
         const serialized = JSON.stringify(detail);
+        let handled: boolean | undefined;
         for (const callback of [...(this.notifications.get(name) ?? [])]) {
-            try { callback(serialized === undefined ? undefined : JSON.parse(serialized)); } catch (error) { Zotero.logError(error as Error); }
+            try {
+                const result = callback(serialized === undefined ? undefined : JSON.parse(serialized));
+                if (typeof result === 'boolean') handled = handled || result;
+            } catch (error) { Zotero.logError(error as Error); }
         }
+        return handled;
     }
 
     disposeInstance(): void {

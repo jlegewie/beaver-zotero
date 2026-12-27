@@ -358,6 +358,178 @@ describe('MuPDFWorkerClient', () => {
         expect(startFailures[1].consecutiveFailures).toBe(2);
     });
 
+    describe('worker recovery', () => {
+        const spawn = () => new MockWorker('test://worker', {}) as unknown as Worker;
+        const transient = (): Worker => { throw new Error('temporary failure'); };
+        const count = (signal?: AbortSignal) => getMuPDFWorkerClient().getPageCount(new Uint8Array([1]), signal);
+
+        beforeEach(() => { vi.useFakeTimers(); });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('waits briefly for a transient spawn failure and retries within the same admission', async () => {
+            const createWorker = vi.fn(spawn).mockImplementationOnce(transient);
+            configurePDF({ ...getConfig(), createWorker, maxQueuedOperations: 0 });
+            const client = getMuPDFWorkerClient();
+            const result = count();
+            await vi.advanceTimersByTimeAsync(50);
+            expect(createWorker).toHaveBeenCalledOnce();
+            await expect(count()).rejects.toMatchObject({ name: 'WorkerQueueFullError', slotName: 'hot' });
+            await vi.advanceTimersByTimeAsync(50);
+            MockWorker.instances[0].replyToLast({ ok: true, result: { count: 7 } });
+            await expect(result).resolves.toBe(7);
+            expect(createWorker).toHaveBeenCalledTimes(2);
+            expect(client.getStats()).toMatchObject({
+                retryCount: 0, spawnRetryCount: 1, spawnCount: 1, consecutiveStartFailures: 0,
+                dispatchCounts: { getPageCount: 1 },
+            });
+            client.resetStats();
+            expect(client.getStats().spawnRetryCount).toBe(0);
+        });
+
+        it('does not prompt on the third failed spawn when the read recovers', async () => {
+            const createWorker = vi.fn(spawn)
+                .mockImplementationOnce(transient)
+                .mockImplementationOnce(transient)
+                .mockImplementationOnce(transient);
+            const onWorkerStartFailure = vi.fn((info: WorkerStartFailureInfo) => info.consecutiveFailures >= 3);
+            configurePDF({ ...getConfig(), createWorker, onWorkerStartFailure });
+            const client = getMuPDFWorkerClient();
+            await expect(client.prewarm()).rejects.toBeInstanceOf(WorkerSpawnError);
+            await expect(client.prewarm()).rejects.toBeInstanceOf(WorkerSpawnError);
+            const result = count();
+            expect(client.getStats().consecutiveStartFailures).toBe(2);
+            await vi.advanceTimersByTimeAsync(100);
+            MockWorker.instances[0].replyToLast({ ok: true, result: { count: 3 } });
+            await expect(result).resolves.toBe(3);
+            expect(onWorkerStartFailure).toHaveBeenCalledTimes(2);
+            expect(client.getStats()).toMatchObject({
+                consecutiveStartFailures: 0, spawnRetryCount: 1, prewarmStatus: 'not_attempted',
+            });
+        });
+
+        it.each(['abort', 'dispose'])('cancels the spawn retry timer on %s', async mode => {
+            const createWorker = vi.fn(transient);
+            configurePDF({ ...getConfig(), createWorker });
+            const client = getMuPDFWorkerClient();
+            const controller = new AbortController();
+            const result = count(controller.signal);
+            expect(vi.getTimerCount()).toBe(1);
+            if (mode === 'abort') controller.abort();
+            else client.dispose();
+            await expect(result).rejects.toBeInstanceOf(mode === 'abort' ? WorkerAbortError : WorkerSpawnError);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(createWorker).toHaveBeenCalledOnce();
+            expect(client.getStats()).toMatchObject({ spawnRetryCount: 0, consecutiveStartFailures: 0 });
+        });
+
+        it.each(['SecurityError', 'SyntaxError', 'TypeError', 'AbortError', 'PrivateName'])(
+            'does not retry a permanent or unclassified %s', async name => {
+                const createWorker = vi.fn(() => { throw new DOMException('private message', name); });
+                configurePDF({ ...getConfig(), createWorker });
+                await expect(count()).rejects.toMatchObject({ name: 'WorkerSpawnError', retryable: false });
+                expect(createWorker).toHaveBeenCalledOnce();
+                expect(vi.getTimerCount()).toBe(0);
+            },
+        );
+
+        it('counts only the failed configure when the spawn retry starts a worker', async () => {
+            const createWorker = vi.fn(spawn).mockImplementationOnce(transient);
+            configurePDF({ ...getConfig(), createWorker, onWorkerStartFailure: info => info.consecutiveFailures === 1 });
+            MockWorker.dropNextConfigureAck = true;
+            const result = count();
+            await vi.advanceTimersByTimeAsync(100);
+            MockWorker.instances[0].onmessageerror?.({});
+            await expect(result).rejects.toMatchObject({
+                name: 'StaleWorkerError', phase: 'configure', reason: 'message_error', restartPromptShown: true,
+            });
+            expect(getMuPDFWorkerClient().getStats()).toMatchObject({ retryCount: 0, spawnRetryCount: 1, consecutiveStartFailures: 1 });
+            expect(createWorker).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not grant a spawn retry after stale recovery', async () => {
+            const createWorker = vi.fn(transient).mockImplementationOnce(spawn);
+            configurePDF({ ...getConfig(), createWorker, onWorkerStartFailure: info => info.consecutiveFailures === 1 });
+            MockWorker.dropNextConfigureAck = true;
+            const result = count();
+            MockWorker.instances[0].onerror?.({});
+            await expect(result).rejects.toMatchObject({
+                name: 'WorkerSpawnError', phase: 'construction', restartPromptShown: true,
+            });
+            expect(getMuPDFWorkerClient().getStats()).toMatchObject({
+                retryCount: 1, spawnRetryCount: 0, consecutiveStartFailures: 2,
+            });
+            expect(createWorker).toHaveBeenCalledTimes(2);
+        });
+
+        it('ignores every callback from the retired worker during and after replacement startup', async () => {
+            MockWorker.dropNextConfigureAck = true;
+            const result = count();
+            const first = MockWorker.instances[0];
+            MockWorker.dropNextConfigureAck = true;
+            first.onerror?.({});
+            await vi.advanceTimersByTimeAsync(0);
+            const replacement = MockWorker.instances[1];
+            first.onerror?.({});
+            first.onmessageerror?.({});
+            first.onmessage?.({ data: { kind: 'configured' } });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(replacement.terminate).not.toHaveBeenCalled();
+            expect(replacement.posted).toHaveLength(0);
+            expect(getMuPDFWorkerClient().getStats().consecutiveStartFailures).toBe(1);
+            replacement.sendReady();
+            await vi.advanceTimersByTimeAsync(0);
+            first.onmessage?.({ data: { id: replacement.posted[0].message.id, ok: true, result: { count: 999 } } });
+            first.onmessageerror?.({});
+            replacement.replyToLast({ ok: true, result: { count: 3 } });
+            await expect(result).resolves.toBe(3);
+            expect(getMuPDFWorkerClient().getStats()).toMatchObject({ retryCount: 1, consecutiveStartFailures: 0 });
+        });
+
+        it('distinguishes an aborted startup from a failed warm-up', async () => {
+            MockWorker.dropNextConfigureAck = true;
+            const client = getMuPDFWorkerClient();
+            const warmup = client.prewarm();
+            const controller = new AbortController();
+            const result = count(controller.signal);
+            controller.abort();
+            await expect(result).rejects.toBeInstanceOf(WorkerAbortError);
+            await warmup;
+            expect(client.getStats()).toMatchObject({
+                prewarmStatus: 'interrupted', consecutiveStartFailures: 0, hasWorker: false,
+            });
+        });
+
+        it.each(['success', 'failure', 'interruption'])(
+            'ignores a retired warm-up settling after a cold replacement (%s)', async outcome => {
+                const client = getMuPDFWorkerClient();
+                const warmup = client.prewarm();
+                const first = MockWorker.instances[0];
+                if (outcome === 'success') first.replyToLast({ ok: true, result: { mupdfMs: 1, sentencexMs: 1, extractMs: 1 } });
+                if (outcome === 'failure') first.onerror?.({});
+                else client.markStaleForTest();
+                const result = count();
+                await warmup;
+                expect(client.getStats().prewarmStatus).toBe('not_attempted');
+                MockWorker.instances[1].replyToLast({ ok: true, result: { count: 7 } });
+                await expect(result).resolves.toBe(7);
+            },
+        );
+
+        it('records the prewarm result even when warm-up consumes its own failure', async () => {
+            const client = getMuPDFWorkerClient();
+            expect(client.getStats().prewarmStatus).toBe('not_attempted');
+            const first = client.prewarm();
+            expect(client.getStats().prewarmStatus).toBe('pending');
+            MockWorker.instances[0].onerror?.({});
+            await first;
+            expect(client.getStats().prewarmStatus).toBe('failed');
+            const second = client.prewarm();
+            MockWorker.instances[1].replyToLast({ ok: true, result: { mupdfMs: 1, sentencexMs: 1, extractMs: 1 } });
+            await second;
+            expect(client.getStats().prewarmStatus).toBe('succeeded');
+        });
+    });
+
     it('passes the PDF bytes to the worker WITHOUT a transfer list', async () => {
         const client = getMuPDFWorkerClient();
         const buf = new Uint8Array([1, 2, 3, 4]);

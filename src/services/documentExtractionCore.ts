@@ -46,7 +46,8 @@ import {
     awaitWithRequestAbort,
     createTimeoutController,
 } from './agentDataProvider/timeout';
-import type { WSDocumentTimings, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
+import { collectWorkerFailureDiagnostics } from './agentDataProvider/workerDiagnostics';
+import type { WSDocumentTimings, WSWorkerDiagnostics, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
 import type { DocumentCacheExtractionMode } from './database';
 import type {
     DocumentCacheItemRef,
@@ -438,6 +439,7 @@ export type ExtractAndCacheResult = { timings?: PdfDocumentTimings } & (
       }
     | {
           kind: 'response_error';
+          workerDiagnostics?: WSWorkerDiagnostics;
           code: ZoteroDocumentErrorCode;
           message: string;
           /**
@@ -2058,6 +2060,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
             return {
                 kind: 'response_error',
                 code: 'worker_unavailable',
+                workerDiagnostics: collectWorkerFailureDiagnostics(error, worker.slot),
                 message:
                     `Beaver's local PDF engine is temporarily unavailable on this computer, ` +
                     `so ${errorKey} could not be processed. This is not a problem with the document. ` +
