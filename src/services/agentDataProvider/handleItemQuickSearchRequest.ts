@@ -20,7 +20,7 @@ import {
     QuickSearchHit,
     FrontendTimingMetadata,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import { deduplicateItems } from '../../utils/zoteroUtils';
+import { deduplicateRankedItems } from '../../utils/zoteroUtils';
 import { agentItemFilter } from '../../utils/agentItemSupport';
 import { quickSearchItems, QuickSearchItemsOptions } from '../librarySearch/quickSearch';
 import { compareRankedResults, scoreSearchResult } from '../librarySearch/ranking';
@@ -275,7 +275,7 @@ export async function handleItemQuickSearchRequest(
 
     // Deduplicate copies of the same work across libraries, preferring the
     // user's own library (id 1), as the fielded searches do.
-    const deduplicated = deduplicateItems(Array.from(uniqueItems.values()), 1);
+    const deduplicated = await deduplicateRankedItems(Array.from(uniqueItems.values()), 1);
 
     // Rank with the same scorer the Zotero source picker uses: phrase hit,
     // first-author bonus, recency, title position.
@@ -286,9 +286,15 @@ export async function handleItemQuickSearchRequest(
     // dropping zero-score rows would silently discard real matches — a search
     // for a journal name would lose every article whose title omits it. They
     // sort last instead, behind everything the scorer could rank.
+    //
+    // A work ranks by its best-matching record, since the kept one can be a
+    // copy that has the file but poorer metadata.
     const ranked = deduplicated
-        .filter(item => agentItemFilter(item))
-        .map(item => ({ item, score: scoreSearchResult(item, query) }))
+        .filter(({ kept }) => agentItemFilter(kept))
+        .map(({ kept, copies }) => ({
+            item: kept,
+            score: Math.max(...copies.map(item => scoreSearchResult(item, query))),
+        }))
         // Deterministic for equal scores, so `offset` pages a stable list
         // rather than one that depends on library iteration order.
         .sort(compareRankedResults);
@@ -308,12 +314,13 @@ export async function handleItemQuickSearchRequest(
         // `total_count` and promises that offsets page a stable list, so a page
         // that comes back short is the honest outcome; the item that failed is
         // one that could not have been returned on any page.
-        items = await serializeItemSearchRows(
+        const pageResult = await serializeItemSearchRows(
             page.map(entry => entry.item),
             page.length,
             ta,
             'handleItemQuickSearchRequest',
         );
+        items = pageResult.items;
     } else {
         // The search loaded only what ranking compares; the compact row also
         // reads child items, and note or parent data for anything that is not

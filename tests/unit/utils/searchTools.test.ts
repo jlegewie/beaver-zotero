@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    loadMetadataMatches,
     searchItemIDsByMetadataInLibraries,
     searchItemsByMetadata,
 } from "../../../react/utils/searchTools";
@@ -56,6 +57,23 @@ describe("searchItemsByMetadata", () => {
         };
     });
 
+    it('requires every title and creator term but allows different coauthors to match', async () => {
+        const items = await searchItemsByMetadata(4, {
+            title_terms: ['trial', 'maple'],
+            creator_terms: ['Ames', 'Lee'],
+            tags: ['policing'],
+        });
+        const conditions = executedSearches[0].conditions;
+        expect(conditions.filter(([name]) => name === 'title' || name === 'creator')).toEqual([
+            ['title', 'contains', 'trial'],
+            ['title', 'contains', 'maple'],
+            ['creator', 'contains', 'Ames'],
+            ['creator', 'contains', 'Lee'],
+        ]);
+        expect(conditions).not.toContainEqual(['joinMode', 'any', undefined]);
+        expect(items.map(item => item.id)).toEqual([3, 7]);
+    });
+
     it("ORs tags using separate library-scoped AND searches before sorting and limiting", async () => {
         const items = await searchItemsByMetadata(4, {
             title_query: "schools",
@@ -89,6 +107,106 @@ describe("searchItemsByMetadata", () => {
             1, 3, 7,
         ]);
         expect(items).toEqual([{ id: 1 }, { id: 3 }, { id: 7 }]);
+    });
+
+    it.each([
+        ['Hepatitis C', 'Hepatitis Care with vitamin C', 'Hepatitis C: care'],
+        ['Hepatitis C', 'Hépatitis Care', 'Hépatitis C'],
+        ['Y chromosome', 'Study chromosome', 'The Y chromosome'],
+        ['Vitamin A', 'Vitamin Absorption', 'Vitamin A in adults'],
+        ['Plan B', 'Plan Beta', 'Plan B’s cost'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン Cの効果'],
+        ['C 型肝炎', 'AC 型肝炎', '慢性C 型肝炎'],
+        ['TGF-β', 'TGF-βeta', 'TGF-β response'],
+        ['e-learning', 'online-learning', 'Using e-learning'],
+        ['(test) C', '(test) Care', '(test) C'],
+        ['Atlas Volume II', 'Atlas Volume III, Part II', 'Atlas Volume Ⅱ'],
+        ['ii trial', 'III trial', 'II trial'],
+        ['Series B1', 'Series B12', 'Series Ｂ１'],
+        ['Ｂ１ study', 'AB1 study', 'B1 study'],
+        ['Volume ６', 'Volume ６１', 'Volume 6'],
+        ['CO2 emissions', 'XCO2 emissions', 'CO<sub>2</sub> emissions'],
+        ['微积分II', '微积分III', '微积分II入門'],
+        ['卷6', '卷60', '卷６上'],
+        ['COVID19感染', 'ACOVID19感染', 'COVID19感染2020年'],
+    ])('checks the boundaries of %s before limiting results', async (query, other, target) => {
+        const fixtures = [other, target].map((title, id) => ({ id, getField: () => title }));
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+        expect(await loadMetadataMatches([0, 1], { title_query: query, limit: 1 })).toEqual([fixtures[1]]);
+    });
+
+    it.each([
+        ['E. coli infection', 'SE. coli infection', '<i>E. coli</i> infection in calves'],
+        ['T-cell exhaustion', 'CT-cell exhaustion', 'Study of T‑cell exhaustion'],
+        ['Vitamin A', 'Vitamin Absorption', 'Vitamin A in adults'],
+        ['Y chromosome', 'Study chromosome', 'The Y chromosome'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン C と健康'],
+        ['ビタミン C', 'ビタミン Care', 'ビタミン Cの効果'],
+        ['维生素 C', '维生素 Care', '维生素 C对健康的影响'],
+        ['비타민 C', '비타민 Cα', '비타민 C의 효과'],
+        ['C 型肝炎', 'AC 型肝炎', '慢性C 型肝炎'],
+        ['วิตามิน C', 'วิตามิน Care', 'วิตามิน C และสุขภาพ'],
+        ['วิตามิน C', 'วิตามิน Care', 'วิตามิน Cและสุขภาพ'],
+        ['विटामिन C', 'विटामिन Care', 'विटामिन C का प्रभाव'],
+    ])('keeps normalized Zotero matches for %s while rejecting embedded letters', async (query, other, title) => {
+        const normalizeForSearch = (value: string) => value.toLowerCase().replace(/<\/?i>/g, '').replace(/‑/g, '-');
+        vi.stubGlobal('Zotero', { ...Zotero, Utilities: { ...Zotero.Utilities, Internal: { normalizeForSearch } } });
+        try {
+            const fixtures = [other, title].map(value => ({ getField: () => value }));
+            vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+            expect(await loadMetadataMatches([1, 2], { title_query: query })).toEqual([fixtures[1]]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each([
+        [['Volume', '2'], 'Handbook Volume 12', 'Handbook Volume 2'],
+        [['C', '6'], 'Care 6', '6: <i>C</i>'],
+        [['C', '6'], 'C 16', '6: Cの効果'],
+        [['D'], 'Vitamin 3D', 'Vitamin D3'],
+        [['S'], 'The trader’s handbook', 'The trader’s handbook, Part S'],
+        [['L'], "L'art", "L'art, Part L"],
+        [['Volume', 'II'], 'Volume III', 'Volume Ⅱ'],
+        [['xiv'], 'XIVa', 'XIV'],
+        [['B1'], 'B12', 'Ｂ１'],
+        [['Ｂ１'], 'AB1', 'B₁'],
+        [['6'], '第６０巻', '第６巻'],
+        [['C'], 'ビタミン３Ｃ', 'ビタミンＣ３'],
+        [['H1N1'], 'H1N12', 'H1N1'],
+        [['2B'], '12B', '2B'],
+        [['CO2'], 'CO<sub>20</sub>', 'CO<sub>2</sub>'],
+        [['B1'], 'B<sup>12</sup>', 'B<span class="nocase">1</span>'],
+        [['微积分II'], '微积分III', '微积分II入門'],
+        [['卷6'], '卷60', '卷６上'],
+        [['COVID19感染'], 'ACOVID19感染', 'COVID19感染2020年'],
+    ] as const)('checks whole labels in %j before limiting candidates', async (terms, other, target) => {
+        const fixtures = [other, target].map(title => ({ getField: () => title }));
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue(fixtures as any);
+        expect(await loadMetadataMatches([0, 1], { title_terms: [...terms], limit: 1 })).toEqual([fixtures[1]]);
+    });
+
+    it('checks the mapped title of a statute', async () => {
+        const statute = { getField: (field: string, _: boolean, base: boolean) =>
+            field === 'title' && base ? 'Education Amendments, Title X' : '' };
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue([statute] as any);
+        expect(await loadMetadataMatches([1], { title_query: 'Title X' })).toEqual([statute]);
+    });
+
+    it.each(['a', 'y', '学', 'mix', 'civil', 'trial'])('leaves ordinary substring hits for %s alone', async query => {
+        const fixture = { id: 1 };
+        vi.mocked(Zotero.Items.getAsync).mockResolvedValue([fixture] as any);
+        expect(await loadMetadataMatches([1], { title_query: query })).toEqual([fixture]);
+        expect(await loadMetadataMatches([1], { title_terms: [query] })).toEqual([fixture]);
+    });
+
+    it('loads another batch when early substring hits are all false positives', async () => {
+        const ids = Array.from({ length: 600 }, (_, i) => i);
+        vi.mocked(Zotero.Items.getAsync).mockImplementation(async batch =>
+            batch.map(id => ({ id, getField: () => id === 230 ? 'Hepatitis C' : 'Hepatitis Care' })) as any);
+        const items = await loadMetadataMatches(ids, { title_query: 'Hepatitis C', limit: 1 });
+        expect(items.map(item => item.id)).toEqual([230]);
+        expect(Zotero.Items.getAsync).toHaveBeenCalledTimes(2);
     });
 
     it('filters years and full creator names before applying the result limit', async () => {

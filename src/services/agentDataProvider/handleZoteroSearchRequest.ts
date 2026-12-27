@@ -35,7 +35,7 @@ import {
     readItemField,
     ROW_DATA_TYPES,
 } from './utils';
-import { addSearchCondition, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
+import { addSearchCondition, FILENAME_CONDITION_FIELD, findVacuousNegation, InvalidConditionError, vacuousNegationMessage } from './searchConditions';
 
 
 /**
@@ -189,6 +189,7 @@ export async function handleZoteroSearchRequest(
         const warnings: string[] = [];
 
         // Add search conditions
+        const itemTypeConditions: ZoteroSearchCondition[] = [];
         for (const condition of request.conditions) {
             const isScoped = scopeSearch !== null && isScopableCollectionCondition(condition);
             // Two calls rather than one call on a chosen target: forming the
@@ -201,6 +202,29 @@ export async function handleZoteroSearchRequest(
             // scopedConditionCount guard below.
             if (added && isScoped) {
                 scopedConditionCount++;
+            }
+            if (added && condition.field === 'itemType') {
+                itemTypeConditions.push(condition);
+            }
+        }
+
+        // A filename condition matches attachments only, so next to a category or
+        // item type without them it selects nothing. Say so, or an empty page
+        // reads as "no such file".
+        if (request.conditions.some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
+            const matchesNothing = `Condition field='${FILENAME_CONDITION_FIELD}' matches attachments only, so it matches nothing with `;
+            const excludingType = request.join_mode === 'any' ? undefined : itemTypeConditions.find(({ operator, value }) =>
+                (operator === 'is' && !!value && value !== 'attachment') || (operator === 'isNot' && value === 'attachment'));
+            if (excludingType) {
+                warnings.push(
+                    `${matchesNothing}itemType ${excludingType.operator} '${excludingType.value}'. `
+                        + "Remove that condition and use item_category='attachment'."
+                );
+            } else if (!anyItemTypeCondition && (itemCategory === 'regular' || itemCategory === 'note')) {
+                warnings.push(
+                    `${matchesNothing}item_category='${itemCategory}'. `
+                        + "Use item_category='attachment', or 'all' to match other items too."
+                );
             }
         }
 
@@ -552,7 +576,7 @@ export async function handleZoteroSearchRequest(
             items: [],
             total_count: 0,
             error: error instanceof Error ? error.message : String(error),
-            error_code: error instanceof CollectionResolutionError ? error.code : 'search_failed',
+            error_code: error instanceof CollectionResolutionError || error instanceof InvalidConditionError ? error.code : 'search_failed',
         };
     }
 }

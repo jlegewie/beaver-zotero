@@ -825,6 +825,10 @@ export interface WSItemSearchByMetadataRequest extends WSBaseEvent {
     // Query parameters (at least one required, combined with AND)
     /** Keyword or phrase from the title (substring match) */
     title_query?: string;
+    /** All terms in any order. Numbers, single letters, Roman numerals and alphanumeric labels match whole. */
+    title_terms?: string[];
+    /** Each term must occur in a creator name, possibly on different creators. */
+    creator_terms?: string[];
     /** Author name to search (substring match) */
     author_query?: string;
     /** Publication/journal name to search (substring match) */
@@ -866,6 +870,10 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
+    /** Part of the scope could not be searched, a match could not be read, or a cap may have hidden matches. */
+    incomplete?: boolean;
+    /** Absolute zero-based positions of items among eligible matches when serialization skipped rows. */
+    item_offsets?: number[];
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';
@@ -1682,7 +1690,10 @@ export interface WSReadNoteResponse {
 
 /** Search condition for zotero_search */
 export interface ZoteroSearchCondition {
-    /** Zotero field to search */
+    /**
+     * Zotero field to search, or `filename` for an attachment's file name (sent
+     * only to clients that declare `zotero_search_filename`)
+     */
     field: string;
     /** Comparison operator */
     operator: string;
@@ -3332,6 +3343,17 @@ export const CLIENT_FEATURES = {
      * to declaring clients.
      */
     LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `zotero_search` accepts a `filename` condition, matching an attachment's
+     * file name with `contains`, `doesNotContain`, `is` or `isNot`. A client
+     * without it drops the condition with a warning and searches without it,
+     * so the backend only sends it to declaring clients.
+     */
+    ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
+    /** Search already prefers a copy with a file among matching records in the chosen library. */
+    SEARCH_PREFERS_FILE: 'search_prefers_file',
+    /** Metadata search accepts title_terms and creator_terms before deduplication and paging. */
+    METADATA_SEARCH_TERMS: 'metadata_search_terms',
     /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists
