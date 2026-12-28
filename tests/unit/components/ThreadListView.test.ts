@@ -21,12 +21,15 @@ const mocks = vi.hoisted(() => ({
     setDeleted: vi.fn(),
     records: [] as any[],
     openDraft: vi.fn(),
+    projectEditor: {},
+    openProjectEditor: vi.fn(),
     current: null as string | null,
     setListOpen: vi.fn(),
     listOpen: {},
 }));
 
 vi.mock('jotai', () => ({
+    useAtom: () => React.useState({ Pinned: false, Projects: false, Recent: false }),
     useAtomValue: (atom: unknown) => {
         if (atom === mocks.user) return { id: 'user' };
         if (atom === mocks.projects) return [];
@@ -35,13 +38,13 @@ vi.mock('jotai', () => ({
         return atom === mocks.views ? new Map() : null;
     },
     useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : atom === mocks.deleted ? mocks.setDeleted : vi.fn(),
-    useStore: () => ({ get: () => mocks.current, set: mocks.openDraft }),
+    useStore: () => ({ get: () => mocks.current, set: (atom: unknown, value: unknown) => atom === mocks.projectEditor ? mocks.openProjectEditor(value) : mocks.openDraft(atom, value) }),
 }));
 vi.mock('../../../react/utils/popupMessageUtils', () => ({ addPopupMessageAtom: {} }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
 vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {}, newThreadAtom: {} }));
 vi.mock('../../../react/atoms/messageComposition', () => ({ draftProjectIdAtom: {} }));
-vi.mock('../../../react/atoms/threadList', () => ({ projectsAtom: mocks.projects, projectsFailedAtom: {}, projectEditorAtom: {}, chatDraftsAtom: mocks.drafts, deletedDraftsAtom: mocks.deleted, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
+vi.mock('../../../react/atoms/threadList', () => ({ collapsedHistorySectionsAtom: {}, projectsAtom: mocks.projects, projectsFailedAtom: {}, projectEditorAtom: mocks.projectEditor, chatDraftsAtom: mocks.drafts, deletedDraftsAtom: mocks.deleted, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: mocks.user }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
 vi.mock('../../../src/utils/zoteroDataLoading', () => ({
@@ -87,6 +90,7 @@ import ThreadListView from '../../../react/components/ThreadListView';
 const thread = { id: 'thread-1', name: 'Reading list', isPinned: false, updatedAt: '2026-11-27T00:00:00Z' };
 
 const makeHistory = (listed: { pinned: unknown[]; groups: unknown[] }, visibleRows: unknown[] = []) => ({
+    showPinnedGroup: true,
     activeQuery: '',
     isLoading: false,
     view: { status: 'ready', error: null, hasMore: false, otherInstanceCount: 0 },
@@ -234,6 +238,18 @@ describe('the sidebar chat list', () => {
         expect(mocks.history.deleteThread).not.toHaveBeenCalled();
     });
 
+    it('opens the project editor from an empty, collapsed Projects section without toggling it', () => {
+        mocks.history = makeHistory({ pinned: [], groups: [] });
+        render();
+        const header = container.querySelector('section[aria-label="Projects"]')!;
+        const toggle = header.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+        act(() => toggle.click());
+        act(() => header.querySelector<HTMLButtonElement>('[aria-label="New Project"]')!.click());
+        expect(mocks.openProjectEditor).toHaveBeenCalledExactlyOnceWith({});
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(container.textContent).toContain('No chats yet');
+    });
+
     it('labels only the chat open in this window as the current chat', () => {
         const pinned = { ...thread, id: 'thread-2', isPinned: true };
         mocks.history = makeHistory({ pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] });
@@ -287,7 +303,7 @@ describe('the sidebar chat list', () => {
         expect(container.querySelector('.thread-filter-footer-note')?.textContent).toContain('Show all');
     });
 
-    it('keeps what was typed when the row being renamed moves to another group', () => {
+    it('keeps what was typed when a chat is pinned during rename', () => {
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Yesterday', threads: [thread] }] }, [thread]);
         render();
         act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename chat"]')!.click());
@@ -302,7 +318,7 @@ describe('the sidebar chat list', () => {
             typed.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }));
         });
 
-        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
+        mocks.history = makeHistory({ pinned: [{ ...thread, isPinned: true }], groups: [] }, [thread]);
         render();
 
         const input = container.querySelector<HTMLInputElement>('.history-row-rename')!;

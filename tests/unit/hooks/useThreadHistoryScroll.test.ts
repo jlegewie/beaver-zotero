@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultStore } from 'jotai';
+import { collapsedHistorySectionsAtom } from '../../../react/atoms/threadList';
 import { historyUpdatesAtom } from '../../../react/atoms/runActivity';
 import { useThreadHistoryScroll } from '../../../react/hooks/useThreadHistoryScroll';
 import type { ThreadHistory } from '../../../react/hooks/useThreadHistory';
@@ -49,6 +50,7 @@ afterEach(() => {
     act(() => root.unmount());
     container.remove();
     getDefaultStore().set(historyUpdatesAtom, {});
+    getDefaultStore().set(collapsedHistorySectionsAtom, collapsedHistorySectionsAtom.init);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -111,6 +113,27 @@ describe('continuous thread history', () => {
         height.mockReturnValue(400);
         resize!();
         expect(acknowledgeHistory).toHaveBeenCalledExactlyOnceWith({ beyond: 1 });
+    });
+
+    it('pauses paging and leaves hidden chat updates pending until their section opens', () => {
+        const acknowledgeHistory = vi.fn();
+        vi.stubGlobal('Zotero', { Beaver: { agentRuns: { acknowledgeHistory } } });
+        vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+        history.showPinnedGroup = true;
+        history.attentionIds = ['chat', 'pin', 'beyond'];
+        history.groups = [{ label: 'Today', threads: [{ id: 'chat' }] }] as ThreadHistory['groups'];
+        history.pinnedThreads = [{ id: 'pin' }] as ThreadHistory['pinnedThreads'];
+        const store = getDefaultStore();
+        render();
+        act(() => store.set(collapsedHistorySectionsAtom, { Pinned: false, Recent: true, Projects: false }));
+        act(() => store.set(historyUpdatesAtom, { chat: 1, pin: 2, beyond: 3 }));
+        expect(acknowledgeHistory).toHaveBeenCalledExactlyOnceWith({ pin: 2 });
+        notify();
+        expect(history.loadMore).not.toHaveBeenCalled();
+        act(() => store.set(collapsedHistorySectionsAtom, { Pinned: true, Recent: false, Projects: false }));
+        expect(acknowledgeHistory).toHaveBeenLastCalledWith({ chat: 1, beyond: 3 });
+        notify();
+        expect(history.loadMore).toHaveBeenCalledTimes(1);
     });
 
     it('prefetches inside its own viewport and admits only one request per page', () => {

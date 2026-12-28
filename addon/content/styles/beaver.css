@@ -4259,6 +4259,52 @@
     opacity: 0.8;
 }
 
+[id^="beaver-pane-"] .history-section-heading {
+    display: flex;
+    align-items: center;
+}
+
+[id^="beaver-pane-"] .history-section-heading button {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+}
+
+[id^="beaver-pane-"] .history-section-heading button[aria-expanded] {
+    flex: 1;
+}
+
+[id^="beaver-pane-"] .history-section-heading .history-add-project {
+    width: 24px;
+    justify-content: center;
+}
+
+[id^="beaver-pane-"] .history-section-heading .history-add-project:hover {
+    background: var(--fill-quinary);
+}
+
+[id^="beaver-pane-"] .history-section-heading button:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+}
+
+[id^="beaver-pane-"] .history-section-heading:not(:hover) [aria-expanded="true"]:not(:focus-visible) svg,
+[id^="beaver-pane-"] .history-section-heading:not(:hover) .history-add-project:not(:focus-visible) {
+    opacity: 0;
+}
+
 /* "No matching chats" under the chats heading, when tables were found. */
 [id^="beaver-pane-"] .thread-empty-beside-tables {
     padding: 4px 16px 8px;

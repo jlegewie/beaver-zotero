@@ -82,7 +82,6 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
     const name = thread.name || UNNAMED_CHAT;
     const { status, unseen, words, attention } = useThreadRowMarks(thread);
 
-    // The nav density has no age on the row: its date headings carry it.
     const age = density === 'compact' ? formatCompactTime(thread.updatedAt)
         : density === 'detailed' ? formatTimeAgo(thread.updatedAt)
         : null;
