@@ -3776,7 +3776,7 @@
 
 /* ── Home composer dock and trays ──
  * At most one tray sits under the homepage input: the feature-credit card or
- * line, the research-table notice, or the actions tray. A tray is inset from
+ * the research-table notice. The actions line follows it. A tray is inset from
  * both sides and its top slides up behind the input's bottom edge, so only
  * its sides and rounded bottom show. The inset is at least the input's corner
  * radius, so the tray's top corners stay hidden behind the input's flat
@@ -3802,12 +3802,6 @@
     border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
     background-color: var(--beaver-fill-chip);
     font-size: 0.95rem;
-}
-
-/* A tray holding a single line. */
-.beaver-root .home-tray.is-line {
-    padding-top: calc(6px + var(--beaver-radius-card));
-    padding-bottom: 6px;
 }
 
 /* ── Slide presence ──
@@ -3845,31 +3839,31 @@
     }
 }
 
-/* ── Home actions tray ──
- * Right-aligned, so the start of the line stays free for other content, and
- * capped so a long title doesn't run across a wide window. */
-.beaver-root .home-tray + .home-actions-tray {
-    margin-top: 3px;
-    padding-top: 6px;
-    border-radius: var(--beaver-radius-card);
-}
-
+/* ── Home actions line ──
+ * The project picker and the actions for the current selection, as plain text
+ * under the input. The side padding lines the picker's icon up with the
+ * input's text (its card padding plus border) and the actions caret with the
+ * send button (`.composer-controls` reaches 0.2rem into that padding). The
+ * bottom margin sets the launcher's buttons apart from the composer. */
 .beaver-root .home-actions-tray {
-    flex-direction: row;
+    display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: 4px;
+    margin: 3px 0 0.3rem;
+    padding-inline: calc(var(--beaver-card-pad-x) + 1px) calc(var(--beaver-card-pad-x) + 1px - 0.2rem);
 }
 
-/* Keep the width cap and padding offsets on the same tray item while
- * the menu button mounts and removes its tooltip. */
+/* Keep the width cap and padding offset on the same item while the menu
+ * button mounts and removes its tooltip. */
 .beaver-root .home-actions-tray-menu {
     min-width: 0;
     max-width: min(calc(100% + 6px), 18rem);
-    margin: -3px -6px -3px 0;
+    margin-inline-end: -6px;
 }
 
 .beaver-root .home-actions-tray button.home-actions-tray-button.project-picker {
-    margin: -3px auto -3px -6px;
+    margin-inline-start: -6px;
     flex-shrink: 0;
     max-width: 55%;
 }
@@ -3885,19 +3879,22 @@
     max-width: 100%;
 }
 
-/* A quiet line like the feature-credits line. */
+/* The side padding is for the hover background; the negative margins above keep
+ * the content on the line's edges. The font size is set here, not on the line,
+ * because the open menus render inside the line and would inherit it. */
 .beaver-root button.home-actions-tray-button {
     display: flex;
     align-items: center;
     gap: 5px;
     padding: 3px 6px;
     border-radius: 6px;
-    font-size: inherit;
+    font-size: 0.875rem;
     color: var(--fill-secondary);
 }
 
-.beaver-root .home-actions-tray-caret {
-    opacity: 0.6;
+.beaver-root button.home-actions-tray-button:is(:hover, [aria-expanded="true"]) {
+    background-color: var(--beaver-fill-hover);
+    color: var(--fill-primary);
 }
 
 /* The menu's title: what the actions act on, with the object's own icon and
