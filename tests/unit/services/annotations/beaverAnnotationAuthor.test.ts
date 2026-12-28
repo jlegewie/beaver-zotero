@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../../src/services/agentDataProvider/utils", () => ({
   getAttachmentFileStatus: vi.fn(),
+  checkLibraryExcluded: vi.fn(() => null),
 }));
 
 import { createHighlightAnnotation } from "../../../../src/services/annotations/createAnnotation";

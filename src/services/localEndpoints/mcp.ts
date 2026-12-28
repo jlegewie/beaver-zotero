@@ -1,4 +1,5 @@
 import { logger } from '@beaver/agent-core/platform/logger';
+import { isLibraryAccessReady } from '../agentDataProvider/utils';
 import { MCPService } from '../mcpService';
 import { publishBridge } from './mcp/bridge';
 import { catalog } from './mcp/catalog';
@@ -20,9 +21,12 @@ export function registerMcpServer(writeToolsEnabled: boolean) {
         service.registerTool(def.name, def, async args => {
             const account = Zotero.Beaver.account;
             const generation = account?.getGeneration();
+            if (!isLibraryAccessReady()) {
+                return mcpError('Library access is not ready. Check Beaver’s connection in Zotero and try again shortly.');
+            }
             const revocations = Zotero.Beaver.libraryRevocations;
             const scope = JSON.stringify(Zotero.Beaver.searchableLibraryIds);
-            const current = () => active && account === Zotero.Beaver.account && account?.getSnapshot().session
+            const current = () => active && isLibraryAccessReady() && account === Zotero.Beaver.account && account?.getSnapshot().session
                 && revocations === Zotero.Beaver.libraryRevocations
                 && generation === account.getGeneration() && scope === JSON.stringify(Zotero.Beaver.searchableLibraryIds);
             if (!current()) return mcpError('MCP access unavailable');

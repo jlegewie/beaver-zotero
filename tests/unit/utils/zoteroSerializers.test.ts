@@ -22,6 +22,8 @@ vi.mock('../../../react/atoms/profile', () => ({
 }));
 
 import {
+    serializeItem,
+    serializeCollection,
     serializeItemStub,
     serializeAttachmentStub,
     serializeNote,
@@ -65,6 +67,27 @@ describe('zoteroSerializers portable id emission', () => {
             getPrimaryIDForType: vi.fn(() => 8),
             getName: vi.fn(() => 'author'),
         };
+    });
+
+    it('keeps copied item and collection relations out of search results and chat context', async () => {
+        const date = '2026-01-02T00:00:00Z';
+        const item = baseItem({
+            getCollections: () => [],
+            isInTrash: () => false,
+            toJSON: () => ({ publisher: 'Press', relations: { 'owl:sameAs': 'http://zotero.org/groups/42/items/PRIVATE1' } }),
+        });
+        const collection = {
+            libraryID: 1, key: 'COLLECT1', name: 'Copy', version: 1,
+            toJSON: () => ({ relations: { 'owl:sameAs': 'http://zotero.org/groups/42/collections/PRIVATE2' } }),
+        };
+        vi.stubGlobal('Zotero', { ...Zotero, Date: { ...Zotero.Date, sqlToISO8601: () => date } });
+        try {
+            const hit = await serializeItem(item as any, date, { skipHash: true });
+            expect(hit.item_json).toEqual({ publisher: 'Press' });
+            expect(await serializeCollection(collection as any, date)).toMatchObject({ name: 'Copy', relations: null });
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     describe('serializeItemStub', () => {

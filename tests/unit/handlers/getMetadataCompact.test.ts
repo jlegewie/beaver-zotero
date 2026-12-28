@@ -248,6 +248,16 @@ describe('metadata identity and field quality', () => {
         expect(result.items).toEqual([]);
     });
 
+    it('omits raw relations that identify a copy in another library', async () => {
+        const item = regularItem('AAAAAAAA', { toJSON: () => ({
+            title: 'Copy', relations: { 'owl:sameAs': 'http://zotero.org/groups/123/items/PRIVATE1' },
+        }) });
+        mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });
+        const result = await handleGetMetadataRequest(request());
+        expect(result.items[0]).toMatchObject({ item_id: 'u-AAAAAAAA', title: 'Copy' });
+        expect(result.items[0]).not.toHaveProperty('relations');
+    });
+
     it('normalizes a legacy ID and removes escaped control-only URLs', async () => {
         const item = regularItem('AAAAAAAA', { toJSON: () => ({ itemType: 'journalArticle', title: 'Source', url: String.raw`\u0000\u0000` }) });
         mocks.resolveItemReference.mockResolvedValue({ status: 'found', item });

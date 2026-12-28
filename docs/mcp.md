@@ -69,7 +69,7 @@ Add to `.cursor/mcp.json`:
 
 Install Node.js and use the copied configuration, which points to `beaver-mcp-stdio.mjs` in this profile’s Zotero data directory. Keep it beside the plugin-generated `beaver-mcp.json`. This file contains the port, instance route and public discovery information. Existing configurations with an extra port argument still work. The file takes precedence so configurations follow port changes. For multiple profiles copy each profile’s own script path.
 
-If Zotero is closed, the bridge can answer initialization, discovery and tool listing from the last published catalog. Open the matching profile before using a tool. The bridge reconnects automatically. If MCP is disabled or the plugin is missing, enable it in Zotero. If signed out, sign in to Beaver. The bridge never starts Zotero.
+If Zotero is closed or still starting, the bridge can answer initialization, discovery and tool listing from the last published catalog. Open the matching profile before using a tool. The bridge reconnects automatically. If MCP is disabled or the plugin is missing, enable it in Zotero. If signed out, sign in to Beaver. The bridge never starts Zotero. If library access is still loading, check Beaver’s connection and try again once it loads. The bridge waits up to ten minutes for writes and three minutes for reads. Your client may time out sooner. Check Zotero before retrying a timed-out write.
 
 ## Testing
 

@@ -120,35 +120,6 @@ export function formatZoteroCreatorsString(creators: ZoteroCreator[] | null | un
 }
 
 /**
- * Get collections from Zotero item
- * @param item Zotero item
- * @returns Array of collections
- */
-async function getCollectionsFromItem(item: Zotero.Item): Promise<ZoteroCollection[] | null> {
-    const collectionPromises = item.getCollections()
-        .map(async (collection_id) => {
-            const col = Zotero.Collections.get(collection_id);
-            if (!col) {
-                logger(`getCollectionsFromItem: Collection ${collection_id} not found for item ${item.libraryID}/${item.key}, skipping`, 1);
-                return null;
-            }
-            const collection = col.toJSON();
-            return {
-                library_id: item.libraryID,
-                zotero_key: collection.key,
-                ...serializeCollectionReadIdentity(col),
-                zotero_version: collection.version,
-                date_modified: await getCollectionClientDateModifiedAsISOString(collection_id),
-                parent_collection: collection.parentCollection || null,
-                relations: Object.keys(collection.relations).length > 0 ? collection.relations : null,
-            } as ZoteroCollection;
-        })
-    const collections = (await Promise.all(collectionPromises)).filter((c): c is ZoteroCollection => c !== null);
-
-    return collections.length > 0 ? collections : null;
-}
-
-/**
  * Gets identifiers from a Zotero item
  * @param item Zotero item
  * @returns Object with identifiers
@@ -272,7 +243,8 @@ export async function serializeCollection(
         zotero_version: collection.version,
         date_modified: finalDateModified,
         parent_collection: collectionJSON.parentCollection || null,
-        relations: Object.keys(collectionJSON.relations).length > 0 ? collectionJSON.relations : null,
+        // A copied collection may link back to an excluded library.
+        relations: null,
     } as ZoteroCollection;
 }
 
@@ -288,7 +260,7 @@ export async function serializeItem(item: Zotero.Item, clientDateModified: strin
 
     // ------- 1. Get full item data -------
     // @ts-ignore - Returns of item.toJSON are not typed correctly
-    const {abstractNote, key, libraryID, itemType, deleted, dateAdded, dateModified, accessDate, creators, collections, tags, version, ...fullItemData } = item.toJSON();
+    const {abstractNote, key, libraryID, itemType, deleted, dateAdded, dateModified, accessDate, creators, collections, tags, version, relations, ...fullItemData } = item.toJSON();
 
     // ------- 2. Extract fields for hashing -------
     const hashedFields: ItemDataHashedFields = {

@@ -247,8 +247,9 @@ export async function handleGetMetadataRequest(
             if ('url' in itemData) itemData.url = cleanMetadataUrl(itemData.url);
             itemData.library_ref = libraryRefForLibraryID(libraryId) ?? undefined;
             
-            // Return all fields (including tags and collections)
+            // Raw relations can identify the source of a copy in an excluded library.
             const result: Record<string, any> = { ...itemData };
+            delete result.relations;
 
             // The citation-shaped labels, which `toJSON` does not carry. Only
             // for regular items: a note or attachment has no reference to
