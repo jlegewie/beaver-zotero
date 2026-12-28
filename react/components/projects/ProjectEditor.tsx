@@ -209,7 +209,7 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
                 </label>
                 <label>
                     Instructions for chats in this project <span className="font-color-tertiary">(optional)</span>
-                    <textarea className="project-field" rows={4} placeholder="For example, compare the methods used by each study."
+                    <textarea className="project-field" rows={4} placeholder="What is this project about?"
                         value={description} maxLength={16000} disabled={saving} onChange={event => setDescription(event.target.value)} />
                 </label>
                 <DragDropWrapper target={{ ...picks, areaAnnotationError, disabled: saving, addCollection, addAttachments: add, onError: setError }}>
@@ -225,13 +225,13 @@ function ProjectForm({ editor, close, project }: FormProps & { project?: Project
                                 target={{ ...picks, entries, pickCollection, setFilters: noop,
                                     filters: { libraryIds: [], collectionIds: collections.map(c => c.id), tagSelections: [] } }} />
                         </div>
-                        <div className="font-color-secondary text-sm">Beaver uses these sources as background and can search elsewhere.</div>
+                        {/* <div className="font-color-secondary text-sm">Beaver uses these sources as background and can search elsewhere.</div> */}
                         {attachments.length ? (
                             <RequestChips userPrompt={{ attachments }} editing={saving ? undefined : {
                                 onRemove: ref => { if (ref.kind === 'attachment') remove(ref.key); },
                                 onRemoveAll: attachments.length > 1 ? () => setAttachments([]) : undefined,
                             }} />
-                        ) : <div className="project-drop-hint">Drop Zotero items or files here, or use +</div>}
+                        ) : <div className="project-drop-hint">Drop Zotero items, collections or files here, or use +</div>}
                         {unavailable && <div className="font-color-secondary text-sm" role="status">
                             Some sources belong to unavailable or excluded libraries. Beaver skips them on this device.
                         </div>}

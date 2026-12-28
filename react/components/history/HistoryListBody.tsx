@@ -230,7 +230,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
                             Retry loading projects
                         </Button>}
                         {projects.map(project => <ProjectHistory key={project.id} project={project}
-                            history={history} chatRow={projectRow} onOpened={onChatOpened} />)}
+                            history={history} density={style.density} chatRow={projectRow} onOpened={onChatOpened} />)}
                     </>)}
                     {combined ? (
                         groups.length > 0 && group(kindHeading('chats'), 'Matching chats', groups.flatMap(g => g.threads).map(chatRow))

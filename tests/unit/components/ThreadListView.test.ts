@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     user: {},
     drafts: {},
     projects: {},
+    projectRows: [] as unknown[],
     draftIds: {},
     deleted: {},
     setDeleted: vi.fn(),
@@ -29,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('jotai', () => ({
     useAtomValue: (atom: unknown) => {
         if (atom === mocks.user) return { id: 'user' };
-        if (atom === mocks.projects) return [];
+        if (atom === mocks.projects) return mocks.projectRows;
         if (atom === mocks.drafts) return mocks.records;
         if (atom === mocks.draftIds) return new Set(mocks.records.map(r => r.threadId));
         return atom === mocks.views ? new Map() : null;
@@ -73,7 +74,7 @@ vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, 
 vi.mock('../../../react/components/ThreadRowMark', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, SearchIcon: NullIcon, EditIcon: NullIcon, DeleteIcon: NullIcon, TickIcon: NullIcon, CancelIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
+    return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, SearchIcon: NullIcon, EditIcon: NullIcon, DeleteIcon: NullIcon, TickIcon: NullIcon, CancelIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, Folder02Icon: NullIcon, Folder03Icon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
@@ -113,6 +114,7 @@ const render = () => act(() => root.render(React.createElement(ThreadListView)))
 
 beforeEach(() => {
     mocks.records = [];
+    mocks.projectRows = [];
     mocks.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -121,6 +123,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
 
 describe('the sidebar chat list', () => {
+    it('gives project rows the same density as the chats around them', () => {
+        mocks.projectRows = [{ id: 'ocean', updated_at: '', data: { name: 'Ocean' } }];
+        mocks.history = { ...makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]), showPinnedGroup: true };
+        render();
+        const density = (row: string) => [...container.querySelector(row)!.classList].filter(c => /^history-row-(compact|nav|detailed)$/.test(c));
+        expect(density('[data-project-id="ocean"]')).toEqual(['history-row-detailed']);
+        expect(density('[data-project-id="ocean"]')).toEqual(density('[data-thread-id="thread-1"]'));
+    });
+
     it('labels a textless draft with the first available source after loading its display data', async () => {
         const item = {
             loaded: false,

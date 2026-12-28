@@ -3874,6 +3874,11 @@
     border-inline-start: 1px solid var(--fill-quinary);
 }
 
+/* Detailed rows are inset further; keep the line under the folder icon. */
+.beaver-root .history-row-detailed + .project-chats {
+    margin-left: 24px;
+}
+
 .beaver-root .home-actions-tray button.home-actions-tray-button {
     min-width: 0;
     max-width: 100%;
@@ -7629,7 +7634,7 @@
     overflow-y: auto;
     gap: 18px;
     padding: clamp(14px, 4%, 22px);
-    background: var(--beaver-surface-overlay);
+    background: white;
     color: var(--fill-primary);
     border: 1px solid var(--fill-quinary);
     border-radius: 14px;

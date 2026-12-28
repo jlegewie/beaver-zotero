@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { ProjectSummary } from '@beaver/agent-core/transport/threadService';
-import HistoryRow from '@beaver/agent-ui/primitives/HistoryRow';
+import HistoryRow, { type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { newThreadAtom, type ThreadData } from '../../atoms/threads';
@@ -17,6 +17,8 @@ import ChatLoadFailure from '../ChatLoadFailure';
 interface Props {
     project: ProjectSummary;
     history: ThreadHistory;
+    /** The density of the list's chat rows, so projects line up with them. */
+    density: HistoryRowDensity;
     chatRow: (thread: ThreadData) => React.ReactNode;
     onOpened?: () => void;
 }
@@ -45,7 +47,7 @@ function ProjectChats({ project, history, chatRow }: Props) {
 }
 
 export function ProjectHistory(props: Props) {
-    const { project, onOpened } = props;
+    const { project, density, onOpened } = props;
     const { id, data } = project;
     const [expanded, setExpanded] = useState(false);
     const [renaming, setRenaming] = useState(false);
@@ -69,7 +71,7 @@ export function ProjectHistory(props: Props) {
         }
     };
     return <>
-        <HistoryRow density="nav" name={data.name} expanded={expanded}
+        <HistoryRow density={density} name={data.name} expanded={expanded}
             rowAttributes={{ 'data-project-id': id }}
             nameContent={<span className="display-flex items-center gap-2">
                 <Icon icon={expanded ? Folder03Icon : Folder02Icon} size={15} className="flex-shrink-0" />
