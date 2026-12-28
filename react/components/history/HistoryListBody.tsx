@@ -128,12 +128,12 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
                 <button type="button" aria-expanded={!closed}
                     onClick={() => setCollapsed(previous => ({ ...previous, [label]: !previous[label] }))}>
                     {label}
-                    <Icon icon={closed ? ArrowRightIcon : ArrowDownIcon} size={14} aria-hidden="true" />
+                    <Icon icon={closed ? ArrowRightIcon : ArrowDownIcon} size={11} aria-hidden="true" className="-ml-1" />
                 </button>
                 {label === 'Projects' && (
                     <button type="button" className="history-add-project" aria-label="New Project" title="New Project"
                         onClick={() => store.set(projectEditorAtom, {})}>
-                        <Icon icon={PlusSignIcon} size={15} aria-hidden="true" />
+                        <Icon icon={PlusSignIcon} size={13} aria-hidden="true" />
                     </button>
                 )}
             </div>,
