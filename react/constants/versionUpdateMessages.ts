@@ -765,6 +765,26 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         inPanel: true,
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.33.0" target='_blank'>Full changelog</a>`,
     },
+    {
+        version: "0.34.0",
+        title: "Version 0.34: Projects and better search",
+        featureList: [
+            {
+                title: "Organize your chats into projects",
+                description: "Keep related chats together, with instructions and papers that Beaver uses in all of them.",
+            },
+            {
+                title: "Better library search",
+                description: "Find papers by file name and with improved matching for partial titles.",
+            },
+            {
+                title: "Consistent Page Labels",
+                description: "Citations, quotes and annotations show the page label printed in the PDF, where available.",
+            },
+        ],
+        inPanel: true,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.34.0" target='_blank'>Full changelog</a>`,
+    },
 ];
 
 versionUpdateMessageList.sort((a, b) => compareVersions(a.version, b.version));
