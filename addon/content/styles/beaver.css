@@ -3951,7 +3951,7 @@
 
 /* ── Home composer dock and trays ──
  * At most one tray sits under the homepage input: the feature-credit card or
- * line, the research-table notice, or the actions tray. A tray is inset from
+ * the research-table notice. The actions line follows it. A tray is inset from
  * both sides and its top slides up behind the input's bottom edge, so only
  * its sides and rounded bottom show. The inset is at least the input's corner
  * radius, so the tray's top corners stay hidden behind the input's flat
@@ -3977,12 +3977,6 @@
     border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
     background-color: var(--beaver-fill-chip);
     font-size: 0.95rem;
-}
-
-/* A tray holding a single line. */
-.beaver-root .home-tray.is-line {
-    padding-top: calc(6px + var(--beaver-radius-card));
-    padding-bottom: 6px;
 }
 
 /* ── Slide presence ──
@@ -4020,23 +4014,44 @@
     }
 }
 
-/* ── Home actions tray ──
- * Right-aligned, so the start of the line stays free for other content, and
- * capped so a long title doesn't run across a wide window. */
+/* ── Home actions line ──
+ * The project picker and the actions for the current selection, as plain text
+ * under the input. The side padding lines the picker's icon up with the
+ * input's text (its card padding plus border) and the actions caret with the
+ * send button (`.composer-controls` reaches 0.2rem into that padding). The
+ * bottom margin sets the launcher's buttons apart from the composer. */
 .beaver-root .home-actions-tray {
-    flex-direction: row;
+    display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: 4px;
+    margin: 3px 0 0.3rem;
+    padding-inline: calc(var(--beaver-card-pad-x) + 1px) calc(var(--beaver-card-pad-x) + 1px - 0.2rem);
 }
 
-/* The button's tooltip wraps it in its own element (the menu and tooltip
- * render after it); both must be allowed to shrink for a long label to
- * truncate. The wrapper's negative margin keeps the caret where it would sit
- * without the button's hover padding. */
-.beaver-root .home-actions-tray > :first-child {
+/* Keep the width cap and padding offset on the same item while the menu
+ * button mounts and removes its tooltip. */
+.beaver-root .home-actions-tray-menu {
     min-width: 0;
     max-width: min(calc(100% + 6px), 18rem);
-    margin: -3px -6px -3px 0;
+    margin-inline-end: -6px;
+}
+
+.beaver-root .home-actions-tray button.home-actions-tray-button.project-picker {
+    margin-inline-start: -6px;
+    flex-shrink: 0;
+    max-width: 55%;
+}
+
+.beaver-root .project-chats {
+    margin: 2px 0 4px 16px;
+    padding-inline-start: 5px;
+    border-inline-start: 1px solid var(--fill-quinary);
+}
+
+/* Detailed rows are inset further; keep the line under the folder icon. */
+.beaver-root .history-row-detailed + .project-chats {
+    margin-left: 24px;
 }
 
 .beaver-root .home-actions-tray button.home-actions-tray-button {
@@ -4044,19 +4059,22 @@
     max-width: 100%;
 }
 
-/* A quiet line like the feature-credits line. */
+/* The side padding is for the hover background; the negative margins above keep
+ * the content on the line's edges. The font size is set here, not on the line,
+ * because the open menus render inside the line and would inherit it. */
 .beaver-root button.home-actions-tray-button {
     display: flex;
     align-items: center;
     gap: 5px;
     padding: 3px 6px;
     border-radius: 6px;
-    font-size: inherit;
+    font-size: 0.875rem;
     color: var(--fill-secondary);
 }
 
-.beaver-root .home-actions-tray-caret {
-    opacity: 0.6;
+.beaver-root button.home-actions-tray-button:is(:hover, [aria-expanded="true"]) {
+    background-color: var(--beaver-fill-hover);
+    color: var(--fill-primary);
 }
 
 /* The menu's title: what the actions act on, with the object's own icon and
@@ -4419,6 +4437,52 @@
     letter-spacing: 0.04em;
     color: var(--fill-primary);
     opacity: 0.8;
+}
+
+[id^="beaver-pane-"] .history-section-heading {
+    display: flex;
+    align-items: center;
+}
+
+[id^="beaver-pane-"] .history-section-heading button {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+}
+
+[id^="beaver-pane-"] .history-section-heading button[aria-expanded] {
+    flex: 1;
+}
+
+[id^="beaver-pane-"] .history-section-heading .history-add-project {
+    width: 24px;
+    justify-content: center;
+}
+
+[id^="beaver-pane-"] .history-section-heading .history-add-project:hover {
+    background: var(--fill-quinary);
+}
+
+[id^="beaver-pane-"] .history-section-heading button:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+}
+
+[id^="beaver-pane-"] .history-section-heading:not(:hover) [aria-expanded="true"]:not(:focus-visible) svg,
+[id^="beaver-pane-"] .history-section-heading:not(:hover) .history-add-project:not(:focus-visible) {
+    opacity: 0;
 }
 
 /* "No matching chats" under the chats heading, when tables were found. */
@@ -8230,4 +8294,81 @@
 .beaver-root .library-access-body,
 .beaver-root .library-access-suggestions {
     scroll-margin-bottom: 16px;
+}
+
+.beaver-root .project-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    padding: 10px;
+    background: rgba(0, 0, 0, 0.25);
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.beaver-root .project-editor {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: min(100%, 460px);
+    max-height: 100%;
+    overflow-y: auto;
+    gap: 18px;
+    padding: clamp(14px, 4%, 22px);
+    background: var(--material-background);
+    color: var(--fill-primary);
+    border: 1px solid var(--fill-quinary);
+    border-radius: 14px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+.beaver-root .project-editor :is(input, textarea) {
+    appearance: none;
+    background: transparent;
+    color: inherit;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    width: 100%;
+    min-width: 0;
+}
+
+.beaver-root .project-editor .project-field {
+    box-sizing: border-box;
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--fill-senary);
+    border: 1px solid var(--fill-quinary);
+    resize: vertical;
+    line-height: 1.45;
+}
+
+.beaver-root .project-editor .project-field:focus-within {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-blue) 16%, transparent);
+}
+
+.beaver-root .project-context {
+    border-radius: 10px;
+    padding: 8px 12px 12px;
+    border: 1px solid var(--fill-quinary);
+}
+
+.beaver-root .project-context .composer-attachments {
+    margin: 8px 0 0;
+}
+
+.beaver-root .project-drop-hint {
+    border: 1px dashed var(--fill-quarternary);
+    border-radius: 6px;
+    padding: 12px 6px;
+    text-align: center;
+    color: var(--fill-secondary);
+    font-size: 0.95rem;
+    margin-top: 6px;
 }

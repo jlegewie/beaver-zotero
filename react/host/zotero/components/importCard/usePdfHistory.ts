@@ -23,6 +23,7 @@ export function usePdfHistory(actions: ItemCreatingAgentAction[], pdfs?: Map<str
         return ref ? [{ id: action.id, libraryId, ref, item: result.zotero_key }] : [];
     });
     const signature = JSON.stringify([generation, rows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature covers every row field without refetching on each render
     const stable = useMemo(() => rows, [signature]);
     const [local, setLocal] = useState<{ rows: typeof rows; config: string; tried: Map<string, boolean> }>();
     // Standalone completions refresh only the local safeguard, never the action endpoint.

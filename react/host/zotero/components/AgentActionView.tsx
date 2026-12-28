@@ -706,7 +706,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         };
 
         return (
-            <div className="agent-action-view rounded-card flex flex-col min-w-0 border-card mb-2">
+            <div className="agent-action-view rounded-card min-w-0 border-card mb-2">
                 <div className="display-flex flex-row py-15 bg-senary border-bottom-quinary">
                     <div
                         className="variant-ghost-secondary display-flex flex-row py-15 gap-2 text-left mt-015"
@@ -734,7 +734,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     }
 
     return (
-        <div className="agent-action-view rounded-card flex flex-col min-w-0 border-card mb-2">
+        <div className="agent-action-view rounded-card min-w-0 border-card mb-2">
             <div
                 className={`
                     display-flex flex-row py-15 bg-senary items-start

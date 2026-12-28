@@ -161,7 +161,7 @@ const defaultSleep = (ms: number): Promise<void> =>
  */
 function describeAttemptEnd(error: unknown): string {
     if (!(error instanceof AgentConnectionError)) {
-        return error instanceof Error ? error.name : 'unknown error';
+        return 'unknown error';
     }
     const { stage, socketOpened, closeCode, timedOut } = error.evidence;
     const how = timedOut
@@ -273,8 +273,7 @@ export async function connectWithRetry(
                 return { kind: 'connected', attemptsMade };
             } catch (error: unknown) {
                 logger(
-                    `${prefix} connect attempt ${attemptLabel(attempt)} failed after ${Date.now() - attemptStartedAt}ms (${describeAttemptEnd(error)}):`,
-                    error,
+                    `${prefix} connect attempt ${attemptLabel(attempt)} failed after ${Date.now() - attemptStartedAt}ms (${describeAttemptEnd(error)})`,
                     1,
                 );
                 lastFailure = error;
@@ -325,7 +324,7 @@ export async function connectWithRetry(
             lastFailure instanceof AgentConnectionError
                 ? lastFailure.evidence
                 : baselineConnectionEvidence('opening', {
-                      errorName: lastFailure instanceof Error ? lastFailure.name : 'UnknownError',
+                      errorName: lastFailure instanceof TypeError ? 'TypeError' : lastFailure instanceof Error ? 'Error' : 'UnknownError',
                   });
         return { kind: 'failed', attemptsMade, evidence, cause: lastFailure };
     } finally {

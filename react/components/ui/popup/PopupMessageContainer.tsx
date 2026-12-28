@@ -16,13 +16,9 @@ const PopupMessageContainer: React.FC<PopupMessageContainerProps> = ({ className
         return null;
     }
 
-    const containerClassName = ['flex flex-col-reverse gap-2', className]
-        .filter(Boolean)
-        .join(' ');
-
     return (
-        // Messages stack from bottom up so the latest appears closest to the input
-        <div className={containerClassName}>
+        // The newest message comes first, on top. Each card's own margin spaces the stack.
+        <div className={className}>
             {messages.slice(0, MAX_MESSAGES).map((message) => (
                 <PopupMessageItem key={message.id} message={message} />
             ))}

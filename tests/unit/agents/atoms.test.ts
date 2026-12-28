@@ -120,7 +120,6 @@ describe('allUserAttachmentsAtom', () => {
             type: 'source',
             library_id: 5,
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
         };
         const portable: SourceAttachment = {
             ...legacy,
@@ -147,7 +146,6 @@ describe('allUserAttachmentsAtom', () => {
             library_id: 5,
             library_ref: 'g42',
             zotero_key: 'SOURCE12',
-            include: 'fulltext',
         };
         const legacy: SourceAttachment = {
             ...portable,

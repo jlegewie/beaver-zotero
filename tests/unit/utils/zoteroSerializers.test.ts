@@ -145,6 +145,27 @@ describe('zoteroSerializers portable id emission', () => {
     });
 
     describe('serializeAnnotation', () => {
+        it('keeps the stored label separate from physical page and verified print', () => {
+            const annotation = baseItem({
+                annotationPosition: JSON.stringify({ pageIndex: 1 }), annotationPageLabel: 'iv',
+            });
+            const parent = { item_id: 'u-PARENT01', printedLabels: { 1: '2' } };
+            expect(serializeAnnotation(annotation as any, parent))
+                .toMatchObject({ page: 2, printed_page_label: '2' });
+            expect(serializeAnnotation(annotation as any, parent)).not.toHaveProperty('page_label');
+            const dom = { ...annotation, annotationPosition: '{}' } as any;
+            expect(serializeAnnotation(dom)).not.toHaveProperty('page_label');
+            const epub = { ...parent, attachment: { isEPUBAttachment: () => true } as Zotero.Item };
+            expect(serializeAnnotation(dom, epub)).toMatchObject({ page: null, page_label: 'iv', printed_page_label: 'iv' });
+            for (const annotationPageLabel of ['-', ' ', 'Section 7', 'NaN']) {
+                expect(serializeAnnotation({ ...dom, annotationPageLabel }, epub)).not.toHaveProperty('printed_page_label');
+            }
+            const pdf = { ...parent, attachment: { attachmentContentType: 'application/pdf' } as Zotero.Item };
+            expect(serializeAnnotation(dom, pdf)).not.toHaveProperty('printed_page_label');
+            expect(serializeAnnotation(dom, pdf)).not.toHaveProperty('page_label');
+            expect(serializeAnnotation(annotation as any)).not.toHaveProperty('printed_page_label');
+        });
+
         it('emits a portable annotation_id for the personal library', () => {
             const annotation = baseItem({ libraryID: 1, key: 'ANNOT123' });
             const result = serializeAnnotation(annotation as any);

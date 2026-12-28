@@ -193,6 +193,11 @@ describe('featureTaskSendBlockAtom', () => {
         expect(promptStatus()).toBe('pending');
         store.set(currentMessageContentAtom, '/literature-review school choice @smi');
         expect(promptStatus()).toBe('done');
+        const [review] = store.get(currentMessagePillsAtom);
+        store.set(currentMessagePillsAtom, [{ ...review, offset: '@smi '.length }]);
+        store.set(currentMessageContentAtom, '@smi /literature-review');
+        expect(promptStatus()).toBe('pending');
+        store.set(currentMessagePillsAtom, [review]);
         // The menu closed without a pick: the text is the user's.
         store.set(composerSourceSearchTextAtom, null);
         store.set(currentMessageContentAtom, '/literature-review @smi');

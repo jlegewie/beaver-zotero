@@ -390,6 +390,42 @@ describe("the evidence document's kind", () => {
         expect(citation.pages).toEqual([5]);
     });
 
+    it("uses the matching printed page without changing the citation target", () => {
+        const evidence = { ...passage, cited_pages: [
+            { page_number: 5, page_label: " v " },
+        ] };
+        const citation = citationForEvidence(paper, evidence)!;
+        expect(citation.pages).toEqual([5]);
+        expect(citation.page_labels).toEqual({ 4: "v" });
+        expect(citation.raw_tag).toBe(citationForEvidence(paper, passage)!.raw_tag);
+        expect(citationForEvidence(paper, evidence, { contentKind: "epub" })!.page_labels).toBeUndefined();
+    });
+
+    it.each([
+        { locator: "s1,s3", page: 0 },
+        { locator: "s3,s1", page: 2 },
+    ])("keeps the $locator anchor while displaying every resolved page in physical order", ({ locator, page }) => {
+        const boxes = [[1, 2, 3, 4]];
+        const evidence = { ...passage, locator, page, boxes, cited_pages: [
+            { page_number: 3, page_label: "S50" }, { page_number: 1, page_label: null },
+        ] };
+        const citation = citationForEvidence(paper, evidence)!;
+        expect(citation.pages).toEqual([1, 3]);
+        expect(citation.page_labels).toEqual({ 2: "S50" });
+        expect(citation.locations).toEqual([{ part_id: locator, page_idx: page, boxes }]);
+        expect(citation.raw_tag).toBe(`<citation id="u-ATT00001" loc="${locator}"/>`);
+        expect(citationForEvidence(paper, evidence, { contentKind: "epub" })!.pages).toEqual([page + 1]);
+    });
+
+    it("keeps the anchor when supplied pages are invalid and deduplicates repeated pages", () => {
+        const citation = citationForEvidence(paper, { ...passage, cited_pages: [
+            { page_number: 0, page_label: "x" }, { page_number: 1.5, page_label: "y" },
+            { page_number: 5, page_label: null }, { page_number: 5, page_label: "v" },
+        ] })!;
+        expect(citation.pages).toEqual([5]);
+        expect(citation.page_labels).toEqual({ 4: "v" });
+    });
+
     it("carries the kind the caller looked up, so an EPUB opens in its reader", () => {
         expect(citationForEvidence(paper, passage, { contentKind: "epub" })!.content_kind).toBe("epub");
     });

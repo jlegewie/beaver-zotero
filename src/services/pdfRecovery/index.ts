@@ -92,7 +92,7 @@ async function fetchLibraryPdf(
         }
         const doi = itemDoi(item);
         if (!doi || !library.connected()) return { status: 'failed', challenged: false };
-        const title = String(item.getField('title') || '') || null;
+        const title = String(item.getField('title', false, true) || '') || null;
         const element = await options.window.browser();
         if (!element) return { status: 'failed', challenged: false, reason: 'browser_unavailable' };
         const browser = windowSiteBrowser(element);

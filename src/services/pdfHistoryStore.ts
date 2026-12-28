@@ -58,6 +58,7 @@ export function currentPdfTarget(target: PdfTarget): boolean {
         const live = pdfTarget(target, target.generation);
         if (!live || live.account !== target.account || live.profile !== target.profile
             || live.ref !== target.ref || live.itemId !== target.itemId) return false;
+        // eslint-disable-next-line beaver/sync-item-lookup -- revalidate the preloaded parent synchronously and reject a cache miss
         const item = Zotero.Items.get(target.itemId);
         return !!item && !item.deleted && item.isRegularItem();
     } catch {

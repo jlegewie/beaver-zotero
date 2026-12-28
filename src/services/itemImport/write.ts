@@ -209,6 +209,7 @@ async function saveItemJson(
             const child = new Zotero.Item('note');
             child.libraryID = libraryID;
             child.parentID = item.id;
+            // eslint-disable-next-line beaver/note-schema -- a translator's own note HTML, saved as Zotero's importer saves it
             child.setNote(text);
             const noteTags = typeof note === 'object' ? tagsForSave((note as { tags?: ZoteroItemJson['tags'] }).tags, undefined) : [];
             if (noteTags.length) child.setTags(noteTags);

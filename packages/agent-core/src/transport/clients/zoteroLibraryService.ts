@@ -1,7 +1,7 @@
 /**
  * Reads library data from the signed-in user's running Zotero.
  *
- * Used by hosts without a local library (e.g. the Word add-in). The Zotero
+ * Used by hosts without a local library. The Zotero
  * plugin reads its own library directly and should not use this. When Zotero
  * is not running, the request fails with `zotero_offline` — branch on
  * `isZoteroOffline` rather than treating that as a generic error.
@@ -20,6 +20,7 @@ import {
 import { isApiError } from '../../types/apiErrors';
 import type {
     CollectionInfo,
+    IndexingStatus,
     ItemProjectionDetail,
     ItemSearchFrontendResultItem,
     LibrarySummary,
@@ -150,6 +151,7 @@ export type ListLibrariesParams = Record<string, never>;
 
 /** Result of `list_libraries` */
 export interface ListLibrariesData {
+    indexing_status?: IndexingStatus;
     libraries: LibrarySummary[];
     total_count: number;
 }
@@ -389,7 +391,7 @@ export class ZoteroLibraryService extends ApiService {
         const response = await this.post<ZoteroLibraryResponse<Op>>(
             ZOTERO_REQUEST_ENDPOINT,
             { op, params },
-            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options, sensitiveResponse: citation },
+            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options },
         );
         if (citation && (response?.op !== op || Object.keys(response).length !== 2
             || !isPreparedCitation(response.data, params as PrepareCitationParams))) {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import {
     whereToStartOptionsAtom,
     whereToStartLoadingAtom,
@@ -56,6 +57,8 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
     }, [showTopicInput]);
 
     const handleRowKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        // Keys typed in the topic field bubble up here; it needs its own spaces and Enter.
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             // A no-input option that is already selected starts on Enter; any
@@ -66,6 +69,7 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
     };
 
     const handleTopicKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (isImeKeyEvent(e.nativeEvent)) return;
         // Enter starts the run, Shift+Enter inserts a newline (like the chat input).
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();

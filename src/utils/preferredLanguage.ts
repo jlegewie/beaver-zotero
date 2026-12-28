@@ -44,6 +44,8 @@ export function isUntypedActionPrompt(prompt: BeaverAgentPrompt): boolean {
     // A custom action is the user's own writing.
     if (actions.some((action) => action.prompt && !action.action_id.startsWith('builtin-'))) return false;
     if (prompt.origin && CLIENT_AUTHORED_ORIGIN_KINDS.has(prompt.origin.kind)) return true;
+    if (actions.length && typeof prompt.has_user_text === 'boolean') return !prompt.has_user_text;
+    // Older prompts only carry the serialized command tokens.
     const commands = new Set(actions.map((action) => `/${action.command}`));
     return prompt.content.split(/\s+/).every((word) => !word || commands.has(word));
 }

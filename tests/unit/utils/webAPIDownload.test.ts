@@ -6,7 +6,7 @@ vi.mock('../../../src/utils/zoteroModules', () => ({
     getZoteroConfig: () => ({ API_URL: 'https://api.example.test/', API_VERSION: 3 }),
 }));
 
-import { getAttachmentDataInMemory } from '../../../src/utils/webAPI';
+import { getAttachmentDataInMemory, getDownloadUrl } from '../../../src/utils/webAPI';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -223,5 +223,31 @@ describe('getAttachmentDataInMemory from Zotero File Storage', () => {
         await getAttachmentDataInMemory(makeItem('page.html'));
 
         expect([...files.keys()]).toEqual([]);
+    });
+});
+
+describe('download requests', () => {
+    // A group's local libraryID differs from its online group id; the API knows only the latter.
+    it('names a group library by its online group id', async () => {
+        const urls: string[] = [];
+        (globalThis as any).Zotero.HTTP = {
+            ...(globalThis as any).Zotero.HTTP,
+            request: vi.fn(async (_method: string, url: string) => { urls.push(url); return { status: 200, responseURL: 'https://files.example.test/x' }; }),
+        };
+        const item = { ...makeItem('paper.pdf'), libraryID: 7, library: { id: 4815162, isGroup: true } } as unknown as Zotero.Item;
+        await getDownloadUrl(item);
+        expect(urls).toEqual(['https://api.example.test/groups/4815162/items/ABCD1234/file']);
+    });
+
+    // Zotero embeds the WebDAV user and password in the URL its errors quote.
+    it('keeps WebDAV credentials out of the error message', async () => {
+        const zotero = (globalThis as any).Zotero;
+        zotero.Sync.Storage.Local.getModeForLibrary = () => 'webdav';
+        zotero.Sync.Runner = { getStorageController: () => ({ _init: async () => undefined, _getItemURI: () => ({ spec: 'https://dav.example.test' }) }) };
+        const fail = async () => { throw new zotero.HTTP.TimeoutException('GET https://reader:s3cret@dav.example.test/zotero/ABCD1234.zip timed out'); };
+        zotero.HTTP = { ...zotero.HTTP, request: vi.fn(fail), download: vi.fn(fail) };
+        const error = await getAttachmentDataInMemory(makeItem('paper.pdf')).then(() => null, (e: Error) => e);
+        expect(error?.message).toContain('dav.example.test');
+        expect(error?.message).not.toContain('s3cret');
     });
 });

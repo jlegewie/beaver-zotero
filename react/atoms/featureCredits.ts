@@ -377,8 +377,8 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
     const key = get(activeFeatureTaskAtom);
     const definition = key ? getFeatureCreditTask(key) : undefined;
     if (!definition) return null;
-    const content = withoutSourceSearch(get(currentMessageContentAtom), get(composerSourceSearchTextAtom));
-    const instruction = textBesidesPills(content, get(currentMessagePillsAtom));
+    const text = textBesidesPills(get(currentMessageContentAtom), get(currentMessagePillsAtom));
+    const instruction = withoutSourceSearch(text, get(composerSourceSearchTextAtom));
     return setupSteps({
         definition,
         papers: definition.attach === 'pdf' ? get(featureTaskAttachedPapersAtom) : [],

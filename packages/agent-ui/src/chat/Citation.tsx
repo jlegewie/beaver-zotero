@@ -16,13 +16,16 @@ import {
 import { pageLabelsByAttachmentIdAtom, externalFileLocalPathsAtom } from '@beaver/agent-core/citations/atoms';
 import { textFragmentUrl, webCitationExport, webPageSiteName } from '@beaver/agent-core/identity/webPages';
 import { formatRegistryDate } from '@beaver/agent-core/citations/externalRecordDisplay';
+import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
+import { modelObjectIdFromReference } from '@beaver/agent-core/identity/libraryRef';
 import { useCitationMarker } from './useCitationMarker';
+import { useLinkedObject } from './useLinkedObject';
 import { getHost } from '../host';
 import type { CitationExportRender, CitationReaderTarget } from '../host/types';
 import { useCitationViewModel, type CitationViewModel } from './useCitationViewModel';
 import SiteIcon from './SiteIcon';
 import { hasAlternateModifier, useAlternateActivation } from './useAlternateActivation';
-import { Icon, LibraryIcon, PdfIcon, FileIcon, GlobalSearchIcon, NoteIcon, HighlighterIcon, TextAlignLeftIcon, ExternalLinkIcon, TableIcon, ArrowUpRightIcon, ViewIcon } from '../icons';
+import { Icon, LibraryIcon, PdfIcon, FileIcon, FolderIcon, GlobalSearchIcon, NoteIcon, HighlighterIcon, TextAlignLeftIcon, ExternalLinkIcon, TableIcon, ArrowUpRightIcon, ViewIcon } from '../icons';
 const TOOLTIP_WIDTH = 'min(250px, 100vw - 16px)';
 
 /**
@@ -289,8 +292,61 @@ function navigationHint(vm: CitationViewModel, flags: CitationTargetFlags, showI
         ? (pageReference ? `Opens EPUB at ${pageReference}` : 'Opens EPUB at location')
         : flags.hasBoundingBoxes
             ? (pageReference ? `Highlights passage on ${pageReference}` : 'Highlights passage in PDF')
-            : (pageReference ? `Opens PDF on ${pageReference}` : 'Opens PDF at location');
+            : (pageReference ? `Opens at ${pageReference}` : 'Opens PDF at location');
     return { icon: PdfIcon, label };
+}
+
+/** Widest a collection citation gets inline; the tooltip has the whole name. */
+const COLLECTION_CITATION_MAX_WIDTH = '200px';
+
+/**
+ * A citation whose id names a collection. A collection is not a source, so it
+ * takes no marker and has no passage: it shows its name in either citation
+ * format, and a click reveals it.
+ */
+function CollectionCitation({ collection, name }: { collection: ZoteroItemReference; name: string }) {
+    const navigation = getHost().navigation;
+    // revealObject rather than revealCollection: it tells the user when the
+    // collection cannot be selected, as one in the trash cannot.
+    const canReveal = !!navigation?.revealObject;
+    return (
+        <Tooltip
+            content={name}
+            customContent={
+                <span className="block" style={{ overflow: 'hidden' }}>
+                    <span className="px-3 py-15 block font-color-primary text-sm" style={{ overflowWrap: 'anywhere' }}>
+                        {name}
+                    </span>
+                    {canReveal && (
+                        <span className="px-3 py-15 display-flex flex-row items-center gap-15 border-top-quinary">
+                            <Icon icon={LibraryIcon} className="font-color-secondary" />
+                            <span className="text-sm font-color-secondary">Reveals collection in library</span>
+                        </span>
+                    )}
+                </span>
+            }
+            width={TOOLTIP_WIDTH}
+            padding={false}
+        >
+            <span
+                className="zotero-citation"
+                style={canReveal ? undefined : { cursor: 'default' }}
+                onClick={canReveal ? (event) => {
+                    event.preventDefault();
+                    void navigation?.revealObject?.(collection);
+                } : undefined}
+            >
+                <span
+                    className="truncate"
+                    // `clip`, unlike `hidden`, keeps the box on the text baseline.
+                    style={{ display: 'inline-block', maxWidth: COLLECTION_CITATION_MAX_WIDTH, overflow: 'clip' }}
+                >
+                    <span className="markdown-link-icon" aria-hidden="true"><Icon icon={FolderIcon} /></span>
+                    {name}
+                </span>
+            </span>
+        </Tooltip>
+    );
 }
 
 const Citation: React.FC<CitationProps> = (props) => {
@@ -352,7 +408,16 @@ const Citation: React.FC<CitationProps> = (props) => {
     // A direct citation belongs to its caller (a table's evidence), which numbers
     // it; it never takes a number from the thread's marker map.
     const direct = props.citation !== undefined;
-    const numericMarker = useCitationMarker(direct ? '' : markerKey, exportRendering);
+    // Neither does an invalid citation, which names no source to number.
+    const numericMarker = useCitationMarker(direct || isInvalid ? '' : markerKey, exportRendering);
+
+    // An invalid citation's id may name a collection, which no citation resolves
+    // to. Until the host says so it shows the invalid marker, which looks like
+    // the streaming one it replaces.
+    const unresolvedRef = isInvalid && !exportRendering && !preview && requestedRef?.kind === 'zotero'
+        ? requestedRef
+        : null;
+    const unresolvedObject = useLinkedObject(unresolvedRef ? modelObjectIdFromReference(unresolvedRef) : null);
 
     // Whether the alternate-activation modifier is being held. Document-wide, so
     // every citation flips together and the hold reads as a mode.
@@ -482,6 +547,10 @@ const Citation: React.FC<CitationProps> = (props) => {
             pageLabelsByAttachmentId: labelsByAttachmentId,
         });
         return exported ? renderExportedCitation(exported, followsCitation) : null;
+    }
+
+    if (unresolvedRef && unresolvedObject?.kind === 'collection' && unresolvedObject.name) {
+        return <CollectionCitation collection={unresolvedRef} name={unresolvedObject.name} />;
     }
 
     // Determine the CSS class based on citation type and state

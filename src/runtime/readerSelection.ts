@@ -58,14 +58,11 @@ export function selectionFromAnnotation(annotation: any): ReaderSelection | null
     if (typeof text !== 'string' || !text.trim()) return null;
     const position = quotePosition(annotation.position);
     const page = pdfPageFromIndex(annotation.position?.pageIndex);
-    const label = typeof annotation.pageLabel === 'string' && annotation.pageLabel.trim();
-    // Zotero synthesizes the PDF number for missing labels and can return "NaN"
-    // when extrapolating from an annotation with a non-numeric prefix.
-    const pdfFallback = page && (label === String(page) || label === 'NaN');
+    const label = !page && typeof annotation.pageLabel === 'string' && annotation.pageLabel.trim();
     return {
         text,
         ...(page && { page }),
-        ...(label && label !== '-' && !pdfFallback && { page_label: label }),
+        ...(label && label !== '-' && { page_label: label }),
         ...(position && { position }),
     };
 }
@@ -93,8 +90,6 @@ export function captureReaderSelection(reader: any, popupAnnotation?: any): Read
             }
             return selectionFromAnnotation({
                 text, position: { ...first, nextPageRects: ranges[1]?.position.rects },
-                // Use the same annotation corrections as Zotero's popup.
-                pageLabel: readPageLabel(() => view._getPageLabel?.(first.pageIndex, true)),
             });
         }
         if (popup || (reader?.type !== 'epub' && reader?.type !== 'snapshot')) return popup;

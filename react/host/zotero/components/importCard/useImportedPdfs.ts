@@ -5,7 +5,7 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { withTimeout } from '../../../../../src/services/itemImport/zoteroApis';
 import { itemDoi } from '../../../../../src/services/pdfRecovery/itemPage';
 import { isFileSyncEnabledForLibrary } from '../../../../../src/services/documentExtraction/fileDownload';
-import { attachmentDocumentType } from '../../../../../src/utils/attachmentFiles';
+import { attachmentDocumentType, safeFileExists } from '../../../../../src/utils/attachmentFiles';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { getTasksForItem } from '../../../../runtime/backgroundTasks';
 import type { ImportedPdfs } from './importCardRows';
@@ -58,7 +58,7 @@ async function readPdf({ item, ref }: Extract<Presence, object>): Promise<ItemPd
     let uncertain = false;
     for (const file of files) {
         try {
-            if (await file.fileExists()) return { attachmentId: file.id, attachmentKey: file.key, fetching: false, checkedAt };
+            if (await safeFileExists(file)) return { attachmentId: file.id, attachmentKey: file.key, fetching: false, checkedAt };
             if (!remote && file.isStoredFileAttachment() && file.getFilePath() && isFileSyncEnabledForLibrary(ref.library_id)) remote = file;
         } catch {
             // Another copy may still open even when this file's path cannot be checked.

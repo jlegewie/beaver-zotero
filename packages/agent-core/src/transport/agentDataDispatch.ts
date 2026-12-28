@@ -6,7 +6,7 @@
  * `AgentService` looks requests up here instead of hardcoding a switch case per
  * request type, which makes the data layer injectable: the Zotero plugin
  * registers `createZoteroDataProvider()` (see `zoteroDataProvider.ts`) as the
- * default; a different host (e.g. a Word add-in) can register its own map
+ * default; a different host can register its own map
  * (e.g. forwarding requests to a local Zotero HTTP server) without touching
  * the WebSocket/streaming logic.
  *
@@ -101,6 +101,32 @@ export const NOOP_KEEPALIVE: RequestKeepalive = {
 };
 
 const REQUEST_EVENT_SUFFIX = '_request';
+
+export interface OperationRequest {
+    event: string;
+    request_id: string;
+    op: string;
+}
+
+/**
+ * Operation envelopes use paired request/response names. Artifact operations
+ * belong to the shared data provider. All other operations are socket-local.
+ */
+export function isClientOperation(value: { event?: unknown; request_id?: unknown; op?: unknown }): value is OperationRequest {
+    return typeof value.event === 'string' && value.event.endsWith(REQUEST_EVENT_SUFFIX) &&
+        value.event !== 'artifact_request' && typeof value.op === 'string' &&
+        typeof value.request_id === 'string' && !!value.request_id;
+}
+
+export function accessDenied(request: OperationRequest) {
+    return {
+        type: request.event.slice(0, -REQUEST_EVENT_SUFFIX.length) + '_response',
+        request_id: request.request_id,
+        op: request.op,
+        error: 'Document access is unavailable for this run.',
+        error_code: 'access_denied',
+    };
+}
 
 /**
  * Error reply for a data-request event the provider map has no entry for.

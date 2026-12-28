@@ -9,6 +9,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
 
 import type { AgentRun, ModelMessage } from '@beaver/agent-core/agents/types';
 import { collectCitationKeys, getCitationMarkerBaseKeys } from '@beaver/agent-core/citations/atoms';
+import { promptForServer } from '@beaver/agent-core/protocol/promptContext';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
 import { getCitationKey, type Citation, type CitationOrigin } from '@beaver/agent-core/types/citations';
 
@@ -67,6 +68,81 @@ describe('loadThreadRuns', () => {
 
         expect(getThreadRunsMock).toHaveBeenCalledWith('thread-1', true);
         expect(result.agentActions).toBe(actions);
+    });
+
+    it('retries a saved legacy prompt without losing the reader, filters, explicit images or quotes', async () => {
+        const reader_state = { library_id: 1, zotero_key: 'SOURCE12', current_page: 5 };
+        const source = { type: 'source', library_id: 1, zotero_key: 'SOURCE12' };
+        const quote = { type: 'quote', source: reader_state, text: 'A passage', quote_id: 'quote' };
+        const image = { type: 'annotation', annotation_type: 'image', image_base64: 'AQID' };
+        const filters = { libraries: null, collections: null, tags: [{ name: 'papers' }] };
+        const saved = {
+            content: 'Explain',
+            application_state: {
+                current_view: 'file_reader', reader_state,
+                libraries: [{ library_id: 1 }], indexing_status: { is_complete: true }, interface_language: 'de', time_zone: 'UTC',
+            },
+            filters,
+            attachments: [{ ...source, include: 'fulltext', chunk_ids: [], custom_content: null }, quote, image],
+        };
+        getThreadRunsMock.mockResolvedValue({ runs: [makeRun('run-1', { user_prompt: saved as any })] });
+        const { runs } = await loadThreadRuns('thread-1');
+        const retry = promptForServer(runs[0].user_prompt, true);
+        expect(retry).toEqual({
+            content: saved.content, filters, attachments: [source, quote, image],
+            application_state: { kind: 'zotero', current_view: 'file_reader', reader_state },
+            library_context: { libraries: [{ library_id: 1 }], indexing_status: { is_complete: true } },
+            client_context: { interface_language: 'de', time_zone: 'UTC' },
+        });
+        expect(promptForServer(runs[0].user_prompt).application_state).toEqual({ ...saved.application_state, kind: 'zotero' });
+        expect(saved.attachments[0]).toHaveProperty('include', 'fulltext');
+        expect(saved.application_state).not.toHaveProperty('kind');
+    });
+
+    it.each([true, false])('treats an empty legacy list as unknown on retry (split support %s)', supports => {
+        const indexing_status = { is_complete: true };
+        const application_state = { current_view: 'library', libraries: [], indexing_status };
+        const saved = { content: 'Question', application_state };
+        const retry = promptForServer(saved as any, supports);
+        expect(retry.library_context).toEqual({ indexing_status });
+        expect(retry.application_state).toEqual({
+            kind: 'zotero', current_view: 'library', ...(!supports && { indexing_status }),
+        });
+        expect(application_state.libraries).toEqual([]);
+        const explicit = { ...saved, library_context: { libraries: [], indexing_status } };
+        const known = promptForServer(explicit as any, supports);
+        expect(known.library_context).toEqual(explicit.library_context);
+        expect(known.application_state).toEqual({
+            kind: 'zotero', current_view: 'library', ...(!supports && explicit.library_context),
+        });
+    });
+
+    it('prefers split context to stale saved mirrors, even for an empty library list', () => {
+        const ui = { kind: 'zotero', current_view: 'library' } as const;
+        const saved = {
+            content: 'Question',
+            application_state: { ...ui, libraries: [{ library_id: 9 }], indexing_status: { is_complete: true }, time_zone: 'UTC' },
+            library_context: { libraries: [] },
+            client_context: { interface_language: 'de' },
+        };
+        expect(promptForServer(saved, true).application_state).toEqual(ui);
+        expect(promptForServer(saved).application_state).toEqual({ ...ui, libraries: [], interface_language: 'de' });
+
+        const incomplete = { ...saved, library_context: { libraries: null, indexing_status: null } };
+        const retry = promptForServer(incomplete as any);
+        expect(retry.library_context).toEqual({});
+        expect(retry.application_state).not.toHaveProperty('libraries');
+    });
+
+    it('does not invent context for resumes or an unreported library scope', () => {
+        const resume = { content: '', is_resume: true, resumes_run_id: 'run-1' };
+        expect(promptForServer(resume)).toEqual(resume);
+        for (const libraries of [null, []]) {
+            const unknown = { content: 'Question', application_state: { current_view: 'library', libraries } };
+            expect(promptForServer(unknown as any, true)).toEqual({
+                content: 'Question', application_state: { kind: 'zotero', current_view: 'library' },
+            });
+        }
     });
 
     it('normalizes missing admission metadata to an unknown state', async () => {

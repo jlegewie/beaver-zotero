@@ -81,8 +81,8 @@ async function inspect(item: Zotero.Item, generation: number | undefined, hasRou
         if (!file || !file.isAttachment()) return unknown;
         if (!file.deleted && attachmentDocumentType(file)) return attached;
     }
-    const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim() || doi || 'Untitled paper';
-    const year = /\b\d{4}\b/.exec(String(item.getField('date') || ''))?.[0];
+    const title = String(item.getField('title', false, true) || '').replace(/<[^>]+>/g, '').trim() || doi || 'Untitled paper';
+    const year = /\b\d{4}\b/.exec(String(item.getField('date', false, true) || ''))?.[0];
     const byline = [item.getField('firstCreator'), year].filter(Boolean).join(' · ');
     return { libraryId, itemKey, title, byline, doi: doi ?? '' };
 }
@@ -117,7 +117,7 @@ export async function discover(selection: Selection, generation: number | undefi
         // Only read titles from accessible libraries with loaded metadata.
         if (!item || accessIssue(item.libraryID, generation)) return;
         try {
-            const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim();
+            const title = String(item.getField('title', false, true) || '').replace(/<[^>]+>/g, '').trim();
             skippedItems.push({
                 libraryId: item.libraryID, itemKey: item.key, title: title || 'Untitled item', reason, deleted: item.deleted,
             });

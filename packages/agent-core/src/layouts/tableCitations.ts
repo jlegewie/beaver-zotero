@@ -16,6 +16,7 @@ import {
     type Locator,
     type ZoteroCitationRef,
 } from "../citations/citationGrammar";
+import { printedLabel } from "../citations/pageDisplay";
 import { parseExtractIdValue } from "../extract/ids";
 import { UNRESOLVED_LIBRARY_ID } from "../identity/libraryRef";
 import { documentReference } from "./rowActions";
@@ -52,6 +53,31 @@ function pageOfLocator(raw: string | undefined): number | undefined {
             ? parseInt(first, 10)
             : parseExtractIdValue(first.split("-")[0])?.page;
     return page && page > 0 ? page : undefined;
+}
+
+type EvidenceLocation = Partial<Pick<Evidence, "page" | "locator" | "cited_pages">>;
+
+/** A locator alone may name an EPUB section. Only PDF evidence carries page metadata. */
+export function hasPdfPages(evidence: EvidenceLocation): boolean {
+    return evidence.page != null || !!evidence.cited_pages?.length;
+}
+
+/**
+ * The resolver scopes cited_pages to this passage. Display every valid
+ * page in physical order, independently of the anchor used for its boxes.
+ */
+export function evidencePdfPages(evidence: EvidenceLocation, anchor?: number) {
+    const first = anchor ?? (evidence.page != null ? evidence.page + 1 : pageOfLocator(evidence.locator));
+    const pages = new Set<number>();
+    const labels: Record<number, string> = {};
+    if (first != null && Number.isSafeInteger(first) && first > 0) pages.add(first);
+    for (const { page_number: page, page_label } of evidence.cited_pages ?? []) {
+        if (!Number.isSafeInteger(page) || page < 1) continue;
+        pages.add(page);
+        const label = printedLabel(page_label);
+        if (label) labels[page - 1] = label;
+    }
+    return { pages: [...pages].sort((a, b) => a - b), labels };
 }
 
 function zoteroRef(ref: ZoteroRowReference, loc?: Locator): ZoteroCitationRef {
@@ -202,10 +228,15 @@ export function citationForEvidence(
         evidence.page == null && contentKind !== "snapshot"
             ? pageOfLocator(evidence.locator)
             : undefined;
-    // 0-based, like `Evidence.page`.
-    const pageIndex =
-        evidence.page ?? (locatedPage ? locatedPage - 1 : undefined);
-    if (pageIndex != null) citation.pages = [pageIndex + 1];
+    const first = evidence.page != null ? evidence.page + 1 : locatedPage;
+    if ((!contentKind || contentKind === "pdf") && evidence.cited_pages?.length) {
+        const { pages, labels } = evidencePdfPages(evidence, first);
+        if (pages.length) citation.pages = pages;
+        if (Object.keys(labels).length) citation.page_labels = labels;
+    } else if (first != null) {
+        citation.pages = [first];
+    }
+    const pageIndex = first != null ? first - 1 : undefined;
     const partId =
         evidence.locator ??
         (pageIndex != null && evidence.boxes?.length

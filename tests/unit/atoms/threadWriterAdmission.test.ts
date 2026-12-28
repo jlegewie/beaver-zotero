@@ -64,7 +64,7 @@ vi.mock("@beaver/agent-core/transport/clients/diagnosticsService", () => ({
     reportConnectionFailure: reportConnectionFailureMock,
 }));
 vi.mock("../../../react/atoms/applicationState", () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock("../../../src/services/systemNotifications", () => ({
     notifyRunComplete: vi.fn(),
@@ -82,7 +82,7 @@ vi.mock('../../../react/utils/annotationUtils', () => ({
 }));
 
 import { newThreadAtom, loadThreadAtom } from '../../../react/atoms/threads';
-import { getApplicationStateProvider } from '../../../react/atoms/applicationState';
+import { getPromptContextProvider } from '../../../react/atoms/applicationState';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import { streamingDoneRunIdsAtom, approvalResponseIntentsAtom, closeWSConnectionAtom, isWSConnectedAtom } from '../../../react/atoms/agentRunAtoms';
@@ -101,6 +101,7 @@ import {
 } from "../../../react/atoms/agentRunAtoms";
 import { popupMessagesAtom } from "../../../react/atoms/ui";
 import { selectedModelAtom } from "../../../react/atoms/models";
+import { projectsAtom, projectsFailedAtom } from "../../../react/atoms/threadList";
 import { sessionAtom } from "../../../react/atoms/auth";
 
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
@@ -112,6 +113,7 @@ import {
     threadRunsAtom,
 } from "@beaver/agent-core/run-state/atoms";
 import {
+    draftProjectIdAtom,
     currentMessageContentAtom,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
@@ -160,6 +162,11 @@ beforeEach(() => {
     chatStore().set(isWSChatPendingAtom, false);
     chatStore().set(wsErrorAtom, null);
     store.set(sessionAtom, { user: { id: "user-1" } } as any);
+    store.set(draftProjectIdAtom, null);
+    store.set(projectsFailedAtom, false);
+    store.set(projectsAtom, ["research", "deleted"].map(id => ({
+        id, data: { version: 1, name: id, description: null, attachments: [] }, created_at: "", updated_at: "",
+    })));
     store.set(currentMessageContentAtom, "my draft");
     store.set(currentMessageItemsAtom, []);
     store.set(currentMessageCollectionsAtom, []);
@@ -190,12 +197,14 @@ describe("writer admission at the real send entry point", () => {
         },
     );
 
-    it("resumes a failed first run with the persisted server tail", async () => {
+    it("sends the project only on the first request and resumes with the persisted server tail", async () => {
+        store.set(draftProjectIdAtom, "research");
         chatStore().set(currentThreadIdAtom, null);
         store.set(selectedModelAtom, { name: "test-model", provider: "test" } as any);
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
         await store.set(sendWSMessageAtom, "hello");
+        expect(connectMock.mock.calls[0][0].project_id).toBe("research");
         const firstRun = store.get(activeRunAtom)!;
         callbacks.onRequestAck({ runId: firstRun.id });
         callbacks.onThread("new-thread");
@@ -208,6 +217,7 @@ describe("writer admission at the real send entry point", () => {
         await store.set(resumeFromRunAtom, firstRun.id);
 
         expect(connectMock).toHaveBeenCalledTimes(2);
+        expect(connectMock.mock.calls[1][0]).not.toHaveProperty("project_id");
         expect(connectMock.mock.calls[1][0]).toMatchObject({
             thread_id: "new-thread", expected_tail_run_id: firstRun.id,
             user_prompt: { is_resume: true, resumes_run_id: firstRun.id },
@@ -872,7 +882,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("gives a message back to its chat, with no card, when the chat's admission changed before it connected", async () => {
         const refused = vi.spyOn(shownSession().hooks!.messages, "refusedByServer");
         // The chat's admission is read again elsewhere while the message is prepared.
-        vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => new Promise((resolve) => setTimeout(() => {
+        vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => new Promise((resolve) => setTimeout(() => {
             chatStore().set(threadAdmissionAtom, null);
             resolve({} as any);
         }, 0)) as any);
@@ -918,6 +928,32 @@ describe("a message sent just before the window opens another chat", () => {
         expect(refused).toHaveBeenCalledExactlyOnceWith("This server does not support safe concurrent chats. Update the server before continuing");
     });
 
+    it.each(["cold", "cached"])("keeps a %s draft out of a backend that cannot confirm the project", async state => {
+        chatStore().set(currentThreadIdAtom, null);
+        const id = state === "cached" ? "research" : "unavailable";
+        store.set(projectsFailedAtom, state === "cached");
+        store.set(draftProjectIdAtom, id);
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe(id);
+        expect(store.get(popupMessagesAtom)).toContainEqual(expect.objectContaining({ title: "Project unavailable" }));
+    });
+
+    it.each(["project_not_found", "project_unavailable"])("returns the draft to the project picker on %s", async type => {
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        chatStore().set(currentThreadIdAtom, null);
+        store.set(draftProjectIdAtom, "deleted");
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(store.get(draftProjectIdAtom)).toBeNull();
+        callbacks.onError({ event: "error", type, run_id: store.get(activeRunAtom)!.id, message: "Gone" });
+        await settle();
+        expect(store.get(threadConflictAtom)).toBeNull();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe("deleted");
+    });
+
     it("does not block a chat the server never named when it could not admit its first message", async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
@@ -932,7 +968,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("leaves the chat's failed message on its card when the next message fails while it is prepared", async () => {
         const failed = { id: "failed", thread_id: "t", status: "error", model_messages: [], user_prompt: { content: "first" } } as any;
         chatStore().set(activeRunAtom, failed);
-        vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => Promise.reject(new Error("no state")) as any);
+        vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => Promise.reject(new Error("no state")) as any);
         expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
         expect(connectMock).not.toHaveBeenCalled();
         expect(store.get(activeRunAtom)?.id).toBe("failed");
@@ -1271,7 +1307,7 @@ describe("a message stopped at any step of its way out", () => {
             });
         }
         if (step === "assembling the message") {
-            vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => Promise.resolve().then(() => Promise.resolve()).then(() => { interrupt(); return {} as any; }));
+            vi.mocked(getPromptContextProvider).mockReturnValueOnce(() => Promise.resolve().then(() => Promise.resolve()).then(() => { interrupt(); return {} as any; }));
         }
         const ticket = captureSend(store.get, "my draft", true);
         const sent = await sendFromTicket(store.get, store.set, ticket, async () => {

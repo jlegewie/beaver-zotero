@@ -1,3 +1,4 @@
+import { setClientToolLabels } from '@beaver/agent-core/run-state/toolCallRequest';
 import { describe, it, expect } from 'vitest';
 import { getToolCallLabel, toolCallSearchText } from '@beaver/agent-core/run-state/toolLabels';
 import { isEmptyWriteReturn, type ToolCallPart, type ToolReturnOutcome } from '@beaver/agent-core/agents/types';
@@ -14,6 +15,18 @@ function toolCall(overrides: Partial<ToolCallPart> = {}): ToolCallPart {
 }
 
 describe('getToolCallLabel', () => {
+    it('uses client labels and falls back safely for unfamiliar and inherited names', () => {
+        const label = (tool_name: string) => getToolCallLabel(toolCall({ tool_name, args: { query: 'private' } }), 'completed');
+        setClientToolLabels({ editor_lookup: 'Looking up' });
+        try {
+            expect(label('editor_lookup')).toBe('Looking up');
+            expect(label('unknown_tool')).toBe('Unknown tool');
+            expect(label('constructor')).toBe('Constructor');
+        } finally {
+            setClientToolLabels({});
+        }
+    });
+
     it('names underline annotation calls by their style', () => {
         const call = (args: Record<string, unknown>) => toolCall({ tool_name: 'create_highlight_annotations', args });
 

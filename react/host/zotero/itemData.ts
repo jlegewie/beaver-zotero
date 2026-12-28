@@ -8,6 +8,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { getContentKind } from '../../../src/services/documentExtraction/attachmentResolution';
 import { loadIsTableAttachment } from '../../../src/services/artifacts/tableItemIdentity';
+import { registerWindowNotifierObserver } from '../../utils/windowNotifierObserver';
 import { getItemDisplayName } from '../../../src/utils/itemDisplayName';
 import type { ItemDataHost, LinkedObject, ResolvedItemDisplay } from '@beaver/agent-ui/host/types';
 
@@ -56,7 +57,7 @@ function displayNameOf(target: Zotero.Item): string | undefined {
  */
 function titleOf(target: Zotero.Item): string | undefined {
     try {
-        const title = target.getDisplayTitle?.() || target.getField?.('title');
+        const title = target.getDisplayTitle?.() || target.getField?.('title', false, true);
         return title || undefined;
     } catch {
         return undefined;
@@ -189,11 +190,27 @@ export const zoteroItemData: ItemDataHost = {
             }
             // Items and collections have separate key spaces, as in revealObject.
             const collection = Zotero.Collections.getByLibraryAndKey(libraryId, ref.zotero_key);
-            return collection ? { kind: 'collection' } : null;
+            return collection ? { kind: 'collection', name: collection.name } : null;
         } catch (e) {
             logger(`zoteroItemData: linked object resolution failed: ${e}`);
             return null;
         }
+    },
+
+    subscribeCollectionChanges(ref: ZoteroItemReference, changed: () => void): () => void {
+        const libraryId = resolveLibraryRef(ref);
+        // Read now: an erased collection's key no longer leads to its id.
+        const collectionId = libraryId && Zotero.Collections.getIDFromLibraryAndKey(libraryId, ref.zotero_key);
+        if (!collectionId) return () => {};
+        return registerWindowNotifierObserver(
+            {
+                notify: (_event: string, _type: string, ids: Array<number | string>) => {
+                    if (ids.some((id) => Number(id) === collectionId)) changed();
+                },
+            },
+            ['collection'],
+            'beaver-collection-citation',
+        );
     },
 
     async resolveLibraryName(libraryParam: number | string): Promise<string | null> {

@@ -33,9 +33,9 @@ export function resolvePrintedPageLabels(src: PageLabelSources): Record<number, 
     if (!src.derived) return out;
     for (const [key, value] of Object.entries(src.derived)) {
         const index = Number(key);
-        if (!Number.isInteger(index) || index < 0) continue;
+        if (!Number.isSafeInteger(index) || index < 0 || String(index) !== key) continue;
         if (src.pageCount != null && index >= src.pageCount) continue;
-        if (typeof value === 'string' && value.trim()) out[index] = value;
+        if (typeof value === 'string' && value.trim() && value.trim() !== '-') out[index] = value.trim();
     }
     return out;
 }

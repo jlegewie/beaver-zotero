@@ -20,7 +20,7 @@ import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAt
 import { agentRunService } from '@beaver/agent-core/transport/agentService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import { isSharedAttachment, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import { systemDelay } from '../../utils/systemTimers';
 import { copyIn } from './copyIn';
@@ -58,7 +58,7 @@ export interface WindowMessages {
     /** Start tracking a message with the message box content; returns its token. */
     begin(draft: UnsentDraft): string;
     /** Start tracking an edited message (`SessionPort.beginEdit`); returns its token. */
-    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
+    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[]; pills?: UnsentDraft['pills'] }): string;
     /** The message ended before its run was installed (`SessionPort.sendNotInstalled`). */
     notInstalled(token: string, inMessageBox: boolean, silent: boolean): NotInstalled;
     /** Whether the message may still proceed (`SessionPort.sendGoesOn`). */
@@ -168,7 +168,7 @@ function chatGoing(session: RunSession, threadId: string | null): 'here' | 'else
 }
 
 /** Rebuild message box content from an edited prompt, so an edited retry is tracked like a fresh send. */
-function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }): UnsentDraft {
+function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }, pills: UnsentDraft['pills'] = []): UnsentDraft {
     const items: UnsentDraft['items'] = [];
     const quotes: NonNullable<UnsentDraft['quotes']> = [];
     const collections: UnsentDraft['collections'] = [];
@@ -187,11 +187,11 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
             // A table is the Zotero item its key names: `<library ref>-<item key>`.
             const split = attachment.reference.key.lastIndexOf('-');
             if (split > 0) addItem({ library_ref: attachment.reference.key.slice(0, split) }, attachment.reference.key.slice(split + 1));
-        } else addItem(attachment, attachment.zotero_key);
+        } else if (isSharedAttachment(attachment)) addItem(attachment, attachment.zotero_key);
     }
     return {
         content: prompt.content ?? '',
-        pills: [],
+        pills,
         items,
         quotes,
         automaticItemKeys: [],
@@ -261,7 +261,7 @@ export class OutgoingMessages {
     forWindow(chat: MessageChat, holder: string): WindowMessages {
         return {
             begin: (draft) => this.begin(chat, holder, draft),
-            beginEdit: (prompt) => this.begin(chat, holder, draftFromPrompt(prompt)),
+            beginEdit: (prompt) => this.begin(chat, holder, draftFromPrompt(prompt, prompt.pills)),
             notInstalled: (token, inMessageBox, silent) => this.notInstalled(chat, token, inMessageBox, silent),
             goesOn: (token) => this.goesOn(token),
             cancel: (token) => {
@@ -281,7 +281,12 @@ export class OutgoingMessages {
             },
             installed: (token, runId, edited) => {
                 const message = this.onItsWay(token);
-                if (message) this.records.set(token, { ...message, phase: 'installed', runId, draft: edited ? draftFromPrompt(edited) : message.draft });
+                if (message) {
+                    const draft = edited
+                        ? draftFromPrompt(edited, edited.content === message.draft.content ? message.draft.pills : [])
+                        : message.draft;
+                    this.records.set(token, { ...message, phase: 'installed', runId, draft });
+                }
                 this.host.release(chat, token);
             },
             pendingRunId: () => this.installedOf(chat)?.runId ?? null,

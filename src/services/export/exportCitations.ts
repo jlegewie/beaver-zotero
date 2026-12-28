@@ -36,6 +36,8 @@ import type {
 } from '@beaver/agent-export/types';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
+import { formatPdfPages } from '@beaver/agent-core/citations/pageDisplay';
+import { formatCitationPages } from '../../utils/pageLabelTranslation';
 import { getBestPDFAttachmentAsync } from '../../utils/zoteroItemHelpers';
 import type { CitationService, SequenceCitationItem } from '../CitationService';
 
@@ -70,8 +72,12 @@ export interface FormatExportCitationsResult {
     warnings: ExportWarning[];
 }
 
-function fallbackText(name: string, locator?: string): string {
-    return `(${name}${locator ? `, p. ${locator}` : ''})`;
+function fallbackText(name: string, spec?: LocatorSpec | null): string {
+    if (!spec) return `(${name})`;
+    const pages = spec.written ?? formatCitationPages(spec.pages, null, spec);
+    const label = spec.labelsOnly ? formatLocator(spec) : undefined;
+    const display = spec.labelsOnly ? label && `p. ${label}` : pages && formatPdfPages(pages, spec.labels);
+    return display ? `(${name}, ${display})` : `(${name})`;
 }
 
 /** A short stable hash (FNV-1a), to name an embedded work by its identity. */
@@ -168,7 +174,7 @@ class CitationResolver {
             case 'external': {
                 const locator = target.locator ? formatLocator(target.locator) : undefined;
                 if (!target.reference) {
-                    return this.unresolvedText(target.displayName, locator);
+                    return this.unresolvedText(target.displayName, target.locator);
                 }
                 // One processor id per work, so repeated citations are recognized as such.
                 const id = `beaver-external-${target.externalId.replace(/[^\w.-]/g, '_')}`;
@@ -176,8 +182,7 @@ class CitationResolver {
                 return { kind: 'processor', id, uris: [externalReferenceUri(target.externalId, target.reference)], ...(locator ? { locator } : {}) };
             }
             case 'external_file': {
-                const locator = target.locator ? formatLocator(target.locator) : undefined;
-                return { kind: 'text', text: fallbackText(target.displayName, locator), unresolved: false };
+                return { kind: 'text', text: fallbackText(target.displayName, target.locator), unresolved: false };
             }
             case 'web': {
                 // One source per page, however many of its passages are cited.
@@ -233,7 +238,7 @@ class CitationResolver {
         return previewText ? { kind: 'text', text: previewText, unresolved: true } : null;
     }
 
-    private unresolvedText(displayName: string | undefined, locator?: string): TextItem | null {
+    private unresolvedText(displayName: string | undefined, locator?: LocatorSpec | null): TextItem | null {
         this.unresolved += 1;
         return displayName ? { kind: 'text', text: fallbackText(displayName, locator), unresolved: true } : null;
     }
@@ -247,10 +252,10 @@ class CitationResolver {
     }): Promise<ResolvedItem | null> {
         const metadataLocator = target.locator ? formatLocator(target.locator) : undefined;
         const libraryID = resolveLibraryRef({ library_ref: target.libraryRef, library_id: target.libraryId });
-        if (!libraryID) return this.unresolvedText(target.displayName, metadataLocator);
+        if (!libraryID) return this.unresolvedText(target.displayName, target.locator);
         try {
             const cited = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, target.zoteroKey);
-            if (!cited) return this.unresolvedText(target.displayName, metadataLocator);
+            if (!cited) return this.unresolvedText(target.displayName, target.locator);
             const top = await citableItem(cited as Zotero.Item);
             await top.loadAllData();
             if (top.isNote()) {
@@ -270,7 +275,7 @@ class CitationResolver {
             };
         } catch (error) {
             logger(`exportCitations: could not resolve ${libraryID}/${target.zoteroKey}: ${error}`, 2);
-            return this.unresolvedText(target.displayName, metadataLocator);
+            return this.unresolvedText(target.displayName, target.locator);
         }
     }
 }

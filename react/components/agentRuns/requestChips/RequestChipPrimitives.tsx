@@ -1,3 +1,4 @@
+import { formatPdfPage } from '@beaver/agent-core/citations/pageDisplay';
 import React from 'react';
 import { CSSIcon, CSSItemTypeIcon, Icon, LibraryIcon, NoteIcon, HighlighterIcon, ExternalLinkIcon, TableIcon } from '../../icons/icons';
 import { ZoteroIcon, ZOTERO_ICONS } from '../../icons/ZoteroIcon';
@@ -109,7 +110,8 @@ export function QuoteChip({ quote, onAttach, remove }: {
         <QuoteChipView
             text={quote.text}
             source={source}
-            page={quote.page_label || quote.page}
+            page={quote.content_kind === 'pdf' ? undefined : quote.page_label}
+            locator={quote.content_kind === 'pdf' ? formatPdfPage(quote.page, quote.printed_page_label) : undefined}
             onAttach={onAttach}
             open={navigation && {
                 label: quote.position ? 'Show quote in document' : 'Open source document',

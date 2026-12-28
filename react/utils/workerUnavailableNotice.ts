@@ -9,15 +9,15 @@ const START_FAILURE_POPUP_THRESHOLD = 3;
 // At most one restart prompt per this interval
 const WORKER_UNAVAILABLE_NOTIFY_INTERVAL_MS = 10 * 60 * 1000;
 
-export function notifyWorkerStartFailure(info: WorkerStartFailureInfo): void {
+export function notifyWorkerStartFailure(info: WorkerStartFailureInfo): boolean | undefined {
     // Background extraction is silent; only the user-facing worker warrants a
     // user-facing prompt.
-    if (info.slotName !== 'hot') return;
-    if (info.consecutiveFailures < START_FAILURE_POPUP_THRESHOLD) return;
+    if (info.slotName !== 'hot') return false;
+    if (info.consecutiveFailures < START_FAILURE_POPUP_THRESHOLD) return false;
 
     if (!Zotero.Beaver.background?.claimNotification(
         'worker-unavailable', WORKER_UNAVAILABLE_NOTIFY_INTERVAL_MS,
-    )) return;
+    )) return false;
 
     try {
         store.set(addPopupMessageAtom, {
@@ -30,6 +30,7 @@ export function notifyWorkerStartFailure(info: WorkerStartFailureInfo): void {
                 'after restarting, please contact us at contact@beaverapp.ai.',
             expire: false,
         });
+        return true;
     } catch (error) {
         logger(`notifyWorkerStartFailure: failed to surface popup: ${error}`, 2);
     }

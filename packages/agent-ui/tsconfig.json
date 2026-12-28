@@ -14,7 +14,7 @@
   //     which requires `React` in scope) and NOT "react-jsx", even though
   //     "react-jsx" also typechecks. The two clients transform JSX
   //     differently — beaver-zotero's webpack runs @babel/preset-react in its
-  //     default classic mode, while the Word add-in compiles with
+  //     default classic mode, while other clients may compile with
   //     "react-jsx" — so the only source form that works in both is a file
   //     that imports React explicitly. "react-jsx" would accept a file that
   //     omits the import and let it fail at runtime in the Zotero bundle;
@@ -178,6 +178,8 @@
     "./src/icons/CalendarIcon.tsx",
     "./src/icons/ListBulletIcon.tsx",
     "./src/icons/FolderIcon.tsx",
+    "./src/icons/Folder02Icon.tsx",
+    "./src/icons/Folder03Icon.tsx",
     "./src/icons/ThreeIcon.tsx",
     "./src/icons/TickIcon.tsx",
     "./src/icons/TissuePaperIcon.tsx",
@@ -245,6 +247,7 @@
     "./src/chat/useAlternateActivation.ts",
     "./src/chat/useItemContextMenu.tsx",
     "./src/chat/pendingMenuRequest.ts",
+    "./src/chat/useLinkedObject.ts",
     "./src/chat/useCitationMarker.ts",
     "./src/chat/useCitationViewModel.ts",
     "./src/chat/RenderErrorBoundary.tsx",

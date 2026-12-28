@@ -19,7 +19,7 @@ export async function savePreparedNote(data: PreparedNote): Promise<Zotero.Item>
     if (data.collectionId) {
         await Zotero.DB.executeTransaction(async () => {
             const collection = Zotero.Collections.get(data.collectionId!);
-            if (collection && collection.libraryID === data.libraryId) collection.addItem(note.id);
+            if (collection && collection.libraryID === data.libraryId) await collection.addItem(note.id);
         });
     }
     return note;

@@ -13,7 +13,8 @@ from this repo to run inside Zotero.
 | Hot-reload dev loop | `npm start` (`zotero-plugin serve` + webpack watch) |
 | Typecheck | `npx tsc --noEmit` |
 | Package gates | `npm run typecheck:core` · `npm run typecheck:ui` |
-| Lint / format | `npm run lint:check` · `npm run lint:fix` |
+| Plugin bundle gate (modules and globals) | `npm run check:bundle` |
+| Lint / format | `npm run lint:check` · `npm run lint:fix` · `npm run lint:prune` |
 | Unit tests (no Zotero) | `npm test` · `npm run test:watch` |
 | Live / integration tests (running Zotero) | `npm run test:live` · `npm run test:integration` |
 | Single test file / name | `npx vitest run tests/unit/<path>.test.ts` · `npx vitest run -t "returns empty"` |
@@ -26,6 +27,11 @@ Notes:
 - Every `build*` script starts with `copy:agent-ui-css` and ends with both package gates.
   `npm start` runs the copy step before the watchers, then keeps it watching.
 - **Never create commits** unless explicitly asked.
+- Lint rules in `eslint-rules/` guard mistakes that broke Beaver before; see
+  [regression guardrails](docs/regression-guardrails.md). `eslint-suppressions.json` counts
+  the violations older than their rule. Fix new ones rather than raising a count, and run
+  `npm run lint:prune` after fixing an old one. Every bug fix gets a unit test that fails
+  without it.
 
 ### Dependencies and install scripts
 
@@ -137,7 +143,11 @@ The wire protocol and its type closure (`protocol/`, `transport/`, `run-state/`,
   an entry point in `packages/agent-core/verify-program.mjs`.
 - `packages/agent-core/package.json` must keep `"type": "module"` — without it, Node-native
   loaders treat the package as CommonJS.
-- New protocol / run-state / transport code belongs in this package, not in `src/`/`react/`.
+- **Would another client use this unchanged? If not, it belongs in its client.** Put
+  shared protocol, run-state and transport code here. Keep each client's document
+  format, validation, limits, error replies and operation handlers with that client.
+  Use the [document client hooks](docs/document-clients.md). Citation preparation
+  stays shared because the plugin answers those requests.
 - MuPDF worker code (`src/beaver-extract/worker/**`) may import **only**
   `@beaver/agent-core/extract/*`, and may not otherwise leave `src/beaver-extract`
   (lint-enforced).
@@ -148,6 +158,11 @@ The client-agnostic React surface: `theme/` (CSS), `icons/`, `primitives/`, `hos
 `ClientHost` registry), `chat/` (the citation stack) and `utils/`. Imported as
 `@beaver/agent-ui/<subpath>` from `react/` and `tests/`. **Not from `src/`** — that would pull
 React into the esbuild bundle. It may import `@beaver/agent-core`; the reverse is forbidden.
+
+**Would another client use this unchanged? If not, it belongs in its client.** Keep
+client-specific tool names, labels, cards and interactions in the client. Pass
+behavior into shared components through props or the host registry. Both package
+gates check for client-specific protocol names.
 
 Same shape of gate as `agent-core`, so the same rules apply — plus these differences:
 

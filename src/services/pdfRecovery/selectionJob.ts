@@ -56,9 +56,11 @@ function guard(paper: Paper, generation: number | undefined, signal: AbortSignal
     return () => {
         if (signal.aborted || generation !== Zotero.Beaver.account?.getGeneration()) throw Error(cancelled);
         access();
+        // eslint-disable-next-line beaver/sync-item-lookup -- recheck loaded the parent, and this guard must run synchronously before dispatch
         const item = Zotero.Items.getByLibraryAndKey(paper.libraryId, paper.itemKey);
         if (!item || item.deleted || !supportedPaper(item) || itemDoi(item) !== paper.doi || isPdfFetchInProgress(paper.libraryId, paper.itemKey)) throw Error(unavailable);
         for (const id of item.getAttachments()) {
+            // eslint-disable-next-line beaver/sync-item-lookup -- recheck loaded the children, and an uncached new child must stop the save
             const file = Zotero.Items.get(id);
             if (!file) throw Error(unknown);
             if (!file.deleted && attachmentDocumentType(file)) throw Error(attached);
@@ -91,6 +93,7 @@ async function passCheck(browser: any, site: PdfRecoverySite, doi: string, signa
 
 async function freeCopy(paper: Paper, history: PdfFetchHistory, recovery: InstancePdfRecovery,
     library: Access, signal: AbortSignal, generation: number | undefined, showBrowser: () => void): Promise<string | undefined> {
+    // eslint-disable-next-line beaver/sync-item-lookup -- the caller just awaited recheck for this parent
     const item = Zotero.Items.getByLibraryAndKey(paper.libraryId, paper.itemKey);
     if (!item) return unavailable;
     let diagnostics = createPdfFetchDiagnostics();

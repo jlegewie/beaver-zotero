@@ -5,7 +5,7 @@ import type { ChatDraft } from "../../src/services/threads/chatDrafts";
 import { chatDraftsAtom } from "./threadList";
 import { parkComposer, prepareDraft, replyDraft, restoreChatDraftAtom } from "./chatDrafts";
 import { takeUnsentMessageAtom } from "./unsentMessages";
-import { canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
+import { draftProjectIdAtom, canLeaveComposer, composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, currentMessageQuotesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
@@ -56,7 +56,7 @@ import { upgradeToolReturn } from "../compat/legacyToolResults";
 import { loadItemDataForAgentActions } from "../utils/agentActionUtils";
 import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
-import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
+import { isSharedAttachment, zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
@@ -258,6 +258,7 @@ export const newThreadAtom = atom(
         options?: {
             /** The initiating window, or null for a headless request. */
             window?: Window | null;
+            projectId?: string;
             skipAutoPopulate?: boolean;
             /** Resume a saved first message in a new chat. */
             resumeDraft?: ChatDraft;
@@ -331,6 +332,7 @@ export const newThreadAtom = atom(
             resetThreadSelectorCaches();
             if (!options?.preserveDraft) set(clearComposerAtom);
             else set(currentMessageQuotesAtom, []);
+            if (options?.projectId) set(draftProjectIdAtom, options.projectId);
             set(resetMessageUIStateAtom);
             chat.set(clearExternalReferenceCacheAtom);
             // Update message items from Zotero selection or reader
@@ -781,6 +783,7 @@ export const loadThreadAtom = atom(
                 for (const run of processedRuns) {
                     const attachments = run.user_prompt.attachments || [];
                     attachments
+                        .filter(isSharedAttachment)
                         .filter(att => att.type !== 'quote' && att.type !== 'external_file' && att.type !== 'table'
                             && att.type !== 'saved_search' && att.type !== 'special_collection')
                         .filter(att => !!att.zotero_key)

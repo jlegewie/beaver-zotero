@@ -8,6 +8,7 @@ import {
     ANNOTATION_TYPE_DB_IDS,
     ZOTERO_ANNOTATION_PALETTE_COLORS,
 } from '../../constants/annotations';
+import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { describeItemKind } from '../documentExtraction/attachmentResolution';
 import { modelObjectId, resolveItemReference, resolveLibraryRef, resolveObjectId } from '../../utils/libraryIdentity';
@@ -368,7 +369,7 @@ async function getAnnotationIDsForAttachmentItemIDs(attachmentItemIDs: number[])
 async function buildParentInfo(
     annotations: AnnotationItem[],
 ): Promise<{
-    attachmentInfoByID: Map<number, { item_id: string }>;
+    attachmentInfoByID: Map<number, { item_id: string; attachment: Zotero.Item; printedLabels: Record<string, string> | null }>;
     itemInfoByAttachmentID: Map<number, {
         item_id: string;
         item_type?: string | null;
@@ -378,7 +379,7 @@ async function buildParentInfo(
     } | null>;
 }> {
     const attachmentIDs = Array.from(new Set(annotations.map(a => a.parentID).filter((id): id is number => Boolean(id))));
-    const attachmentInfoByID = new Map<number, { item_id: string }>();
+    const attachmentInfoByID = new Map<number, { item_id: string; attachment: Zotero.Item; printedLabels: Record<string, string> | null }>();
     const itemInfoByAttachmentID = new Map<number, {
         item_id: string;
         item_type?: string | null;
@@ -409,9 +410,13 @@ async function buildParentInfo(
         regularByID.set(itemID(parent), parent);
     }
 
-    for (const attachment of attachments) {
+    const labelsFor = createPrintedPageLookup();
+    const labels = await Promise.all(attachments.map(attachment => labelsFor(attachment)));
+    for (const [index, attachment] of attachments.entries()) {
         attachmentInfoByID.set(itemID(attachment), {
             item_id: modelObjectId(attachment.libraryID, attachment.key),
+            attachment,
+            printedLabels: labels[index],
         });
 
         const parent = attachment.parentID ? regularByID.get(attachment.parentID) : null;
@@ -422,7 +427,7 @@ async function buildParentInfo(
 
         let title = '';
         try {
-            title = (parent.getField('title') as string) || '';
+            title = (parent.getField('title', false, true) as string) || '';
         } catch {
             title = parent.getDisplayTitle?.() || '';
         }
@@ -718,7 +723,7 @@ export async function handleFindAnnotationsRequest(
                 return invalidResponse(request, `Unknown annotation type: ${annotationType}`, 'invalid_annotation_type');
             }
             const page = await loadAnnotationItems(dbResult.ids);
-            return serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
+            return await serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
         }
 
         const search = new Zotero.Search() as unknown as ZoteroSearchWritable;
@@ -768,7 +773,7 @@ export async function handleFindAnnotationsRequest(
         const note: string | null = null;
         const totalCount = candidates.length;
         const page = candidates.slice(offset, offset + limit);
-        return serializeAnnotationPage(request, page, totalCount, note);
+        return await serializeAnnotationPage(request, page, totalCount, note);
     } catch (error: any) {
         logger(`handleFindAnnotationsRequest: Failed: ${error}`, 1);
         return invalidResponse(

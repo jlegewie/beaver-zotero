@@ -7,7 +7,7 @@ import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPr
 import { store } from "../store";
 import { newThreadAtom, recentThreadsAtom, shownThreadLoadFailureAtom } from "../atoms/threads";
 import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepository";
-import { currentMessageContentAtom } from "../atoms/messageComposition";
+import { currentMessageContentAtom, draftProjectIdAtom } from "../atoms/messageComposition";
 import { addPopupMessageAtom, closeOtherChatNoticesAtom } from "../utils/popupMessageUtils";
 import { MESSAGE_BACK_NOTICE_ID, takeUnsentMessageAtom } from "../atoms/unsentMessages";
 import { userIdAtom } from "../atoms/auth";
@@ -17,6 +17,8 @@ import { shownSessionIdAtom } from "../atoms/runActivity";
 import {
     draftStorageErrorAtom,
     storedChatDraftsAtom,
+    projectsAtom,
+    projectsFailedAtom,
     threadEntitiesAtom,
     threadViewsAtom,
     pinsPendingAtom,
@@ -61,8 +63,17 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     instance.runtime.subscribeWindow(runtime, DRAFTS_CHANGED, refreshDrafts);
     const removeDrafts = store.sub(userIdAtom, refreshDrafts);
     refreshDrafts();
+    let generation: number | undefined;
     const removeCache = instance.threads.subscribe((snapshot) => {
         if (runtime.status === "closing") return;
+        const selected = store.get(draftProjectIdAtom);
+        // Account reset empties the list before the outgoing draft is parked.
+        if (generation === snapshot.generation && selected && store.get(projectsAtom).some(p => p.id === selected) && !snapshot.projects.some(p => p.id === selected)) {
+            store.set(draftProjectIdAtom, null);
+        }
+        generation = snapshot.generation;
+        store.set(projectsAtom, snapshot.projects);
+        store.set(projectsFailedAtom, snapshot.projectsFailed);
         store.set(threadEntitiesAtom, snapshot.entities);
         store.set(threadViewsAtom, snapshot.views);
         store.set(pinsPendingAtom, snapshot.pins);

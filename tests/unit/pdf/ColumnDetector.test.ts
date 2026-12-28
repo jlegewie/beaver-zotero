@@ -9,7 +9,7 @@
  * `columns: Rect[]`.
  */
 import { describe, it, expect } from 'vitest';
-import { detectColumns } from '../../../src/beaver-extract/ColumnDetector';
+import { detectColumns, MAX_XYCUT_DEPTH, xyCut } from '../../../src/beaver-extract/ColumnDetector';
 import type { Rect } from '../../../src/beaver-extract/ColumnDetector';
 import {
     bboxFromXYWH,
@@ -928,5 +928,20 @@ describe('detectColumns regionBarriers', () => {
         const wide = { ...merged, content: [...merged.content, box(150, 350, 300, 20)] };
         const spanning = detectColumns(makeColumnPage(blocks), { regionBarriers: [wide] });
         expect(spans(spanning.columns)).toEqual(['100:100-180', '100:240-250', '320:100-250', '100:400-550', '320:400-550']);
+    });
+});
+
+describe('xyCut recursion limit', () => {
+    const left: Rect[] = [{ x: 100, y: 100, w: 200, h: 40 }, { x: 100, y: 300, w: 200, h: 40 }];
+    const right: Rect[] = [{ x: 400, y: 120, w: 200, h: 40 }, { x: 400, y: 320, w: 200, h: 40 }];
+    const columns = [...left, ...right];
+
+    it('reads column by column', () => { expect(xyCut([...columns].reverse())).toEqual(columns); });
+
+    // A page whose every cut peels off one block recurses once per block, which
+    // overflows the extraction worker's small stack.
+    it('stops cutting and sorts top to bottom once it is too deep', () => {
+        expect(xyCut([...columns].reverse(), undefined, MAX_XYCUT_DEPTH)).toEqual([left[0], right[0], left[1], right[1]]);
+        expect(MAX_XYCUT_DEPTH).toBeLessThanOrEqual(1000);
     });
 });

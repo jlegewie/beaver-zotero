@@ -282,7 +282,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
     const connecting = pending || shownStatus === 'connecting' || shownStatus === 'signing_in';
 
     const resetDraft = () => {
-        lookupId.current++;
+        lookupId.current += 1;
         setPanel(null);
         setLookup({ state: 'idle' });
         setQuery('');
@@ -293,7 +293,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
     // A change elsewhere (including another Settings window) ends this draft.
     useEffect(() => {
         resetDraft();
-        return () => { lookupId.current++; };
+        return () => { lookupId.current += 1; };
     }, [editor.revision, prefix, library.name, library.kind]);
 
     // Follow the user's action, without pulling focus back from another setting.
@@ -382,7 +382,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
         setQuery(text);
         // The answer was for the text before: drop it, and any lookup still running.
         if (lookup.state !== 'idle') {
-            lookupId.current++;
+            lookupId.current += 1;
             setLookup({ state: 'idle' });
         }
     };
@@ -427,7 +427,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
     };
 
     const connect = (prefix: string, name: string) => {
-        lookupId.current++;
+        lookupId.current += 1;
         setStatus('connecting');
         return save(() => editor.connect(prefix, name));
     };

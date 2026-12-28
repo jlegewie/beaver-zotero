@@ -34,7 +34,7 @@ function $elementPrefixSize(element: ElementNode, childCount: number): number {
     return size;
 }
 
-function $nodeFlatStart(node: LexicalNode): number | null {
+export function $nodeFlatStart(node: LexicalNode): number | null {
     const root = $getRoot();
     let current: LexicalNode = node;
     let offset = 0;

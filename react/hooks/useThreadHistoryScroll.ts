@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { historyUpdatesAtom } from '../atoms/runActivity';
+import { collapsedHistorySectionsAtom } from '../atoms/threadList';
 import type { ThreadHistory } from './useThreadHistory';
 
 /** Keeps both history surfaces paging against their own scroll viewport. */
@@ -11,6 +12,8 @@ export function useThreadHistoryScroll(history: ThreadHistory, enabled = true) {
 
     const updates = useAtomValue(historyUpdatesAtom);
     const { attentionIds } = history;
+    const collapsed = useAtomValue(collapsedHistorySectionsAtom);
+    const recentHidden = history.showPinnedGroup && collapsed.Recent && groups.length > 0;
     const fullList = history.showPinnedGroup && !searchQuery.trim() && view.status === 'ready';
 
     // Both lists use this viewport. A collapsed nav stays mounted, and a
@@ -20,12 +23,14 @@ export function useThreadHistoryScroll(history: ThreadHistory, enabled = true) {
         const doc = root?.ownerDocument;
         const win = doc?.defaultView;
         if (!enabled || !root || !win || !doc || !Object.keys(updates).length) return;
-        // Checking the unfiltered list covers the whole indicator, even if a
-        // completed chat is beyond the loaded page. A narrowed list covers its rows.
-        const rows = fullList ? null : new Set([...pinnedThreads, ...groups.flatMap(group => group.threads)].map(t => t.id));
+        // An open Recent covers off-page updates too. Pinned has its own
+        // complete list, independent of pagination.
+        const pins = new Set(pinnedThreads.map(t => t.id));
+        const rows = fullList ? null : new Set(groups.flatMap(group => group.threads.map(t => t.id)));
         const displayed: Record<string, number> = {};
         for (const id of attentionIds) {
-            if (updates[id] && (!rows || rows.has(id))) displayed[id] = updates[id];
+            const visible = pins.has(id) ? !collapsed.Pinned : !recentHidden && (!rows || rows.has(id));
+            if (updates[id] && visible) displayed[id] = updates[id];
         }
         if (!Object.keys(displayed).length) return;
         const check = () => {
@@ -42,7 +47,7 @@ export function useThreadHistoryScroll(history: ThreadHistory, enabled = true) {
             win.removeEventListener('focus', check);
             doc.removeEventListener('visibilitychange', check);
         };
-    }, [enabled, updates, groups, pinnedThreads, attentionIds, fullList]);
+    }, [enabled, updates, groups, pinnedThreads, attentionIds, fullList, collapsed.Pinned, recentHidden]);
 
     // A new search or scope starts at the top; appending a page never moves it.
     useLayoutEffect(() => {
@@ -53,7 +58,7 @@ export function useThreadHistoryScroll(history: ThreadHistory, enabled = true) {
         const root = scrollRef.current;
         const sentinel = sentinelRef.current;
         const win = root?.ownerDocument.defaultView;
-        if (!enabled || !root || !sentinel || !win || searchQuery !== activeQuery
+        if (!enabled || recentHidden || !root || !sentinel || !win || searchQuery !== activeQuery
             || view.status !== 'ready' || view.error || !view.hasMore || !view.cursor) return;
 
         let requested = false;
@@ -72,7 +77,7 @@ export function useThreadHistoryScroll(history: ThreadHistory, enabled = true) {
         };
         // Re-observe after each page, including pages that still leave the
         // viewport underfilled. One observer may request only one page.
-    }, [enabled, viewKey, activeQuery, searchQuery, view.status, view.error, view.hasMore, view.cursor, loadMore]);
+    }, [enabled, recentHidden, viewKey, activeQuery, searchQuery, view.status, view.error, view.hasMore, view.cursor, loadMore]);
 
     return { scrollRef, sentinelRef };
 }

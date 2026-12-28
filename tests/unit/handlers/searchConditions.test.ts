@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({
     logger: vi.fn(),
@@ -6,6 +6,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
 
 import type { ZoteroSearchCondition } from '@beaver/agent-core/protocol/agentProtocol';
 import { addSearchCondition } from '../../../src/services/agentDataProvider/searchConditions';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
 
 const LOG_LABEL = 'testHandler';
 
@@ -262,5 +263,120 @@ describe('addSearchCondition: publications library check', () => {
         expect(add(5)).toBe(false);
         expect(addCondition).not.toHaveBeenCalled();
         expect(warnings[0]).toContain('personal library');
+    });
+});
+
+describe('addSearchCondition: filename', () => {
+    const { LINK_MODE_EMBEDDED_IMAGE, LINK_MODE_IMPORTED_FILE, LINK_MODE_LINKED_FILE, LINK_MODE_LINKED_URL } = Zotero.Attachments;
+    /** Attachments by item id. Item 100 is a regular item. */
+    const ATTACHMENTS: Record<number, { linkMode: number; path: string | null }> = {
+        1: { linkMode: LINK_MODE_IMPORTED_FILE, path: 'storage:Smith 2020.pdf' },
+        2: { linkMode: LINK_MODE_LINKED_FILE, path: '/Users/me/smith/report.pdf' },
+        3: { linkMode: LINK_MODE_LINKED_FILE, path: 'attachments:smith/data_100%.csv' },
+        4: { linkMode: LINK_MODE_LINKED_FILE, path: 'C:\\smith\\dataX100Y.csv' },
+        5: { linkMode: LINK_MODE_LINKED_URL, path: null },
+        6: { linkMode: LINK_MODE_LINKED_URL, path: 'smith.html' },
+        7: { linkMode: LINK_MODE_IMPORTED_FILE, path: "storage:what's new? 'draft'.txt" },
+        8: { linkMode: LINK_MODE_LINKED_FILE, path: '/smith/notes\\final.txt' },
+        9: { linkMode: LINK_MODE_IMPORTED_FILE, path: null },
+        10: { linkMode: LINK_MODE_IMPORTED_FILE, path: 'storage:Müller.epub'.normalize('NFC') },
+        11: { linkMode: LINK_MODE_LINKED_FILE, path: '/Users/me/Müller.epub'.normalize('NFD') },
+        12: { linkMode: LINK_MODE_EMBEDDED_IMAGE, path: 'storage:image.png' },
+    };
+    const ALL = Object.keys(ATTACHMENTS).map(Number);
+    let db: MockDBConnection;
+    let warnings: string[];
+
+    /** Ids the condition selects, run the way Zotero builds a `tempTable` condition into its query. */
+    const matches = async (operator: string, value: string): Promise<number[]> => {
+        const addCondition = vi.fn();
+        expect(addSearchCondition({ addCondition } as any, { field: 'filename', operator, value }, warnings, LOG_LABEL)).toBe(true);
+        expect(addCondition).toHaveBeenCalledTimes(1);
+        const [condition, zoteroOperator, table] = addCondition.mock.calls[0];
+        expect([condition, zoteroOperator]).toEqual(['tempTable', 'is']);
+        const ids: number[] = [];
+        await db.queryAsync(
+            `SELECT itemID FROM items WHERE itemID IN (SELECT id FROM ${table}) ORDER BY itemID`,
+            [],
+            { onRow: (row: any) => ids.push(row.getResultByIndex(0)) },
+        );
+        return ids;
+    };
+
+    beforeEach(async () => {
+        warnings = [];
+        db = new MockDBConnection();
+        await db.queryAsync('CREATE TABLE items (itemID INTEGER PRIMARY KEY)');
+        await db.queryAsync('CREATE TABLE itemAttachments (itemID INTEGER PRIMARY KEY, linkMode INT, path TEXT)');
+        await db.queryAsync('INSERT INTO items VALUES (100)');
+        for (const id of ALL) {
+            const { linkMode, path } = ATTACHMENTS[id];
+            await db.queryAsync('INSERT INTO items VALUES (?)', [id]);
+            await db.queryAsync(
+                `INSERT INTO itemAttachments VALUES (?, ?, ${path === null ? 'NULL' : '?'})`,
+                path === null ? [id, linkMode] : [id, linkMode, path],
+            );
+        }
+    });
+    afterEach(async () => { await db.closeDatabase(); });
+
+    it('matches part of a file name in any letter case', async () => {
+        expect(await matches('contains', 'SMITH')).toEqual([1]);
+        expect(await matches('contains', '.pdf')).toEqual([1, 2]);
+    });
+
+    it('matches a whole file name with its extension', async () => {
+        expect(await matches('is', 'smith 2020.PDF')).toEqual([1]);
+        expect(await matches('is', 'smith 2020')).toEqual([]);
+        expect(await matches('is', 'report.pdf')).toEqual([2]);
+    });
+
+    it('does not match the folder of a linked file', async () => {
+        expect(await matches('contains', 'users')).toEqual([]);
+        expect(await matches('contains', 'smith/')).toEqual([]);
+        expect(await matches('is', 'data_100%.csv')).toEqual([3]);
+        expect(await matches('is', 'dataX100Y.csv')).toEqual([4]);
+        expect(await matches('is', 'notes\\final.txt')).toEqual([8]);
+    });
+
+    it('matches accents in composed and decomposed form', async () => {
+        for (const form of ['NFC', 'NFD']) {
+            expect(await matches('contains', 'müller'.normalize(form))).toEqual([10, 11]);
+            expect(await matches('is', 'müller.epub'.normalize(form))).toEqual([10, 11]);
+            expect(await matches('isNot', 'müller.epub'.normalize(form))).toEqual(ALL.filter(id => id !== 10 && id !== 11));
+        }
+    });
+
+    it('does not match images embedded in notes', async () => {
+        expect(await matches('contains', 'image')).toEqual([]);
+    });
+
+    it('takes % and _ literally', async () => {
+        expect(await matches('contains', 'a_100%')).toEqual([3]);
+        expect(await matches('is', 'data_100_.csv')).toEqual([]);
+        expect(await matches('contains', '%')).toEqual([3]);
+    });
+
+    it('takes quotes and question marks literally', async () => {
+        expect(await matches('contains', "what's new? 'd")).toEqual([7]);
+        expect(await matches('contains', "') OR 1=1 --")).toEqual([]);
+    });
+
+    it('negates among attachments only, including those without a file', async () => {
+        expect(await matches('doesNotContain', '.pdf')).toEqual(ALL.filter(id => ![1, 2].includes(id)));
+        expect(await matches('isNot', 'report.pdf')).toEqual(ALL.filter(id => id !== 2));
+    });
+
+    it('throws instead of dropping a condition it cannot apply', () => {
+        const addCondition = vi.fn();
+        for (const condition of [
+            { field: 'filename', operator: 'beginsWith', value: 'smith' },
+            { field: 'filename', operator: 'is', value: '' },
+            { field: 'filename', operator: 'contains', value: null },
+        ]) {
+            expect(() => addSearchCondition({ addCondition } as any, condition, warnings, LOG_LABEL))
+                .toThrow('Invalid filename condition');
+        }
+        expect(addCondition).not.toHaveBeenCalled();
     });
 });

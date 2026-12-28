@@ -38,6 +38,7 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { clientCodeErrors } from "../verify-client-code.mjs";
 
 const pkgDir = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(pkgDir, "src");
@@ -68,7 +69,7 @@ const declaredDeps = new Set([
 ]);
 const nodeBuiltins = new Set(builtinModules);
 
-const setupErrors = [];
+const setupErrors = clientCodeErrors(srcDir);
 
 // The package is never installed on its own: the repo has no workspaces, so
 // this manifest is documentation for external consumers while the typecheck
@@ -114,6 +115,14 @@ if (ts.sys.directoryExists(path.join(pkgDir, "node_modules"))) {
   );
 }
 
+// This repo resolves the package through path mappings, so only other clients
+// notice a wrong entry here.
+if (manifest.exports?.["./*"] !== "./src/*.ts") {
+  setupErrors.push(
+    `package.json \`exports\` must be {"./*": "./src/*.ts"}; it is ${JSON.stringify(manifest.exports)}.`,
+  );
+}
+
 // Guards the two tsconfig settings the isolation depends on. Both are allowed
 // exactly one shape rather than screened for known-bad values: `types` and
 // `lib` each mean "everything available" when omitted, and each has more ways
@@ -145,10 +154,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // each backend client a host calls directly, and the three standalone helpers
 // (`threadService`, `agentActionQueue`, `attachmentLimits`). Everything else in
 // transport/ is reached from one of them.
-//
-// `protocol/wordProtocol.ts` is a root for the same reason: it declares the op
-// envelope a Word client serves and the backend mirrors, so nothing inside the
-// package imports it.
 //
 // The run-state roots follow the same rule: each is a leaf a client calls to
 // turn an agent run into render state, and nothing else in the package imports
@@ -188,7 +193,6 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 const entryPaths = [
   "src/globals.d.ts",
   "src/protocol/agentProtocol.ts",
-  "src/protocol/wordProtocol.ts",
   "src/transport/providerConnection.ts",
   "src/transport/connectWithRetry.ts",
   "src/transport/threadService.ts",
@@ -227,6 +231,7 @@ const entryPaths = [
   "src/run-state/runStatusVisibility.ts",
   "src/run-state/streamActivity.ts",
   "src/citations/atoms.ts",
+  "src/citations/pageDisplay.ts",
   "src/citations/externalReferences.ts",
   "src/layouts/table.ts",
   "src/layouts/tableMutations.ts",

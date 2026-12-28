@@ -38,7 +38,7 @@ import {
 } from './SlashCommandNode';
 
 import {
-    splitContentByCommandTokens,
+    splitDraftByPills,
     slashDescriptorsEqual,
     type SlashCommandDescriptor,
 } from './slashCommands';
@@ -59,6 +59,7 @@ import { collapsesToRangeEnd, getFocusRect } from './caretNavigation';
 import { SlashCommandHoverCardPlugin } from './SlashCommandHoverCardPlugin';
 import {
     $getFlatSelectionOffsets,
+    $nodeFlatStart,
     $selectFlatRange,
     $selectFlatSelection,
     type LexicalSelectionOffsets,
@@ -99,6 +100,7 @@ function $collectSlashCommandDescriptors(): SlashCommandDescriptor[] {
             result.push({
                 commandName: node.getCommandName(),
                 actionId: node.getActionId(),
+                offset: $nodeFlatStart(node) ?? undefined,
                 targetType: node.getTargetType(),
                 title: node.getTitle(),
                 argumentHint: node.getArgumentHint(),
@@ -284,19 +286,14 @@ function $replaceCommands(actionIds: Set<string>, descriptor: SlashCommandDescri
  *  the pill identity travels via the shared pill descriptors, so pills stay
  *  real in every mounted editor). Must be called inside an update context. */
 function $buildContentNodes(text: string, pills: SlashCommandDescriptor[]): LexicalNode[] {
-    return splitContentByCommandTokens(text, pills, p => p.commandName)
-        .filter(segment => segment.text.length > 0)
-        .map(segment => segment.match
-            ? $createSlashCommandNode(
-                segment.match.commandName,
-                segment.match.actionId,
-                segment.match.targetType,
-                segment.match.title,
-                segment.match.argumentHint,
-                segment.match.missing,
-                segment.match.persisted,
-            )
-            : $createTextNode(segment.text));
+    return splitDraftByPills(text, pills)
+        .map(({ text, match: pill }) => {
+            if (!pill) return $createTextNode(text);
+            return $createSlashCommandNode(
+                pill.commandName, pill.actionId, pill.targetType, pill.title,
+                pill.argumentHint, pill.missing, pill.persisted,
+            );
+        });
 }
 
 /** A raw DOM selection (nodes + offsets), captured to re-assert a
@@ -473,6 +470,8 @@ export type LexicalEditorInputHandle = {
     replaceCommands: (actionIds: string[], descriptor: SlashCommandDescriptor) => boolean;
     /** Returns the command pills currently in the editor, in document order. */
     getSlashCommands: () => SlashCommandDescriptor[];
+    /** Text outside command pills, unknown if the editor and submitted text have drifted. */
+    hasUserText: (content: string) => boolean | undefined;
     /**
      * Publishes text that is still being withheld for an IME composition and
      * returns it; returns null when nothing is withheld, i.e. the `value` the
@@ -807,6 +806,11 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                     });
                     return result;
                 },
+                hasUserText: (content) => editor.getEditorState().read(() => {
+                    const root = $getRoot();
+                    if (root.getTextContent() !== content) return undefined;
+                    return root.getAllTextNodes().some(node => !$isSlashCommandNode(node) && /\S/.test(node.getTextContent()));
+                }),
                 flushPendingText: () => {
                     // Only report text when something was actually withheld: the
                     // editor is not the source of truth for the parent's value
@@ -875,7 +879,7 @@ const PlainTextSync: React.FC<{
     const applyExternalValue = useCallback((next: string) => {
         editor.update(() => {
             const root = $getRoot();
-            if (root.getTextContent() === next) return;
+            if (root.getTextContent() === next && slashDescriptorsEqual($collectSlashCommandDescriptors(), pillsRef.current)) return;
             root.clear();
             const p = $createParagraphNode();
             $buildContentNodes(next, pillsRef.current).forEach(node => p.append(node));
@@ -892,9 +896,10 @@ const PlainTextSync: React.FC<{
 
     // Sync external value -> editor (e.g. when parent clears after send)
     useEffect(() => {
-        if (value === lastEmitted.current) return;
+        // Identical text can move a pill from one occurrence to another.
+        if (value === lastEmitted.current && (!pills || slashDescriptorsEqual(pills, lastEmittedPills.current ?? []))) return;
         applyExternalValue(value);
-    }, [value, applyExternalValue]);
+    }, [value, pills, applyExternalValue]);
 
     const emit = useCallback(() => {
         let text = '';

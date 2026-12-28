@@ -47,6 +47,7 @@ const {
     cancelMock: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../src/services/searchIndexState', () => ({ getSearchIndexState: vi.fn() }));
+import { getPromptContextProvider } from '../../../react/atoms/applicationState';
 import { getSearchIndexState } from '../../../src/services/searchIndexState';
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentRunService: {
@@ -79,7 +80,7 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     })),
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock('../../../src/services/systemNotifications', () => ({
     notifyRunComplete: vi.fn(),
@@ -314,6 +315,24 @@ describe('retry via synchronous truncation', () => {
                 makeRun("live", { status: "in_progress" }),
             );
         });
+        it.each(['resume chain', 'edit'])('leaves a live follow-up running when the %s needs another app', async mode => {
+            const prompt = { content: 'Explain', document: { text: 'private' } } as unknown as AgentRun['user_prompt'];
+            if (mode === 'edit') {
+                await store.set(regenerateWithEditedPromptAtom, { runId: 'b', editedPrompt: prompt });
+            } else {
+                chatStore().set(threadRunsAtom, [
+                    makeRun('a', { user_prompt: prompt }),
+                    makeRun('b', { user_prompt: { content: '', is_resume: true, resumes_run_id: 'a' } }),
+                ]);
+                await store.set(regenerateFromRunAtom, { runId: 'b' });
+            }
+            expect(popupTitles()).toContain('Cannot retry this message');
+            expect(cancelMock).not.toHaveBeenCalled();
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(chatStore().get(activeRunAtom)).toMatchObject({ id: 'live', status: 'in_progress' });
+            expect(threadRunIds()).toEqual(['a', 'b']);
+        });
+
         it('keeps a canceled copy when quote access changes during retry truncation', async () => {
             const quote = {
                 type: 'quote', source: { library_id: 1, library_ref: 'u', zotero_key: 'ABCD2345' },
@@ -408,6 +427,17 @@ describe('retry via synchronous truncation', () => {
                 expect(installed).toHaveBeenCalledExactlyOnceWith("send:edit", replacement, expect.objectContaining({ content: "rewritten" }));
                 expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement, "window-1", true);
             });
+        });
+        it.each([false, true, undefined])("auto-retry preserves an action's original text signal (%s)", async (flag) => {
+            const actions = [{ command: "review", action_id: "builtin-review", prompt: "Review." }];
+            const prompt = { content: "/review /review", actions, ...(flag === undefined ? {} : { has_user_text: flag }) };
+            chatStore().set(threadRunsAtom, [makeRun("a")]);
+            chatStore().set(activeRunAtom, makeRun("local", { status: "error", user_prompt: prompt }));
+            chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
+            historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
+            await store.set(autoRetryErroredRunAtom, "local");
+            expect(sentRequest().user_prompt).toMatchObject(prompt);
+            if (flag === undefined) expect(sentRequest().user_prompt).not.toHaveProperty("has_user_text");
         });
         it("auto-retry resends the feature task the failed run was sent for", async () => {
             chatStore().set(threadRunsAtom, [makeRun("a")]);
@@ -1591,6 +1621,32 @@ describe('retry via synchronous truncation', () => {
         expect(sentRequest().user_prompt.content).toBe('prompt for a');
     });
 
+    describe.each([
+        ['an unknown attachment', { attachments: [{ type: 'excerpt', text: 'private' }] }],
+        ['a document', { document: { text: 'private' } }],
+        ['foreign application state', { application_state: { kind: 'editor' } }],
+    ] as const)('retry with %s', (_, context) => {
+        it.each(['automatic', 'manual', 'edit'])('preserves history and actions on %s retry', async mode => {
+            const prompt = { content: 'Explain', ...context } as unknown as AgentRun['user_prompt'];
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('failed', {
+                status: 'error', user_prompt: mode === 'edit' ? { content: 'original' } : prompt,
+            })]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
+
+            if (mode === 'automatic') await store.set(autoRetryErroredRunAtom, 'failed');
+            else if (mode === 'edit') await store.set(regenerateWithEditedPromptAtom, { runId: 'failed', editedPrompt: prompt });
+            else await store.set(regenerateFromRunAtom, { runId: 'failed' });
+
+            expect(popupTitles()).toContain('Cannot retry this message');
+            expect(threadRunIds()).toEqual(['a', 'failed']);
+            expect(promptConfirmMock).not.toHaveBeenCalled();
+            expect(undoEditMetadataMock).not.toHaveBeenCalled();
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(store.get(isWSChatPendingAtom)).toBe(false);
+        });
+    });
+
     it.each(['automatic', 'manual'])('keeps the original turn on %s retry when the quoted group is unavailable', async mode => {
         const quote = {
             type: 'quote', source: { library_id: 7, library_ref: 'g42', zotero_key: 'ABCD2345' },
@@ -1881,8 +1937,9 @@ describe('retry via synchronous truncation', () => {
                 await store.set(sendWSMessageAtom, 'Explain this annotation');
                 expect(store.get(wsErrorAtom)).toBeNull();
                 expect(sentRequest().user_prompt.attachments).toEqual([
-                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE', include: 'fulltext' }),
+                    expect.objectContaining({ type: 'source', zotero_key: 'SOURCE' }),
                 ]);
+                expect(sentRequest().user_prompt.attachments[0]).not.toHaveProperty('include');
                 expect(destinationNote.loadDataType).not.toHaveBeenCalled();
             } finally {
                 store.set(currentReaderAttachmentAtom, null);
@@ -1892,6 +1949,20 @@ describe('retry via synchronous truncation', () => {
                 store.set(readerActionContextAtom, null);
                 store.set(localZoteroLibrariesAtom, []);
             }
+        });
+
+        it('places the captured UI, library and client snapshots beside filters on an ordinary prompt', async () => {
+            const context = {
+                application_state: { kind: 'zotero', current_view: 'library', selection_partially_excluded: true } as const,
+                library_context: { libraries: [] },
+                client_context: { interface_language: 'de', time_zone: 'Europe/Berlin' },
+            };
+            vi.mocked(getPromptContextProvider).mockReturnValueOnce(async () => context);
+            await store.set(sendWSMessageAtom, 'hello');
+            expect(sentRequest().user_prompt).toMatchObject({
+                ...context, content: 'hello', filters: { libraries: null, collections: null, tags: null },
+            });
+            expect(sentRequest().user_prompt.application_state).toEqual(context.application_state);
         });
 
         it('an ordinary send makes no POST and asserts nothing', async () => {

@@ -1727,7 +1727,7 @@ const MIN_V_CUT_GAP = 8;
 const MIN_H_CUT_GAP = 8;
 
 // Hard ceiling on xy-cut recursion depth.
-const MAX_XYCUT_DEPTH = 250;
+export const MAX_XYCUT_DEPTH = 250;
 
 /**
  * Phase 5: Sort blocks for proper reading order (critical for multi-column).
@@ -1746,7 +1746,8 @@ function sortForReadingOrder(
     return xyCut(blocks, opts);
 }
 
-function xyCut(
+/** @internal Exported for unit testing. */
+export function xyCut(
     blocks: Rect[],
     opts?: Required<ColumnDetectionOptions>,
     depth = 0,

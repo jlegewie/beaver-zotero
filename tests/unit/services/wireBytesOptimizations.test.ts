@@ -184,8 +184,7 @@ describe('ApiService ETag conditional GET cache', () => {
             .mockResolvedValueOnce(new Response('[]'));
         const load = () => service.get('/api/v1/threads/starred', { etagCache: true });
 
-        await expect(load()).rejects.toMatchObject({ name: 'SyntaxError', message: 'Invalid API response' });
-        expect(logger).toHaveBeenCalledWith('GET: JSON parse error', 2);
+        await expect(load()).rejects.toMatchObject({ name: 'SyntaxError', message: 'Invalid JSON response.' });
         expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private-thread-title');
 
         await expect(load()).resolves.toEqual([]);

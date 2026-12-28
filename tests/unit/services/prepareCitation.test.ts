@@ -68,6 +68,14 @@ async function prepare() {
 }
 
 describe('connected library citation preparation', () => {
+    it('accepts astral characters in prepared citation text but rejects lone surrogates', async () => {
+        f.formatted.clusters[0] = { html: '(Rain 🌧)', rtf: '(Rain 🌧)' };
+        const data = await prepare();
+        expect(data.plain_citation).toBe('(Rain 🌧)');
+        f.formatted.clusters[0] = { html: '(Rain \ud800)', rtf: '(Rain \ud800)' };
+        expect(await handlePrepareCitationRequest(f.req)).not.toHaveProperty('data');
+    });
+
     it('flattens Zotero title formatting only in the fallback and still rejects foreign markup', async () => {
         const title = 'Study of <i>Drosophila</i> and <span class="nocase">CO<sub>2</sub></span> at p < 0.05';
         const metadata = Object.assign(f.formatted.itemData[21], { title, 'title-short': '<b>Study</b>' });

@@ -116,7 +116,7 @@ export async function renderTable(ref: TableRef): Promise<boolean> {
     // One name: the item's title is the table's, so a rename reaches the
     // library row with the snapshot that shows it.
     const title = read.spec.title || 'Table';
-    if (item.getField('title') !== title) item.setField('title', title);
+    if (item.getField('title', false, true) !== title) item.setField('title', title);
     item.attachmentSyncState = Zotero.Sync.Storage.Local.SYNC_STATE_TO_UPLOAD;
     await item.saveTx();
     await writeAtomic(

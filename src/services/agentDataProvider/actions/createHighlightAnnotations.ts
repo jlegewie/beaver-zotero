@@ -69,6 +69,7 @@ function normalizeItem(raw: any): HighlightAnnotationItem {
         comment: raw?.comment ?? null,
         page_locations: normalizePageLocations({ locations: raw?.page_locations ?? raw?.pageLocations ?? raw?.locations }) ?? [],
         page_label: raw?.page_label ?? raw?.pageLabel ?? null,
+        ...(typeof raw?.printed_page_label === 'string' && { printed_page_label: raw.printed_page_label }),
         section_href: raw?.section_href ?? raw?.sectionHref ?? null,
         section_ordinal: raw?.section_ordinal ?? raw?.sectionOrdinal ?? null,
         anchor_id: raw?.anchor_id ?? raw?.anchorId ?? null,

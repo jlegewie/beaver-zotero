@@ -179,10 +179,6 @@ vi.mock('../../../react/types/attachments/converters', () => ({
     enrichMessageAttachmentStub: vi.fn(),
 }));
 
-vi.mock('@beaver/agent-core/types/attachments/apiTypes', () => ({
-    zoteroReferenceKey: vi.fn(() => 'key'),
-}));
-
 vi.mock('../../../src/utils/libraryIdentity', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),

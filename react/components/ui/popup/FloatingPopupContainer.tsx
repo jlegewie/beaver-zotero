@@ -18,7 +18,7 @@ const FloatingPopupContainer: React.FC = () => {
     }
 
     return (
-        <div className="flex flex-col-reverse gap-3 p-4">
+        <div className="p-4">
             {messages.slice(0, MAX_MESSAGES).map((message) => (
                 <PopupMessageItem
                     key={message.id}

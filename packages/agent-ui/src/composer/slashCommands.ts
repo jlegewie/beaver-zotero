@@ -14,6 +14,8 @@ import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions'
 export interface SlashCommandDescriptor {
     commandName: string;
     actionId: string;
+    /** UTF-16 start of this pill in the local draft. Absent on saved actions and older drafts. */
+    offset?: number;
     targetType?: ActionTargetType;
     /** Human-readable action title, shown as a native hover tooltip. */
     title?: string;
@@ -111,6 +113,51 @@ export function splitContentByCommandTokens<T>(
     return segments;
 }
 
+/**
+ * A draft records which occurrences are pills, including adjacent commands.
+ * A stale position must never promote a matching literal elsewhere. Only
+ * unpositioned descriptors use token boundaries, once per draft pill or for
+ * every occurrence of a deduplicated saved action.
+ */
+export function splitDraftByPills(
+    content: string,
+    pills: SlashCommandDescriptor[],
+): CommandTokenSegment<SlashCommandDescriptor>[] {
+    const legacy = pills.filter(pill => pill.offset === undefined);
+    const remaining = new Map<string, SlashCommandDescriptor[]>();
+    for (const pill of legacy) {
+        const queue = remaining.get(pill.commandName);
+        if (queue) queue.push(pill);
+        else remaining.set(pill.commandName, [pill]);
+    }
+
+    const segments: CommandTokenSegment<SlashCommandDescriptor>[] = [];
+    let cursor = 0;
+    const appendGap = (end: number) => {
+        if (end === cursor) return;
+        const gap = content.slice(cursor, end);
+        if (!legacy.length) {
+            segments.push({ text: gap });
+            return;
+        }
+        for (const { text, match } of splitContentByCommandTokens(gap, legacy, p => p.commandName)) {
+            const pill = match && (remaining.get(match.commandName)?.shift() ?? (match.persisted ? match : undefined));
+            segments.push(pill ? { text, match: pill } : { text });
+        }
+    };
+    for (const pill of pills) {
+        const { offset } = pill;
+        if (offset === undefined || !Number.isInteger(offset) || offset < cursor) continue;
+        const text = `/${pill.commandName}`;
+        if (!content.startsWith(text, offset)) continue;
+        appendGap(offset);
+        segments.push({ text, match: pill });
+        cursor = offset + text.length;
+    }
+    appendGap(content.length);
+    return segments;
+}
+
 export interface SlashContentSegment {
     /** Literal text of this segment. For token segments, exactly `/command`. */
     text: string;
@@ -139,6 +186,7 @@ export function slashDescriptorsEqual(
     return a.length === b.length && a.every((p, i) =>
         p.commandName === b[i].commandName &&
         p.actionId === b[i].actionId &&
+        p.offset === b[i].offset &&
         p.targetType === b[i].targetType &&
         p.title === b[i].title &&
         p.argumentHint === b[i].argumentHint &&

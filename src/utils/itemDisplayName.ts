@@ -79,7 +79,7 @@ export function getItemDisplayName(
         // `getDisplayTitle` is Zotero's own summary of the highlighted text.
         displayName = truncate(item.getDisplayTitle() || '', noteTitleLength) || 'Annotation';
     } else if (item.isAttachment() && !item.parentItem) {
-        displayName = item.getField('title') || '';
+        displayName = item.getField('title', false, true) || '';
     } else {
         const firstCreator = stripBidiIsolates(item.firstCreator || '') || displayTitle(item) || 'Unknown Author';
         // Base-mapped for the same reason as the title: a case dates from

@@ -2,6 +2,7 @@
  * Handle get_annotations requests from the backend.
  */
 
+import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getAnnotationIDs } from '../../utils/zoteroDataLoading';
 import { modelObjectId, resolveItemReference, resolveObjectId, UNRESOLVED_LIBRARY_ID } from '../../utils/libraryIdentity';
@@ -114,7 +115,7 @@ export async function handleGetAnnotationsRequest(
                 await Zotero.Items.loadDataTypes([parent], ['primaryData', 'itemData', 'creators']);
                 let title = '';
                 try {
-                    title = (parent.getField('title') as string) || '';
+                    title = (parent.getField('title', false, true) as string) || '';
                 } catch {
                     title = parent.getDisplayTitle?.() || '';
                 }
@@ -128,7 +129,11 @@ export async function handleGetAnnotationsRequest(
             }
         }
 
-        const attachmentInfo = { item_id: request.attachment_id };
+        const attachmentInfo = {
+            item_id: request.attachment_id,
+            attachment,
+            printedLabels: annotationItems.length ? await createPrintedPageLookup()(attachment) : null,
+        };
         const annotations = annotationItems.map(annotation =>
             serializeAnnotation(annotation, attachmentInfo, itemInfo)
         );

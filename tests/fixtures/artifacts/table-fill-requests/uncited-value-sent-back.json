@@ -225,6 +225,12 @@
                         "locator": "s2",
                         "quote": "Classes were randomised to meals or none.",
                         "page": 0,
+                        "cited_pages": [
+                            {
+                                "page_number": 1,
+                                "page_label": null
+                            }
+                        ],
                         "boxes": [
                             [
                                 10,

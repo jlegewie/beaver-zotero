@@ -57,6 +57,10 @@ import {
 } from '@beaver/agent-core/transport/agentService';
 import { setBackendSocketFactory, setTransportConfig } from '@beaver/agent-core/transport/config';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
+import { logger } from '@beaver/agent-core/platform/logger';
+import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
+import { createPreparedJsonMessage } from '@beaver/agent-core/transport/preparedJsonMessage';
+import type { DocumentClient } from '@beaver/agent-core/transport/agentService';
 import type { AgentRunRequest, WSCallbacks, WSRunCompleteEvent, WSRunCitationsEvent } from '@beaver/agent-core/protocol/agentProtocol';
 
 class MockWebSocket {
@@ -143,6 +147,7 @@ async function completeConnect(
     callbacks: WSCallbacks,
     request: AgentRunRequest,
     frontendVersion?: string,
+    supportsPromptContext?: boolean,
 ): Promise<MockWebSocket> {
     const initialCount = MockWebSocket.instances.length;
     const connectPromise = service.connect(request, callbacks, frontendVersion);
@@ -163,6 +168,7 @@ async function completeConnect(
     await vi.advanceTimersByTimeAsync(50);
     socket.emitMessage({
         event: 'ready',
+        supports_prompt_context: supportsPromptContext,
         subscription_status: 'active',
         processing_mode: 'fast',
         indexing_complete: true,
@@ -194,6 +200,211 @@ describe('AgentService reconnect handling', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it.each([true, false, undefined])('serializes prompt context for the negotiated server (supports_prompt_context=%s)', async supports => {
+        const service = new AgentService('http://localhost:8000');
+        const application_state = { kind: 'zotero', current_view: 'library', current_library_excluded: true } as const;
+        const library_context = { libraries: [], indexing_status: { is_complete: true } };
+        const client_context = { interface_language: 'de', time_zone: 'Europe/Berlin' };
+        const user_prompt = { content: 'Question', application_state, library_context, client_context };
+        const request: AgentRunRequest = {
+            type: 'chat', run_id: 'run', thread_id: null, user_prompt,
+            permissions: { confirm_credits: true, credit_confirm_threshold: null },
+        };
+        const socket = await completeConnect(service, createCallbacks(), request, undefined, supports);
+        const chat = socket.send.mock.calls.map(([payload]) => JSON.parse(payload)).find(frame => frame.type === 'chat');
+        expect(chat.user_prompt).toEqual({
+            ...user_prompt,
+            application_state: supports ? application_state : { ...application_state, ...library_context, ...client_context },
+        });
+        expect(request.user_prompt.application_state).not.toHaveProperty('libraries');
+        service.close();
+    });
+
+    describe('document client', () => {
+        const prompt = { content: 'private question', document: { text: 'private prose' } };
+        const read = { event: 'editor_request', request_id: 'id', op: 'read', runId: 'run', sessionId: 'session' };
+        const success = { type: 'editor_response', request_id: 'id', op: 'read', data: 'private reply' };
+        const sent = (socket: MockWebSocket) => socket.send.mock.calls.map(([payload]) => JSON.parse(payload));
+        const client: DocumentClient = {
+            clientType: 'editor',
+            requestEvent: read.event,
+            unavailable: { type: 'invalid_context', message: 'Unavailable' },
+            checkPrompt: (request, ready) => ready.supportsPromptContext === true &&
+                (request.user_prompt.document ? { sessionId: 'session' } : {}),
+            checkRequest: event => event.op === 'read' ? event as typeof read : {
+                error: { type: 'editor_response', request_id: event.request_id, error_code: 'invalid_op' },
+            },
+        };
+
+        beforeEach(() => vi.mocked(logger).mockClear());
+
+        async function start(options: {
+            service?: AgentService;
+            host?: DocumentClient | null;
+            user_prompt?: object;
+            clientType?: string;
+            supports?: boolean;
+        } = {}) {
+            const callbacks = createCallbacks();
+            const service = options.service ?? new AgentService('http://localhost', {});
+            if (options.host !== null) service.setDocumentClient(options.host ?? client);
+            const request = {
+                type: 'chat', run_id: 'run', thread_id: 'thread', user_prompt: options.user_prompt ?? prompt,
+            } as AgentRunRequest;
+            const outcome = service.connect(request, callbacks, '1', options.clientType ?? 'editor').catch(error => error);
+            await flushMicrotasks();
+            const socket = MockWebSocket.instances.at(-1)!;
+            socket.emitOpen();
+            await vi.advanceTimersByTimeAsync(50);
+            socket.emitMessage({ event: 'ready', supports_prompt_context: options.supports ?? true });
+            return { socket, callbacks, result: await outcome };
+        }
+
+        it.each([
+            { host: null },
+            { host: null, user_prompt: { content: 'private', application_state: { kind: 'editor' } } },
+            { host: null, user_prompt: { content: 'private', attachments: [{ type: 'excerpt', text: 'private' }] } },
+            { clientType: 'another' },
+            { supports: false },
+            { host: { ...client, checkPrompt: () => ({}) } },
+            { host: { ...client, checkPrompt: () => { throw new Error('private'); } } },
+        ])('fails closed before sending unchecked context (case %#)', async options => {
+            const { socket, callbacks, result } = await start(options);
+            expect(result).toBeInstanceOf(Error);
+            expect(callbacks.onReady).not.toHaveBeenCalled();
+            expect(callbacks.onError).toHaveBeenCalledOnce();
+            expect(sent(socket)).toMatchObject([{ type: 'auth' }]);
+            expect(JSON.stringify([vi.mocked(logger).mock.calls, vi.mocked(callbacks.onError).mock.calls])).not.toContain('private');
+        });
+
+        it('reserves chat frames for checked sends while accepting ordinary client events', async () => {
+            const service = new AgentService('http://localhost', {});
+            const { socket } = await start({ service, host: null, user_prompt: { content: 'ordinary' } });
+            const chat = { type: 'chat', run_id: 'other', user_prompt: prompt };
+            expect(service.send(chat)).toBe(false);
+            expect(service.send({ type: 'other', user_prompt: prompt })).toBe(false);
+            expect(service.send(createPreparedJsonMessage({ type: 'chat' }, {}))).toBe(false);
+            expect(service.send(createPreparedJsonMessage({}, { user_prompt: JSON.stringify(prompt) }))).toBe(false);
+            expect(service.send({ toJSON: () => chat })).toBe(false);
+            expect(service.send({ type: 'attachment_resolved', thread_id: 'thread' })).toBe(true);
+            expect(sent(socket).map(frame => frame.type)).toEqual(['auth', 'chat', 'attachment_resolved']);
+            expect(JSON.stringify(sent(socket))).not.toContain('private');
+        });
+
+        it.each([true, false])('sends only the prompt checked before onReady (document: %s)', async withDocument => {
+            const service = new AgentService('http://localhost', {});
+            const checkPrompt = vi.fn(client.checkPrompt);
+            if (withDocument) service.setDocumentClient({ ...client, checkPrompt });
+            const original = withDocument ? prompt : { content: 'ordinary' };
+            const request = JSON.parse(JSON.stringify({ type: 'chat', run_id: 'run', user_prompt: original }));
+            const callbacks = createCallbacks();
+            callbacks.onReady = () => {
+                if (withDocument) request.user_prompt.document.text = 'changed by callback';
+                else request.user_prompt.document = prompt.document;
+            };
+            const connecting = service.connect(request, callbacks, '1', withDocument ? 'editor' : 'zotero-plugin');
+            await flushMicrotasks();
+            const socket = MockWebSocket.instances.at(-1)!;
+            socket.emitOpen();
+            await vi.advanceTimersByTimeAsync(50);
+            socket.emitMessage({ event: 'ready', supports_prompt_context: true });
+            await connecting;
+            expect(sent(socket)[1].user_prompt).toEqual(original);
+            expect(checkPrompt).toHaveBeenCalledTimes(withDocument ? 1 : 0);
+        });
+
+        it('dispatches validated operations only for the active run, socket and session', async () => {
+            const handle = vi.fn().mockResolvedValue(success);
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service });
+            expect(sent(socket)[1].user_prompt).toEqual(prompt);
+            socket.emitMessage({ ...read, op: undefined });
+            socket.emitMessage({ ...read, op: 'other' });
+            socket.emitMessage({ ...read, sessionId: 'other' });
+            socket.emitMessage({ ...read, runId: 'other' });
+            socket.emitMessage(read);
+            await flushMicrotasks(32);
+            expect(handle).toHaveBeenCalledOnce();
+            expect(handle).toHaveBeenCalledWith(read, expect.objectContaining({ run: { runId: 'run', threadId: 'thread' } }));
+            expect(sent(socket).slice(2)).toMatchObject([
+                { error_code: 'invalid_op' }, { error_code: 'access_denied' }, { error_code: 'access_denied' }, success,
+            ]);
+            const next = await start({ service, user_prompt: { content: 'private' } });
+            next.socket.emitMessage(read);
+            await flushMicrotasks();
+            expect(sent(next.socket)[2]).toMatchObject({ type: 'editor_response', error_code: 'access_denied' });
+            expect(handle).toHaveBeenCalledOnce();
+            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+        });
+
+        it('denies operations even with a handler when no client is registered', async () => {
+            const handle = vi.fn();
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service, host: null, user_prompt: { content: 'ordinary' } });
+            socket.emitMessage(read);
+            await flushMicrotasks();
+            expect(handle).not.toHaveBeenCalled();
+            expect(sent(socket)[2]).toMatchObject({ type: 'editor_response', error_code: 'access_denied' });
+        });
+
+        it.each(['done', 'cancel', 'reconnect'])('drops a pending reply after %s', async action => {
+            let resolve!: (value: typeof success) => void;
+            const handle = vi.fn(() => new Promise<typeof success>(done => { resolve = done; }));
+            const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+            const { socket } = await start({ service });
+            socket.emitMessage(read);
+            await flushMicrotasks();
+            expect(handle).toHaveBeenCalledOnce();
+            if (action === 'done') socket.emitMessage({ event: 'done' });
+            if (action === 'cancel') void service.cancel();
+            if (action === 'reconnect') await start({ service });
+            await flushMicrotasks();
+            resolve(success);
+            await flushMicrotasks();
+            expect(MockWebSocket.instances.flatMap(sent).some(frame => frame.type === 'editor_response')).toBe(false);
+        });
+
+        it('keeps parse failures, early close reasons and late callback errors out of diagnostics', async () => {
+            const service = new AgentService('http://localhost', {});
+            service.setDocumentClient(client);
+            const callbacks = createCallbacks();
+            const outcome = service.connect({ type: 'chat', run_id: 'run', user_prompt: { content: 'private' } } as AgentRunRequest,
+                callbacks, '1', 'editor').catch(error => error);
+            await flushMicrotasks();
+            const early = MockWebSocket.instances.at(-1)!;
+            early.emitClose({ reason: 'private reason' });
+            expect((await outcome).message).not.toContain('private');
+            expect(JSON.stringify(vi.mocked(callbacks.onClose!).mock.calls)).not.toContain('private');
+
+            const { socket, callbacks: live } = await start({ service, user_prompt: { content: 'private' } });
+            socket.onmessage?.({ data: 'private invalid json' } as MessageEvent);
+            socket.emitMessage({ event: 'ask_user_question_request', question_id: 'q', questions: ['private quote'] });
+            let reject!: (error: Error) => void;
+            vi.mocked(live.onPart).mockImplementation(() => new Promise<void>((_, fail) => { reject = fail; }));
+            socket.emitMessage({ event: 'part', part: { args: 'private tool data' } });
+            await flushMicrotasks(20);
+            socket.emitClose({ reason: 'private close' });
+            reject(new Error('private callback'));
+            await flushMicrotasks();
+            expect(JSON.stringify([vi.mocked(logger).mock.calls, vi.mocked(live.onError).mock.calls,
+                vi.mocked(live.onClose!).mock.calls])).not.toContain('private');
+        });
+
+        it('preserves historical prompt fields and omits malformed history bodies from diagnostics', async () => {
+            const service = new AgentRunService('http://localhost');
+            const runs = [{ id: 'run', user_prompt: prompt, model_messages: [], status: 'completed' }];
+            vi.stubGlobal('fetch', vi.fn()
+                .mockResolvedValueOnce(new Response(JSON.stringify({ runs })))
+                .mockResolvedValueOnce(new Response('private prose', { headers: { ETag: 'bad' } }))
+                .mockResolvedValueOnce(new Response('private prose', { status: 500 })));
+            const history = await service.getThreadRuns('thread');
+            expect((await loadThreadRuns('thread', { history })).runs[0].user_prompt).toEqual(prompt);
+            await expect(service.getThreadRuns('thread')).rejects.toThrow('Invalid JSON response.');
+            await expect(service.getRun('run')).rejects.toThrow();
+            expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+        });
     });
 
     it.each([undefined, 1])(
@@ -660,7 +871,7 @@ describe('AgentService reconnect handling', () => {
     });
 
     it.each([
-        ['session_error', { error: { name: 'AuthRetryableFetchError' } }, 'retryable_fetch'],
+        ['session_error', { error: { name: 'AuthRetryableFetchError', message: 'private error' } }, 'retryable_fetch'],
         ['no_session', { data: { session: null } }, undefined],
         ['account_changed', Object.assign(new Error('private error'), { code: 'ACCOUNT_CHANGED' }), undefined],
         ['unexpected', Object.assign(new Error('private error'), { name: 'private name' }), 'other'],
@@ -673,6 +884,7 @@ describe('AgentService reconnect handling', () => {
             auth_stage: 'get_session', auth_failure_reason: reason, auth_error_type: type,
         });
         expect(JSON.stringify(error.evidence)).not.toContain('private');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
         expect(MockWebSocket.instances).toHaveLength(0);
     });
 
@@ -680,13 +892,14 @@ describe('AgentService reconnect handling', () => {
         mockSupabase.auth.getSession.mockResolvedValueOnce({
             data: { session: { access_token: 'old', expires_at: Math.floor(Date.now() / 1000) + 10 } },
         });
-        mockSupabase.auth.refreshSession.mockResolvedValueOnce({ error: { name: 'AuthApiError' } });
+        mockSupabase.auth.refreshSession.mockResolvedValueOnce({ error: { name: 'AuthApiError', message: 'private error' } });
         const service = new AgentService('https://api.example.com');
         await expect(service.connect({ type: 'chat' } as AgentRunRequest, createCallbacks())).rejects.toMatchObject({
             evidence: { auth: {
                 auth_stage: 'refresh_session', auth_failure_reason: 'refresh_failed', auth_error_type: 'auth_api',
             } },
         });
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
     });
 
     it('identifies a timeout that occurs while checking the auth session', async () => {

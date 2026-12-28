@@ -13,7 +13,9 @@ import { TableMessageItemButton } from '../input/TableMessageItemButton';
 import { isTableAttachment } from '../../../src/services/artifacts/tableItemIdentity';
 import { MessageCollectionButton } from '../input/MessageCollectionButton';
 import { MessageViewButton } from '../input/MessageViewButton';
-import { messageAttachmentKey } from '@beaver/agent-core/types/attachments/apiTypes';
+import { createPrintedPageLookup } from '../../../src/services/documentExtraction/cachedPrintedPageLabels';
+import { withPrintedQuoteLabel } from '../../types/attachments/converters';
+import { messageAttachmentKey, type QuoteAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { ExternalFileButton } from '../input/ExternalFileButton';
 import { collectionReferenceKey } from '@beaver/agent-core/types/zotero';
 import { ChipWithListPopup } from '@beaver/agent-ui/chat/ChipPopup';
@@ -38,6 +40,17 @@ const MessageAttachmentDisplay = ({ sending }: { sending: boolean }) => {
     // While the box is clearing, the submitted quote is not in history yet.
     const selection = useAtomValue(liveQuoteAtom);
     const live = sending ? null : selection;
+    // Drafts can outlive their source file. Keep display enrichment local and
+    // resolve again at send time with the rest of the request.
+    const [displayQuotes, setDisplayQuotes] = React.useState(new Map<QuoteAttachment, QuoteAttachment>());
+    React.useEffect(() => {
+        const labelsFor = createPrintedPageLookup();
+        const pending = live ? [...quotes, live] : quotes;
+        let cancelled = false;
+        void Promise.all(pending.map(async quote => [quote, await withPrintedQuoteLabel(quote, labelsFor)] as const))
+            .then(entries => { if (!cancelled) setDisplayQuotes(new Map(entries)); });
+        return () => { cancelled = true; };
+    }, [quotes, live]);
     const attachQuote = useSetAtom(attachQuoteAtom);
     const removeQuote = useSetAtom(removeQuoteAtom);
     const dismissLive = useSetAtom(dismissLiveQuoteAtom);
@@ -200,7 +213,7 @@ const MessageAttachmentDisplay = ({ sending }: { sending: boolean }) => {
             ))}
 
             {(showAllQuotes ? quotes : quotes.slice(0, MAX_ATTACHMENTS)).map(quote => (
-                <QuoteChip key={quote.quote_id} quote={quote}
+                <QuoteChip key={quote.quote_id} quote={displayQuotes.get(quote) ?? quote}
                     remove={{ onRemove: () => removeQuote(quote), onRemoveAll: handleRemoveAll }} />
             ))}
             {quotes.length > MAX_ATTACHMENTS && (
@@ -210,7 +223,7 @@ const MessageAttachmentDisplay = ({ sending }: { sending: boolean }) => {
                 </button>
             )}
             {live && (
-                <QuoteChip quote={live} onAttach={() => attachQuote(live)}
+                <QuoteChip quote={displayQuotes.get(live) ?? live} onAttach={() => attachQuote(live)}
                     remove={{ onRemove: dismissLive, onRemoveAll: handleRemoveAll }} />
             )}
         </div>

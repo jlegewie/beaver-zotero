@@ -860,7 +860,7 @@ const ContextMenu: React.FC<ContextMenuProps> = ({
                             aria-label={!subItem.isGroupHeader && !subItem.isDivider ? subItem.label : undefined}
                         >
                             {subItem.isDivider ? null : subItem.isGroupHeader ? (
-                                <span className="truncate">{subItem.label}</span>
+                                subItem.customContent ?? <span className="truncate">{subItem.label}</span>
                             ) : subItem.customContent ? (
                                 subItem.customContent
                             ) : (

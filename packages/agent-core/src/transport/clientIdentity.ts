@@ -29,9 +29,11 @@ export interface ClientIdentity {
     clientFeatures: string[];
     /**
      * Sent as `WSAuthMessage.zotero_instance`. Optional because non-Zotero
-     * clients (e.g. the Word add-in) have no Zotero install to identify.
+     * clients have no Zotero install to identify.
      */
     zoteroInstance?: ZoteroInstanceWire;
+    /** Local guard for provider requests and replies. Never sent in auth. */
+    isProviderCurrent?: () => boolean;
     /**
      * Sent as `WSAuthMessage.extract_schema_versions`. Optional because only
      * clients that serve document requests produce extractions.

@@ -233,6 +233,44 @@ describe('AgentService run reattach', () => {
         vi.useRealTimers();
     });
 
+    it('never restores document access or cached replies on a reattached socket', async () => {
+        const read = { event: 'editor_request', request_id: 'id', op: 'read' };
+        const handle = vi.fn().mockResolvedValue({
+            type: 'editor_response', request_id: 'id', op: 'read', data: 'private',
+        });
+        const service = new AgentService('http://localhost', { editor_request: { handle, errorResponse: vi.fn() } });
+        const checkPrompt = vi.fn(() => ({ sessionId: 'snapshot' }));
+        service.setDocumentClient({
+            clientType: 'editor', requestEvent: read.event,
+            unavailable: { type: 'invalid_context', message: 'Unavailable' },
+            checkPrompt, checkRequest: () => ({ runId: RUN_ID, sessionId: 'snapshot' }),
+        });
+        const features = ['run_reattach'];
+        setClientIdentityProvider(() => ({ frontendVersion: '1', clientType: 'editor', clientFeatures: features }));
+        const ready = { ...READY_WITH_REATTACH, supports_prompt_context: true };
+        const connecting = service.connect({
+            ...CHAT_REQUEST, user_prompt: { content: 'Question', document: { text: 'private' } },
+        } as unknown as AgentRunRequest, createCallbacks(), '1', 'editor', features);
+        const first = await acceptNextSocket(ready);
+        await connecting;
+        first.emitMessage({ event: 'request_ack', run_id: RUN_ID, reattach_token: TOKEN, seq: 1 });
+        first.emitMessage(read);
+        await flush();
+        expect(first.sentOfType('editor_response')[0].data).toBe('private');
+        first.emitClose(1006);
+
+        const { socket: second, loop } = await reattach(service, ready);
+        expect(await loop).toBe('connected');
+        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
+        second.emitMessage(read);
+        await flush();
+        expect(checkPrompt).toHaveBeenCalledOnce();
+        expect(second.sentOfType('editor_response')).toMatchObject([{ error_code: 'access_denied' }]);
+        expect(JSON.stringify(second.sent())).not.toContain('private');
+        expect(handle).toHaveBeenCalledOnce();
+        service.close();
+    });
+
     it('reattaches with fresh Zotero identity and never resends the chat after an account change', async () => {
         const service = new AgentService('https://api.example.com', {});
         const callbacks = createCallbacks();

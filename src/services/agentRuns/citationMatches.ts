@@ -356,6 +356,7 @@ export function observeCitationChanges(stores: () => Setter[]): () => void {
                             Object.keys(changed).every((field) => ['tags', 'collections', 'dateModified'].includes(field))) continue;
                         const key = extra?.[id]?.key;
                         if (key) keys.add(key);
+                        // eslint-disable-next-line beaver/sync-item-lookup -- cache-only notifier probe, an unloaded item triggers a full refresh below
                         const item = Zotero.Items.get(Number(id));
                         if (!item) {
                             if (!key) all = true;

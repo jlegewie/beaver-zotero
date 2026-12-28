@@ -158,7 +158,7 @@ export const TableToolCallView: React.FC<TableToolCallViewProps> = ({
     return (
         <div
             id={`tool-${part.tool_call_id}`}
-            className={`rounded-card flex flex-col min-w-0 ${isExpanded ? 'border-card mb-2' : 'border-transparent'}`}
+            className={`rounded-card min-w-0 ${isExpanded ? 'border-card mb-2' : 'border-transparent'}`}
         >
             <div className={`display-flex flex-row py-15 ${isExpanded ? 'bg-senary border-bottom-quinary' : ''}`}>
                 <button

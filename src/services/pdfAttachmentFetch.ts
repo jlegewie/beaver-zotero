@@ -209,7 +209,8 @@ export async function saveDownloadedAttachment(
             const current = await Zotero.Items.getByLibraryAndKeyAsync(item.libraryID, item.key);
             if (!current || current.deleted) throw new Error('Attachment parent item is unavailable');
             if (options.skipIfDocumentExists) {
-                const [existing] = await filterDocumentAttachments(await current.getAttachments());
+                await Zotero.Items.loadDataTypes([current], ['childItems']);
+                const [existing] = await filterDocumentAttachments(current.getAttachments());
                 options.assertCurrent();
                 if (existing) return { attachment: existing, created: false };
             }

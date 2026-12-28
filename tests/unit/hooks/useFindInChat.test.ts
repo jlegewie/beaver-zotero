@@ -233,3 +233,21 @@ describe('a find session counts what the thread is showing', () => {
         expect(thread.querySelectorAll(`.${FIND_CURRENT_CLASS}`).length).toBe(0);
     });
 });
+
+describe('a find session across threads', () => {
+    it('starts from a fresh hit when the same query is shown for another thread', async () => {
+        thread.append(hit('alpha'), hit('alpha'), hit('alpha'));
+        await search('alpha');
+        act(() => { hook!.next(); });
+        act(() => { hook!.next(); });
+        expect(hook!.currentIndex).toBe(2);
+
+        act(() => { store.set(currentThreadIdAtom, 'thread-2'); });
+        thread.replaceChildren(hit('alpha'), hit('alpha'), hit('alpha'));
+        await settle();
+        await act(async () => { vi.advanceTimersByTime(500); });
+
+        expect(hook!.matchCount).toBe(3);
+        expect(hook!.currentIndex).toBe(0);
+    });
+});

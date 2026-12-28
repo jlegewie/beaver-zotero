@@ -2,7 +2,7 @@
  * Provider-mode WebSocket connection.
  *
  * A provider connection serves the backend's Zotero data requests for agent
- * runs that were started on another client (e.g. the Word add-in), using the
+ * runs that were started on another client, using the
  * exact same data handlers as a regular chat connection. It never starts runs.
  *
  * Lifecycle:
@@ -23,6 +23,8 @@ import { logger } from '../platform/logger';
 import { resolveClientIdentity, watchInstanceIdentity } from './clientIdentity';
 import {
     AgentDataProviderMap,
+    accessDenied,
+    isClientOperation,
     resolveDefaultAgentDataProvider,
     unknownDataRequestErrorResponse,
     NOOP_KEEPALIVE,
@@ -42,6 +44,8 @@ import {
     withPreparedJsonEnvelope,
     type PreparedJsonMessage,
 } from './preparedJsonMessage';
+
+const GUARDED_LIBRARY_READS_FEATURE = 'guarded_library_reads_v1';
 
 /** Options for opening a provider connection. */
 export interface ProviderConnectOptions {
@@ -99,7 +103,6 @@ export class ProviderConnection {
     private requestsServed: number = 0;
     private lastRequestAt: number | null = null;
     private lastCloseCode: number | null = null;
-    private lastCloseReason: string | null = null;
     private reconnectAttempts: number = 0;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -148,7 +151,7 @@ export class ProviderConnection {
             requestsServed: this.requestsServed,
             lastRequestAt: this.lastRequestAt,
             lastCloseCode: this.lastCloseCode,
-            lastCloseReason: this.lastCloseReason,
+            lastCloseReason: null,
             reconnectAttempts: this.reconnectAttempts,
         };
     }
@@ -184,14 +187,16 @@ export class ProviderConnection {
             // Resolved fresh for this attempt (not cached) — the searchable
             // library set can change between reconnects.
             const identity = resolveClientIdentity();
+            // Only this socket's live guard can authorize the declaration.
+            const features = identity.clientFeatures.filter(feature => feature !== GUARDED_LIBRARY_READS_FEATURE);
+            if (identity.isProviderCurrent) features.push(GUARDED_LIBRARY_READS_FEATURE);
+            if (this.dataProvider?.prepare_citation_request) features.push(PREPARE_CITATION_FEATURE);
             const authMessageBase: Omit<WSAuthMessage, 'connect_latency_ms'> = {
                 type: 'auth',
                 token,
                 frontend_version: identity.frontendVersion,
                 client_type: identity.clientType,
-                client_features: this.dataProvider?.prepare_citation_request
-                    ? [...identity.clientFeatures, PREPARE_CITATION_FEATURE]
-                    : identity.clientFeatures,
+                client_features: features,
                 zotero_instance: identity.zoteroInstance,
                 ...(identity.extractSchemaVersions
                     ? { extract_schema_versions: identity.extractSchemaVersions }
@@ -222,13 +227,20 @@ export class ProviderConnection {
                 this.ws = new WebSocket(wsUrl);
                 const wsInstance = this.ws;
                 const connId = ++this.connectionId;
+                // Recheck at dispatch and completion even if a host notification is delayed.
+                const current = () => {
+                    if (this.connectionId !== connId || this.ws !== wsInstance) return false;
+                    if (!identity.isProviderCurrent || identity.isProviderCurrent()) return true;
+                    this.close(1000, 'Provider identity or scope changed');
+                    return false;
+                };
 
                 wsInstance.onopen = () => {
                     logger('ProviderConnection: Connection established, sending auth message', 1);
                     // Small delay so the server completes accept() before we send
                     // (same race guard as the chat connection).
                     setTimeout(() => {
-                        if (wsInstance.readyState === WebSocket.OPEN) {
+                        if (wsInstance.readyState === WebSocket.OPEN && current()) {
                             const authMessage: WSAuthMessage = {
                                 ...authMessageBase,
                                 connect_latency_ms: Math.max(0, Date.now() - connectStartedAtMs),
@@ -255,10 +267,10 @@ export class ProviderConnection {
                     const arrivals = this.queuedMessageArrivals;
                     arrivals.push(receivedAt);
                     this.messageQueue = this.messageQueue.then(() => {
-                        if (this.connectionId !== connId || this.ws !== wsInstance) return;
-                        return this.handleMessage(parsed, receivedAt, () => finish());
+                        if (!current()) return;
+                        return this.handleMessage(parsed, receivedAt, () => finish(), current);
                     }).catch(err => {
-                        logger(`ProviderConnection: Unhandled error in message queue: ${err}`, 1);
+                        logger(`ProviderConnection: Unhandled error in message queue`, 1);
                     }).finally(() => {
                         arrivals.shift();
                     });
@@ -271,12 +283,11 @@ export class ProviderConnection {
 
                 wsInstance.onclose = (event) => {
                     if (this.ws !== wsInstance) return;
-                    logger(`ProviderConnection: Closed - code=${event.code}, reason=${event.reason}, clean=${event.wasClean}`, 1);
+                    logger(`ProviderConnection: Closed - code=${event.code}, clean=${event.wasClean}`, 1);
                     const wasConnected = this.connectedAt !== null;
                     this.lastCloseCode = event.code;
-                    this.lastCloseReason = event.reason || null;
                     this.resetConnectionState();
-                    finish(new Error(`Provider connection closed: ${event.reason || 'unknown reason'}`));
+                    finish(new Error(`Provider connection closed (code ${event.code})`));
                     // A normal close (code 1000) is the backend's idle-close —
                     // expected; the next wake reopens. An abnormal drop after a
                     // successful connect gets one reconnect attempt so requests
@@ -293,7 +304,7 @@ export class ProviderConnection {
             });
         } catch (error) {
             this.connecting = false;
-            logger(`ProviderConnection: Connection setup error: ${error}`, 1);
+            logger(`ProviderConnection: Connection setup error`, 1);
             throw error;
         }
     }
@@ -310,11 +321,11 @@ export class ProviderConnection {
         const wsToClose = this.ws;
         if (wsToClose) {
             if (wsToClose.readyState === WebSocket.OPEN || wsToClose.readyState === WebSocket.CONNECTING) {
-                logger(`ProviderConnection: Closing - code=${code}, reason=${reason}`, 1);
+                logger(`ProviderConnection: Closing - code=${code}`, 1);
                 try {
                     wsToClose.close(code, reason);
                 } catch (error) {
-                    logger(`ProviderConnection: Error closing WebSocket: ${error}`, 1);
+                    logger(`ProviderConnection: Error closing WebSocket`, 1);
                 }
             }
         }
@@ -350,7 +361,7 @@ export class ProviderConnection {
             this.connect({ wakeId }).then(() => {
                 this.reconnectAttempts = 0;
             }).catch(err => {
-                logger(`ProviderConnection: Reconnect failed: ${err}`, 1);
+                logger(`ProviderConnection: Reconnect failed`, 1);
             });
         }, 2000);
     }
@@ -379,27 +390,15 @@ export class ProviderConnection {
                         timing: { ...current.timing, ...resolveBusyContext() },
                     }));
                 } catch (error) {
-                    logger(`ProviderConnection: Failed to attach busy context: ${error}`, 1);
+                    logger(`ProviderConnection: Failed to attach busy context`, 1);
                 }
             }
         } else if ('request_id' in data && 'type' in data && !isRequestSignal(data.type)) {
             try {
                 data = { ...data, timing: { ...(data as any).timing, ...resolveBusyContext() } };
             } catch (error) {
-                logger(`ProviderConnection: Failed to attach busy context: ${error}`, 1);
+                logger(`ProviderConnection: Failed to attach busy context`, 1);
             }
-        }
-        const sanitized: Record<string, any> = isPreparedJsonMessage(data)
-            ? { ...preparedJsonEnvelope(data), result: '[stripped for log]' }
-            : { ...data };
-        if ('pages' in sanitized && sanitized.type === 'zotero_attachment_page_images') {
-            sanitized.pages = '[stripped for log]';
-        }
-        if ('result' in sanitized && sanitized.type === 'zotero_document') {
-            sanitized.result = '[stripped for log]';
-        }
-        if (sanitized.type !== 'prepare_citation') {
-            logger(`ProviderConnection: Sending "${sanitized.type}"`, sanitized, 1);
         }
         this.ws.send(
             isPreparedJsonMessage(data)
@@ -432,7 +431,7 @@ export class ProviderConnection {
             };
             this.send(ack);
         } catch (error) {
-            logger(`ProviderConnection: Failed to send request_received ack: ${error}`, 1);
+            logger(`ProviderConnection: Failed to send request_received ack`, 1);
         }
     }
 
@@ -478,7 +477,7 @@ export class ProviderConnection {
                 };
                 this.send(keepalive);
             } catch (error) {
-                logger(`ProviderConnection: Failed to send request_keepalive: ${error}`, 1);
+                logger(`ProviderConnection: Failed to send request_keepalive`, 1);
             }
         }, REQUEST_KEEPALIVE_INTERVAL_MS);
         this.activeKeepalives.add(controller);
@@ -507,6 +506,7 @@ export class ProviderConnection {
         message: any,
         receivedAt: number,
         onReady: () => void,
+        isCurrent?: () => boolean,
     ): Promise<void> {
         // Normally called with the event `onmessage` already parsed (and
         // acked); a raw frame is still accepted for direct dispatch.
@@ -523,7 +523,7 @@ export class ProviderConnection {
             }
 
             case 'error': {
-                logger(`ProviderConnection: Server error: ${event.type} - ${event.message}`, 1);
+                logger('ProviderConnection: Server error', 1);
                 break;
             }
 
@@ -531,10 +531,15 @@ export class ProviderConnection {
                 const eventName = event.event;
                 const requestId = typeof event.request_id === 'string' ? event.request_id : null;
                 const keepalive = this.takeKeepalive(requestId);
+                if (isClientOperation(event)) {
+                    keepalive.stop();
+                    this.send(accessDenied(event));
+                    break;
+                }
                 const entry = this.getDataProvider()[eventName];
                 if (!entry) {
                     keepalive.stop();
-                    logger(`ProviderConnection: Unknown event type: ${eventName}`, 1);
+                    logger('ProviderConnection: Unknown event type', 1);
                     const errorResponse = unknownDataRequestErrorResponse(event);
                     if (errorResponse) {
                         this.send(errorResponse);
@@ -545,9 +550,10 @@ export class ProviderConnection {
                 this.requestsServed++;
                 this.lastRequestAt = Date.now();
                 const requestConnectionId = this.connectionId;
+                const current = isCurrent ?? (() => this.connectionId === requestConnectionId);
                 const context: AgentDataRequestContext = {
                     assertCurrent: () => {
-                        if (this.connectionId !== requestConnectionId) {
+                        if (!current()) {
                             throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' });
                         }
                     },
@@ -559,21 +565,20 @@ export class ProviderConnection {
                     return entry.handle(event, context)
                         .then(res => {
                             keepalive.stop();
-                            if (this.connectionId === requestConnectionId) this.send(res);
+                            if (current()) this.send(res);
                         })
                         .catch(err => {
                             keepalive.stop();
-                            if (this.connectionId !== requestConnectionId) return;
+                            if (!current()) return;
                             if (eventName !== 'prepare_citation_request') {
-                                logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
+                                logger(`ProviderConnection: ${eventName} failed`, 1);
                             }
                             this.send(entry.errorResponse(event, err));
                         });
                 };
                 if (entry.serialize) {
-                    const actionConnId = this.connectionId;
                     this.actionExecutionQueue = this.actionExecutionQueue.then(() => {
-                        if (this.connectionId !== actionConnId) {
+                        if (!current()) {
                             keepalive.stop();
                             return;
                         }

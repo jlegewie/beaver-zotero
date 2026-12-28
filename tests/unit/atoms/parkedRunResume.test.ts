@@ -51,7 +51,7 @@ vi.mock('@beaver/agent-core/transport/clients/diagnosticsService', () => ({
     reportConnectionFailure: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 vi.mock('../../../src/services/systemNotifications', () => ({
     notifyApprovalRequest: vi.fn(),

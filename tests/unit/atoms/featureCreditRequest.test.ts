@@ -32,7 +32,7 @@ vi.mock('../../../src/services/searchIndexState', () => ({
 }));
 
 vi.mock('../../../react/atoms/applicationState', () => ({
-    getApplicationStateProvider: vi.fn(() => async () => ({})),
+    getPromptContextProvider: vi.fn(() => async () => ({})),
 }));
 
 vi.mock('../../../src/services/systemNotifications', () => ({

@@ -18,9 +18,7 @@
  * and keeps following them when Zotero restyles. Defining a value here would
  * freeze the shared layer against one client's palette and silently stop it
  * tracking the app it renders inside. Each client satisfies the contract its own
- * way instead — Zotero implicitly, the Word add-in explicitly in its own theme
- * file, which mirrors these exact names and adds a `prefers-color-scheme: dark`
- * block.
+ * way, either through the application theme or a client stylesheet.
  *
  * The corollary: a shared component may use any name in the contract, but adding
  * a name to it is a change every client has to implement. Prefer an owned token,
@@ -35,8 +33,7 @@
  * whatever theme the host is in without the package knowing anything about it.
  *
  * `--material-background` is deliberately NOT in the contract, so no derived
- * token may use it: it is a Zotero alias, and the Word add-in defines
- * `--color-background` instead. Mix towards `--material-sidepane` and the
+ * token may use it: it is a Zotero alias. Mix towards `--material-sidepane` and the
  * `--fill-*` ramp, which both clients do define.
  *
  * This sheet must be loaded before `agent-ui-utilities.css` and before the
@@ -186,8 +183,7 @@
    rather than falling back to a preceding declaration for the same property.
    Writing `color-mix()` literally at the use site does fall back, because an
    unsupported function there is dropped at parse time; through a variable it
-   does not. This matters for the Word add-in on macOS, which renders in
-   WKWebView, where `color-mix()` needs Safari 16.2+. */
+   does not. This matters in WKWebView, where `color-mix()` needs Safari 16.2+. */
 @supports (background: color-mix(in srgb, red, blue)) {
     :root {
         --beaver-surface-raised:

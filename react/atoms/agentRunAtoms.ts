@@ -14,7 +14,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
 import { MAX_QUOTE_TEXT_BYTES, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { ZoteroCollection } from '@beaver/agent-core/types/zotero';
-import { isAnnotationAttachment, isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
+import { isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
 import { AgentRun, BeaverAgentPrompt, MessageSearchFilters, PromptAction, PromptOrigin, ToolRequest } from '@beaver/agent-core/agents/types';
 import {
     threadRunsAtom,
@@ -33,7 +33,7 @@ import { clearAllPendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/
 import { clearAllPendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { selectedModelAtom } from './models';
 import { getPref } from '../../src/utils/prefs';
-import { toMessageAttachment, toValidatedMessageAttachment, externalFileRecordToAttachment } from '../types/attachments/converters';
+import { toMessageAttachment, toValidatedMessageAttachment, withPrintedQuoteLabel, externalFileRecordToAttachment } from '../types/attachments/converters';
 import { serializeCollection, serializeZoteroLibrary } from '../../src/utils/zoteroSerializers';
 import { searchableLibraryIdsAtom } from './profile';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
@@ -53,8 +53,9 @@ import {
 import { keepFeatureTaskModelAtom } from './featureCreditRuns';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
-import { getApplicationStateProvider } from './applicationState';
-import { uint8ArrayToBase64 } from '../utils/fileUtils';
+import { createPrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
+import { getPromptContextProvider } from './applicationState';
+import { withAnnotationImage } from '../utils/annotationImage';
 import { userIdAtom } from './auth';
 import { sanitizeMessageFiltersForSearchableLibraries } from '../utils/messageFilters';
 import { resetAgentActionSelectorCaches, threadAgentActionsAtom } from '../agents/agentActions';
@@ -68,6 +69,7 @@ import { isRejectedItemValidation, itemValidationResultsAtom } from './itemValid
 import { showChatSession } from '../runtime/windowRunSession';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
+import { projectsAtom, projectsFailedAtom } from './threadList';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
 import { followMessageBox, restoreUnsentDraftAtom, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
@@ -125,9 +127,10 @@ export interface SendTicket {
 function readSendInputs(get: Getter, ownsBox: boolean) {
     const readState: Getter = ownsBox ? get : (((atom: Parameters<Getter>[0]) =>
         (atom === stagedReaderActionContextAtom ? null : get(atom))) as Getter);
-    const applicationState = getApplicationStateProvider()(readState);
+    const labelsFor = createPrintedPageLookup();
+    const promptContext = getPromptContextProvider()(readState, labelsFor);
     // Handle rejection now: a refused send never awaits it.
-    void applicationState.catch(() => {});
+    void promptContext.catch(() => {});
     return {
         threadId: get(currentThreadIdAtom),
         userId: get(userIdAtom),
@@ -144,7 +147,8 @@ function readSendInputs(get: Getter, ownsBox: boolean) {
         filters: ownsBox ? get(currentMessageFiltersAtom) : createDefaultMessageFilters(),
         webSearch: get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom),
         allUserAttachmentKeys: attachmentKeysOf(get(allRunsAtom)),
-        applicationState,
+        promptContext,
+        labelsFor,
     };
 }
 
@@ -279,6 +283,16 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         logger('sendWSMessageAtom: Blocked - a message of this chat is already on its way', 1);
         return false;
     }
+    // A restored selection may point at a deleted project or a server that
+    // predates projects and would silently ignore the first turn's project_id.
+    const projectId = ticket.draft.projectId;
+    if (!ticket.inputs.threadId && projectId && (get(projectsFailedAtom) || !get(projectsAtom).some(p => p.id === projectId))) {
+        set(addPopupMessageAtom, {
+            type: 'warning', title: 'Project unavailable',
+            text: 'Open the project menu to reload projects or choose another destination before sending.', expire: true,
+        });
+        return false;
+    }
     // Match the server's per-message UTF-8 budget. Keep the complete draft,
     // including the current selection, so the user chooses what to shorten.
     if (ticket.draft.quotes.length) {
@@ -368,55 +382,6 @@ export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean>
 // Prompt assembly
 // =============================================================================
 
-/**
- * Processes annotation attachments of type image to add base64 data.
- *
- * @param attachments - Array of MessageAttachment objects to process
- * @returns Array of MessageAttachment objects with base64 data
- */
-async function processImageAnnotations(attachments: MessageAttachment[]): Promise<MessageAttachment[]> {
-    // Process image annotations to add base64 data
-    const processedAttachments = await Promise.all(
-        attachments.map(async (attachment) => {
-            // Only process AnnotationAttachment of type image
-            if (!isAnnotationAttachment(attachment)) return attachment;
-            if (attachment.annotation_type !== 'image') return attachment;
-
-            // Create a reference to the Zotero item
-            const item = {
-                libraryID: attachment.library_id,
-                key: attachment.zotero_key
-            };
-
-            // Check if image exists in cache
-            const hasCachedImage = await Zotero.Annotations.hasCacheImage(item);
-            if (!hasCachedImage) {
-                logger(`processImageAnnotations: No cached image found for attachment ${attachment.zotero_key}`);
-                return attachment;
-            }
-
-            try {
-                // Get image path
-                const imagePath = Zotero.Annotations.getCacheImagePath(item);
-
-                // Read the image file and convert to base64
-                const imageData = await IOUtils.read(imagePath);
-                const image_base64 = uint8ArrayToBase64(imageData);
-
-                // Return attachment with image data
-                return {
-                    ...attachment,
-                    image_base64: image_base64
-                };
-            } catch (error) {
-                logger(`processImageAnnotations: Failed to process image for attachment ${attachment.zotero_key}: ${error}`);
-                return attachment;
-            }
-        })
-    );
-    return processedAttachments;
-}
-
 /** How a message sent from the window is started. */
 interface SendWSMessageOptions {
     runIdOverride?: string;
@@ -424,6 +389,7 @@ interface SendWSMessageOptions {
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in the message content */
     actions?: PromptAction[];
+    hasUserText?: boolean;
     /** The feature-credit task this message was started for, from its setup card. */
     featureTask?: string;
     /** The message owns the message box (`captureSend`). */
@@ -459,9 +425,9 @@ const sendWSMessage = async (
         const composerSet = ((...args: Parameters<Setter>) => {
             if (stillShown(ticket)) return (set as (...a: unknown[]) => unknown)(...args);
         }) as Setter;
-        const { runIdOverride, permissionsOverride, origin, actions, featureTask } = options ?? {};
+        const { runIdOverride, permissionsOverride, origin, actions, hasUserText, featureTask } = options ?? {};
         const isPending = port.get('isWSChatPending') as boolean;
-        logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
+        logger('sendWSMessageAtom: Called at ' + Date.now() + ' (isPending: ' + isPending + ')', 1);
 
         // Guard: Don't allow concurrent requests. The retry lock is checked
         // separately because the failed run's dying socket can clear the
@@ -561,9 +527,9 @@ const sendWSMessage = async (
         }
 
         let attachments: MessageAttachment[] =
-            (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item))))
+            (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item, inputs.labelsFor))))
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
-        attachments = await processImageAnnotations(attachments);
+        attachments = await Promise.all(attachments.map(withAnnotationImage));
         assertSendGoesOn(ticket);
 
         // The ticket freezes the exact passages shown at Send, including live text.
@@ -575,7 +541,8 @@ const sendWSMessage = async (
             });
             return;
         }
-        attachments.push(...quotes);
+        attachments.push(...await Promise.all(quotes.map(quote => withPrintedQuoteLabel(quote, inputs.labelsFor))));
+        assertSendGoesOn(ticket);
 
         // Add collection attachments if set
         const messageCollections = inputs.collections
@@ -632,7 +599,7 @@ const sendWSMessage = async (
                 ...attachments.filter(a => !isViewAttachment(a)).map(messageAttachmentKey),
                 ...allUserAttachmentKeys
             ]);
-            logger(`sendWSMessageAtom: Handeling reader attachment - existingKeys: ${JSON.stringify(existingKeys)}`, 1);
+            logger(`sendWSMessageAtom: Checking reader attachment against ${existingKeys.size} keys`, 1);
             const readerKeys = zoteroReferenceLookupKeys({
                 library_id: readerAttachment.libraryID,
                 zotero_key: readerAttachment.key,
@@ -732,11 +699,9 @@ const sendWSMessage = async (
             ? [{ function: "search_external_references", parameters: {} } as ToolRequest]
             : undefined;
 
-        // Application state (current view, reader/note state, library context,
-        // indexing status). Built via the injectable provider so a non-Zotero
-        // host can supply its own document state through the same slot.
-        let applicationState = await inputs.applicationState;
+        const context = await inputs.promptContext;
         assertSendGoesOn(ticket);
+        let applicationState = context.application_state;
         if (droppedTableContextKey && applicationState?.table_state?.zotero_key === droppedTableContextKey) {
             const { table_state: _dropped, ...rest } = applicationState;
             applicationState = rest;
@@ -746,10 +711,13 @@ const sendWSMessage = async (
             content: message,
             ...(attachments.length > 0 ? { attachments } : {}),
             application_state: applicationState,
+            library_context: context.library_context,
+            client_context: context.client_context,
             filters: filtersPayload,
             ...(toolRequests ? { tool_requests: toolRequests } : {}),
             ...(origin ? { origin } : {}),
             ...(actions?.length ? { actions } : {}),
+            ...(actions?.length && hasUserText !== undefined ? { has_user_text: hasUserText } : {}),
             ...(featureTask ? { feature_task: featureTask } : {}),
         };
 
@@ -775,6 +743,7 @@ const sendWSMessage = async (
 
             await scope.startMessageRun({
                 prompt: userPrompt,
+                projectId: threadId ? null : ticket.draft.projectId,
                 threadId,
                 userId,
                 model,

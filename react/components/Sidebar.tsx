@@ -1,3 +1,4 @@
+import { ProjectEditor } from './projects/ProjectEditor';
 import React, { useCallback, useRef, useState, type ReactNode } from 'react';
 import InputArea from "./input/InputArea"
 import AskUserQuestionPanel from "./input/AskUserQuestionPanel"
@@ -510,6 +511,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                     )}
                 </div>
 
+                <ProjectEditor />
                 <DraftStatus />
 
                 {/* Credit info bar - always visible at bottom. In a chat, a failing
