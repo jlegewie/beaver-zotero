@@ -14,7 +14,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
 import { MAX_QUOTE_TEXT_BYTES, type MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { ZoteroCollection } from '@beaver/agent-core/types/zotero';
-import { isAnnotationAttachment, isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
+import { isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
 import { AgentRun, BeaverAgentPrompt, MessageSearchFilters, PromptAction, PromptOrigin, ToolRequest } from '@beaver/agent-core/agents/types';
 import {
     threadRunsAtom,
@@ -55,7 +55,7 @@ import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllow
 import { currentNoteItemAtom } from './zoteroContext';
 import { createPrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
 import { getPromptContextProvider } from './applicationState';
-import { uint8ArrayToBase64 } from '../utils/fileUtils';
+import { withAnnotationImage } from '../utils/annotationImage';
 import { userIdAtom } from './auth';
 import { sanitizeMessageFiltersForSearchableLibraries } from '../utils/messageFilters';
 import { resetAgentActionSelectorCaches, threadAgentActionsAtom } from '../agents/agentActions';
@@ -69,6 +69,7 @@ import { isRejectedItemValidation, itemValidationResultsAtom } from './itemValid
 import { showChatSession } from '../runtime/windowRunSession';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
+import { projectsAtom, projectsFailedAtom } from './threadList';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
 import { followMessageBox, restoreUnsentDraftAtom, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
@@ -282,6 +283,16 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         logger('sendWSMessageAtom: Blocked - a message of this chat is already on its way', 1);
         return false;
     }
+    // A restored selection may point at a deleted project or a server that
+    // predates projects and would silently ignore the first turn's project_id.
+    const projectId = ticket.draft.projectId;
+    if (!ticket.inputs.threadId && projectId && (get(projectsFailedAtom) || !get(projectsAtom).some(p => p.id === projectId))) {
+        set(addPopupMessageAtom, {
+            type: 'warning', title: 'Project unavailable',
+            text: 'Open the project menu to reload projects or choose another destination before sending.', expire: true,
+        });
+        return false;
+    }
     // Match the server's per-message UTF-8 budget. Keep the complete draft,
     // including the current selection, so the user chooses what to shorten.
     if (ticket.draft.quotes.length) {
@@ -370,55 +381,6 @@ export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean>
 // =============================================================================
 // Prompt assembly
 // =============================================================================
-
-/**
- * Processes annotation attachments of type image to add base64 data.
- *
- * @param attachments - Array of MessageAttachment objects to process
- * @returns Array of MessageAttachment objects with base64 data
- */
-async function processImageAnnotations(attachments: MessageAttachment[]): Promise<MessageAttachment[]> {
-    // Process image annotations to add base64 data
-    const processedAttachments = await Promise.all(
-        attachments.map(async (attachment) => {
-            // Only process AnnotationAttachment of type image
-            if (!isAnnotationAttachment(attachment)) return attachment;
-            if (attachment.annotation_type !== 'image') return attachment;
-
-            // Create a reference to the Zotero item
-            const item = {
-                libraryID: attachment.library_id,
-                key: attachment.zotero_key
-            };
-
-            // Check if image exists in cache
-            const hasCachedImage = await Zotero.Annotations.hasCacheImage(item);
-            if (!hasCachedImage) {
-                logger(`processImageAnnotations: No cached image found for attachment ${attachment.zotero_key}`);
-                return attachment;
-            }
-
-            try {
-                // Get image path
-                const imagePath = Zotero.Annotations.getCacheImagePath(item);
-
-                // Read the image file and convert to base64
-                const imageData = await IOUtils.read(imagePath);
-                const image_base64 = uint8ArrayToBase64(imageData);
-
-                // Return attachment with image data
-                return {
-                    ...attachment,
-                    image_base64: image_base64
-                };
-            } catch (error) {
-                logger(`processImageAnnotations: Failed to process image for attachment ${attachment.zotero_key}: ${error}`);
-                return attachment;
-            }
-        })
-    );
-    return processedAttachments;
-}
 
 /** How a message sent from the window is started. */
 interface SendWSMessageOptions {
@@ -567,7 +529,7 @@ const sendWSMessage = async (
         let attachments: MessageAttachment[] =
             (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item, inputs.labelsFor))))
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
-        attachments = await processImageAnnotations(attachments);
+        attachments = await Promise.all(attachments.map(withAnnotationImage));
         assertSendGoesOn(ticket);
 
         // The ticket freezes the exact passages shown at Send, including live text.
@@ -781,6 +743,7 @@ const sendWSMessage = async (
 
             await scope.startMessageRun({
                 prompt: userPrompt,
+                projectId: threadId ? null : ticket.draft.projectId,
                 threadId,
                 userId,
                 model,

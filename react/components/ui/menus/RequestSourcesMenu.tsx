@@ -20,36 +20,15 @@ import { loadFullItemData } from '../../../../src/utils/zoteroUtils';
 import { addPopupMessageAtom } from '../../../utils/popupMessageUtils';
 import { savedSearchAttachment } from '../../../utils/zoteroReferences';
 
-/**
- * "+" picker on a user message being edited: the composer's Add Sources menu,
- * writing to that message's edit session instead of the composer.
- *
- * Registered as the host's `requestSourcesMenu` so the shared overlay never
- * imports the Zotero-coupled machinery below. Open/query state is the caller's,
- * since a typed `@` searches from the editor.
- */
-export function RequestSourcesMenu({
-    attachments,
-    filters,
-    editSessionId,
-    onAddAttachments,
-    onRemoveAttachment,
-    onFiltersChange,
-    onPendingChange,
-    isMenuOpen,
-    menuPosition,
-    searchQuery,
-    querySource,
-    onQueryChange,
-    onOpen,
-    onDismiss,
-    onCommit,
-    onResetQuery,
-    menuRef,
-    menuPortalContainer,
-    disabled = false,
-    verticalPosition = 'below',
-}: RequestSourcesMenuProps) {
+type AttachmentPicks = Pick<RequestSourcesMenuProps,
+    'attachments' | 'editSessionId' | 'onAddAttachments' | 'onRemoveAttachment' | 'onPendingChange'> & {
+        onError?: (message: string) => void;
+    };
+
+/** Share the attachment staging path between edited messages and project context. */
+export function useAttachmentPicks({
+    attachments, editSessionId, onAddAttachments, onRemoveAttachment, onPendingChange, onError,
+}: AttachmentPicks) {
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const attachExternalFiles = useAttachExternalFiles();
     const addPopupMessage = useSetAtom(addPopupMessageAtom);
@@ -68,6 +47,7 @@ export function RequestSourcesMenu({
             await work();
         } catch (error) {
             logger(`RequestSourcesMenu: staging a pick failed: ${error}`, 1);
+            if (onError) return onError('Could not add this source. Check that it is available in Zotero.');
             addPopupMessage({
                 type: 'error',
                 title: 'Unable to add source',
@@ -77,7 +57,7 @@ export function RequestSourcesMenu({
         } finally {
             setPendingCount((count) => count - 1);
         }
-    }, [addPopupMessage]);
+    }, [addPopupMessage, onError]);
 
     // Portable and legacy aliases, qualified by object kind so a collection
     // filter is never mistaken for an item that happens to share its key.
@@ -102,7 +82,10 @@ export function RequestSourcesMenu({
 
     const addItem = useCallback((item: Zotero.Item) => {
         // Never stage an item from a library the user excluded from Beaver.
-        if (!searchableLibraryIds.includes(item.libraryID)) return;
+        if (!searchableLibraryIds.includes(item.libraryID)) {
+            onError?.('This item belongs to an excluded library.');
+            return;
+        }
         // Captured before the await: the overlay can close while this runs, and
         // the caller decides where a pick that outlived its session belongs.
         const session = editSessionId;
@@ -115,10 +98,13 @@ export function RequestSourcesMenu({
                 dataTypes: ['primaryData', 'itemData', 'creators', 'note'],
             });
             const attachment = await toValidatedMessageAttachment(item);
-            if (!attachment) return;
+            if (!attachment) {
+                onError?.('This item cannot be added as a source.');
+                return;
+            }
             onAddAttachments([attachment], session);
         });
-    }, [editSessionId, onAddAttachments, searchableLibraryIds, trackPending]);
+    }, [editSessionId, onAddAttachments, searchableLibraryIds, trackPending, onError]);
 
     const removeItem = useCallback((item: Zotero.Item) => {
         const key = itemLookupKeys(item).find((candidate) => attachedKeys.has(candidate));
@@ -151,6 +137,7 @@ export function RequestSourcesMenu({
         const session = editSessionId;
         void trackPending(async () => {
             await attachExternalFiles(paths, {
+                onReject: onError,
                 // Bypass the composer: its staging area belongs to the message
                 // being typed, not the one being edited.
                 onAttached: (records) => {
@@ -158,7 +145,43 @@ export function RequestSourcesMenu({
                 },
             });
         });
-    }, [attachExternalFiles, editSessionId, onAddAttachments, trackPending]);
+    }, [attachExternalFiles, editSessionId, onAddAttachments, trackPending, onError]);
+
+    return { isAttached, addItem, removeItem, attachFiles, pickSavedSearch, isSavedSearchPicked, trackPending, pendingCount };
+}
+
+/**
+ * "+" picker on a user message being edited: the composer's Add Sources menu,
+ * writing to that message's edit session instead of the composer.
+ *
+ * Registered as the host's `requestSourcesMenu` so the shared overlay never
+ * imports the Zotero-coupled machinery below. Open/query state is the caller's,
+ * since a typed `@` searches from the editor.
+ */
+export function RequestSourcesMenu({
+    attachments,
+    filters,
+    editSessionId,
+    onAddAttachments,
+    onRemoveAttachment,
+    onFiltersChange,
+    onPendingChange,
+    isMenuOpen,
+    menuPosition,
+    searchQuery,
+    querySource,
+    onQueryChange,
+    onOpen,
+    onDismiss,
+    onCommit,
+    onResetQuery,
+    menuRef,
+    menuPortalContainer,
+    disabled = false,
+    verticalPosition = 'below',
+}: RequestSourcesMenuProps) {
+    const { isAttached, addItem, removeItem, attachFiles, pickSavedSearch, isSavedSearchPicked, trackPending } =
+        useAttachmentPicks({ attachments, editSessionId, onAddAttachments, onRemoveAttachment, onPendingChange });
 
     // The picker works in local Zotero ids; the message stores serialized
     // libraries/collections/tags. A collection with no local id (deleted, or in

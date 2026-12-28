@@ -2140,3 +2140,13 @@ describe("mergeLowercaseEllipsisContinuations", () => {
         ]);
     });
 });
+
+describe("reference tail detection on long name lists", () => {
+    // Overlapping alternatives inside a repeated group make this exponential.
+    it("stays fast when the text never matches", () => {
+        const names = `see ${"Alvarez-Castillo McDonald Fernandez Rodriguez ".repeat(12)}and others`;
+        const started = performance.now();
+        expect(hasReferenceTail(names)).toBe(false);
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
+});

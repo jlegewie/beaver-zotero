@@ -254,6 +254,8 @@ async function handleMetadataSearchHttpRequest(request: any) {
         event: 'item_search_by_metadata_request',
         request_id: generateRequestId(),
         title_query: request.title_query,
+        title_terms: request.title_terms,
+        creator_terms: request.creator_terms,
         author_query: request.author_query,
         publication_query: request.publication_query,
         year_min: request.year_min,
@@ -270,6 +272,8 @@ async function handleMetadataSearchHttpRequest(request: any) {
 
     return {
         items: response.items,
+        incomplete: response.incomplete,
+        item_offsets: response.item_offsets,
         unresolved_collections: response.unresolved_collections,
         error: response.error ?? null,
         error_code: response.error_code ?? null,

@@ -825,6 +825,10 @@ export interface WSItemSearchByMetadataRequest extends WSBaseEvent {
     // Query parameters (at least one required, combined with AND)
     /** Keyword or phrase from the title (substring match) */
     title_query?: string;
+    /** All terms in any order. Single letters and small Roman numerals match as labels, and numbers are never split. */
+    title_terms?: string[];
+    /** Each term must occur in a creator name, possibly on different creators. */
+    creator_terms?: string[];
     /** Author name to search (substring match) */
     author_query?: string;
     /** Publication/journal name to search (substring match) */
@@ -866,6 +870,10 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
+    /** Part of the scope could not be searched, a match could not be read, or a cap may have hidden matches. */
+    incomplete?: boolean;
+    /** Absolute zero-based positions of items among eligible matches when serialization skipped rows. */
+    item_offsets?: number[];
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';
@@ -1188,12 +1196,8 @@ export type ZoteroDocumentErrorCode =
     | 'mode_mismatch';
 
 /**
- * Compact health snapshot of the local PDF worker slot, attached to timeout
- * error responses so backend traces can distinguish a wedged worker (lease
- * reap, respawn churn) from a merely slow operation. Only attached when the
- * timed-out request actually posted work to the worker slot — never for
- * pre-dispatch failures or non-PDF paths, whose timeouts are unrelated to
- * worker state. Counters are cumulative for the current Zotero session.
+ * Health of the PDF worker slot that failed or timed out. Counters are
+ * cumulative for the session. Failure details describe this operation only.
  */
 export interface WSWorkerDiagnostics {
     /** Worker slot that served the request. */
@@ -1210,6 +1214,21 @@ export interface WSWorkerDiagnostics {
     spawn_count: number;
     /** Stale-worker retries this session. */
     retry_count: number;
+    /** Synchronous spawn retries, counted separately from stale-worker retries. */
+    spawn_retry_count?: number;
+    failure_kind?: 'spawn' | 'stale' | 'queue_full';
+    failure_phase?: 'module_import' | 'construction' | 'configure' | 'operation' | 'queue' | 'unknown';
+    failure_reason?: 'import_failed' | 'construction_failed' | 'worker_error' | 'message_error'
+        | 'post_failed' | 'configure_timeout' | 'not_configured' | 'worker_changed' | 'queue_full' | 'unknown';
+    exception_name?: string;
+    /** Gecko failure code (nsresult) of the exception, e.g. 0x80520012 for a
+     * missing file. */
+    exception_result?: number;
+    /** Current or last worker's warm-up. Normal teardown interrupts it.
+     * A newly spawned worker starts at not_attempted. */
+    prewarm_status?: 'not_attempted' | 'pending' | 'succeeded' | 'failed' | 'interrupted';
+    /** Whether a renderer enqueued the restart prompt during this operation. */
+    restart_prompt_shown?: boolean;
     /** Consecutive worker start failures. */
     consecutive_start_failures: number;
     /** Whether a live worker exists right now. */
@@ -1319,7 +1338,7 @@ export interface WSFileDownloadReport {
      * storage has no copy. `failed`: the download failed. `timed_out`: still
      * downloading when the read stopped waiting. `unavailable`: Zotero could
      * not start a download (offline, not signed in, WebDAV not verified).
-     * `limit_reached`: the run already downloaded its share of files.
+     * `limit_reached`: the run has no download slots available.
      */
     outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
     /** Zotero had marked the file as available in remote storage before the attempt. */
@@ -1359,7 +1378,7 @@ export interface WSZoteroDocumentResponse {
     ocr_job_id?: string | null;
     /** Why a scan has no text, on a PDF's `no_text_layer` response; the backend renders the text. */
     ocr_reason?: OcrReason | null;
-    /** Worker health snapshot, attached to timeout error responses. */
+    /** Worker health snapshot on timeout or worker_unavailable. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Original PDF length in bytes, when known. */
     source_size_bytes?: number;
@@ -1671,7 +1690,10 @@ export interface WSReadNoteResponse {
 
 /** Search condition for zotero_search */
 export interface ZoteroSearchCondition {
-    /** Zotero field to search */
+    /**
+     * Zotero field to search, or `filename` for an attachment's file name (sent
+     * only to clients that declare `zotero_search_filename`)
+     */
     field: string;
     /** Comparison operator */
     operator: string;
@@ -3322,6 +3344,17 @@ export const CLIENT_FEATURES = {
      */
     LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
     /**
+     * `zotero_search` accepts a `filename` condition, matching an attachment's
+     * file name with `contains`, `doesNotContain`, `is` or `isNot`. A client
+     * without it drops the condition with a warning and searches without it,
+     * so the backend only sends it to declaring clients.
+     */
+    ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
+    /** Search already prefers a copy with a file among matching records in the chosen library. */
+    SEARCH_PREFERS_FILE: 'search_prefers_file',
+    /** Metadata search accepts title_terms and creator_terms before deduplication and paging. */
+    METADATA_SEARCH_TERMS: 'metadata_search_terms',
+    /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists
      * the whole library, so the backend only sends it to declaring clients.
@@ -3864,6 +3897,8 @@ export interface AgentRunRequest {
     run_id: string;
     /** Thread ID (new UUID for new thread, existing UUID for continuation) */
     thread_id: string | null;
+    /** Assign a new chat to this project at admission. */
+    project_id?: string;
     /** Authoritative tail observed by the caller; null asserts an empty thread. */
     expected_tail_run_id?: string | null;
     /** The user's message */

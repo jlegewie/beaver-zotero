@@ -156,10 +156,10 @@ export async function describeGroup(
             item_id: modelObjectId(item.libraryID, item.key),
             library_ref,
             zotero_key: item.key,
-            title: String(item.getField("title") || "Untitled"),
+            title: String(item.getField("title", false, true) || "Untitled"),
             item_type: item.itemType,
             creators: String(item.getField("firstCreator") || ""),
-            date: String(item.getField("date") || ""),
+            date: String(item.getField("date", false, true) || ""),
             doi: String(item.getField("DOI") || ""),
             isbn: String(item.getField("ISBN") || ""),
             date_added: item.dateAdded,
@@ -178,7 +178,7 @@ export async function describeGroup(
         ]);
         member.children = children.map((child) => ({
             item_id: modelObjectId(child.libraryID, child.key),
-            title: String(child.getField("title") || ""),
+            title: String(child.getField("title", false, true) || ""),
             item_type: child.itemType,
             annotation_count: child.isFileAttachment()
                 ? child.numAnnotations()

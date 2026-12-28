@@ -1,3 +1,4 @@
+import { useProjectMenu } from '../projects/ProjectMenus';
 import React from 'react';
 import { useAtomValue } from 'jotai';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
@@ -81,7 +82,6 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
     const name = thread.name || UNNAMED_CHAT;
     const { status, unseen, words, attention } = useThreadRowMarks(thread);
 
-    // The nav density has no age on the row: its date headings carry it.
     const age = density === 'compact' ? formatCompactTime(thread.updatedAt)
         : density === 'detailed' ? formatTimeAgo(thread.updatedAt)
         : null;
@@ -98,9 +98,11 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
         renameField?.begin(name);
         onStartRename(thread);
     };
+    const projectMenu = useProjectMenu(thread.id, thread.projectId);
     const menuItems = (): MenuItem[] => [
         renameChatMenuItem(beginRename),
         pinChatMenuItem(thread.isPinned, () => onTogglePin(thread), pinPending),
+        ...projectMenu(),
         menuDivider('chat-row-open-divider'),
         ...(!inWindow ? [openChatInWindowMenuItem(() => openChatInBeaverWindow(thread.id, surfaceWindow))] : []),
         copyChatLinkMenuItem(thread.id),
@@ -148,6 +150,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             menuItems={menuItems}
             menuLabel={`Actions for ${name}`}
             quickActions={quickActions}
+            showMore
             // Inline, only the pin button waits; a ⋯ row waits as a whole.
             busy={!quickActions && pinPending}
             rowAttributes={{ 'data-thread-id': thread.id }}

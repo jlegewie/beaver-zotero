@@ -1748,6 +1748,7 @@ export function createWSCallbacks(
                     session.chatGoneOnServer = { threadId: id, generation: threadsGeneration, error: event };
                 }
             } else if (
+                event.type === "project_not_found" || event.type === "project_unavailable" ||
                 isThreadConflict(event) ||
                 event.type === "thread_admission_unavailable"
             ) {
@@ -2294,6 +2295,7 @@ async function executeWSRequest(
         session.hooks?.messages.refusedByServer('Refresh the chat before sending again');
         throw new Error("Refresh the chat before sending again.");
     }
+    if (!request.thread_id && session.newChatProjectId) request.project_id = session.newChatProjectId;
     request.expected_tail_run_id = request.thread_id
         ? (admission?.tailRunId ?? null)
         : null;
@@ -2462,6 +2464,7 @@ async function executeWSRequest(
 
 /** A message the window assembled, ready to run. */
 export interface MessageSubmission {
+    projectId?: string | null;
     prompt: BeaverAgentPrompt;
     /** Null for a new chat: the backend names the thread. */
     threadId: string | null;
@@ -2479,6 +2482,8 @@ export interface MessageSubmission {
 
 /** Why the server refused a message, as the "Message not sent" notice says it. */
 function refusalReason(event: WSErrorEvent): string {
+    if (event.type === 'project_unavailable') return 'Could not start a chat in this project. Try again later';
+    if (event.type === 'project_not_found') return 'Choose a different project or no project before sending again';
     if (event.type === 'thread_busy') return 'This chat is busy';
     // The server cannot admit messages safely: its own message says what to do.
     if (event.type === 'thread_admission_unavailable' && event.message) return event.message.replace(/\.$/, '');
@@ -2528,6 +2533,7 @@ export async function startMessageRun(
         { runIdOverride, permissionsOverride },
     );
 
+    session.newChatProjectId = submission.projectId;
     // Set active run - UI now shows user message + spinner
     set(activeRunAtom, run);
     if (submission.sendToken) session.hooks?.messages.installed(submission.sendToken, run.id);

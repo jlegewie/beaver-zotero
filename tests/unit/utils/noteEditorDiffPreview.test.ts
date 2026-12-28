@@ -583,6 +583,23 @@ describe('showDiffPreview approveAll revision-guard flow', () => {
         expect(h.diffRenderCount()).toBe(1);
     });
 
+    // A handler that writes while the restore is still running is overwritten by it.
+    it('runs a local handler only after the editor is restored', async () => {
+        vi.useFakeTimers();
+        const h = makeHarness(NOTE);
+        const editor = (globalThis as any).Zotero.Notes._editorInstances[0];
+        const savingDisabledAtCall: boolean[] = [];
+        const onAction = vi.fn(() => { savingDisabledAtCall.push(editor._disableSaving); });
+
+        expect(await showDiffPreview(1, 'NOTE0001', EDITS, { onAction })).toBe(true);
+        expect(editor._disableSaving).toBe(true);
+        h.wrapped.__beaverPreviewAction = 'approveAll';
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(onAction).toHaveBeenCalledExactlyOnceWith('approve');
+        expect(savingDisabledAtCall).toEqual([false]);
+    });
+
     it('does not report drift for unsaved live-editor content (stored baseline)', async () => {
         vi.useFakeTimers();
         // The editor holds unsaved content that differs from the stored note;

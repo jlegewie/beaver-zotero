@@ -58,6 +58,7 @@ import RunPermissionButton, { RunPermissionMode } from '../../../components/ui/b
 import { openNoteByKey } from '../../../utils/sourceUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { UNRESOLVED_LIBRARY_ID } from '../../../../src/utils/libraryIdentity';
+import { loadItemDisplayData } from '../../../../src/utils/zoteroDataLoading';
 import { EditNoteRowView } from './EditNoteRowView';
 import { buildUndoByIndex } from './editNoteBatchPreviewData';
 import { isDiffPreviewLive } from '../../../utils/diffPreviewCoordinator';
@@ -363,6 +364,8 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                     resolvedTarget.zoteroKey,
                 );
                 if (!item || cancelled) return;
+                await loadItemDisplayData([item]);
+                if (cancelled) return;
                 const title = item.isNote?.() ? (item.getNoteTitle?.() || '(untitled)') : '(untitled)';
                 setItemTitle({ key: itemTitleKey, title });
                 // Seed each terminal review row so it can reuse this lookup.
@@ -691,7 +694,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
     return (
         <div
-            className="agent-action-view agent-action-group rounded-card flex flex-col min-w-0 border-card mb-2"
+            className="agent-action-view agent-action-group rounded-card min-w-0 border-card mb-2"
             data-edit-count={editCount}
             data-note-key={resolvedTarget ? `${resolvedTarget.libraryId}-${resolvedTarget.zoteroKey}` : 'pending'}
         >

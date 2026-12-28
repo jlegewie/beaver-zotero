@@ -93,6 +93,8 @@ export { default as HashtagIcon } from './HashtagIcon';
 export { default as CalendarIcon } from './CalendarIcon';
 export { default as ListBulletIcon } from './ListBulletIcon';
 export { default as FolderIcon } from './FolderIcon';
+export { default as Folder02Icon } from './Folder02Icon';
+export { default as Folder03Icon } from './Folder03Icon';
 export { default as SearchIcon } from './SearchIcon';
 export { default as ArrowUpRightIcon } from './ArrowUpRightIcon';
 export { default as ZapIcon } from './ZapIcon';

@@ -72,6 +72,7 @@ describe('threadModelToThreadData', () => {
     it('maps wire fields including instance identity', () => {
         expect(threadModelToThreadData({
             id: 't1',
+            project_id: 'research',
             name: 'Named',
             created_at: '2026-01-01T00:00:00Z',
             updated_at: '2026-01-02T00:00:00Z',
@@ -82,6 +83,7 @@ describe('threadModelToThreadData', () => {
             awaiting_input: { ask_user_question: 1 },
         })).toEqual({
             id: 't1',
+            projectId: 'research',
             name: 'Named',
             createdAt: '2026-01-01T00:00:00Z',
             updatedAt: '2026-01-02T00:00:00Z',

@@ -22,7 +22,9 @@ that rejection as cancellation and releases the job without consuming a retry.
 (1 job) alongside the extraction lane (1 job). The upsert lane follows the per-user
 limit that `/index/requirements` advertises (4 when absent, at most 8), and keeps
 up to 4 jobs running while the user is active; the other lanes take backlog work
-only while the system is idle. Backend OCR waits release their local slots. A
+only while the system is idle. Backend OCR waits release their local slots; when
+the backend finishes, the job is claimed ahead of waiting jobs of the same
+priority, so results are not held back by scans still to be uploaded. A
 shared background MuPDF mutex orders OCR re-extraction and document extraction at whole-job granularity; the bounded worker queue orders
 individual operations within those jobs and interactive requests. The existing
 idle, sync, priority, startup-delay, busy,

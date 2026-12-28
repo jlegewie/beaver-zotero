@@ -543,9 +543,8 @@ export function getLibraryByIdOrName(libraryIdOrName: number | string | null | u
     }
 
     // Otherwise try to parse as a legacy numeric ID first
-    const parsedId = parseInt(libraryIdOrName, 10);
-    if (!isNaN(parsedId)) {
-        const lib = Zotero.Libraries.get(parsedId);
+    if (/^\d+$/.test(libraryIdOrName)) {
+        const lib = Zotero.Libraries.get(Number(libraryIdOrName));
         if (lib) {
             return {
                 library: lib,

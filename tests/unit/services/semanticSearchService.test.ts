@@ -15,6 +15,7 @@ vi.mock('../../../src/utils/zoteroUtils', () => ({
 }));
 
 import { embeddingsService } from '@beaver/agent-core/transport/clients/embeddingsService';
+import { BeaverDB } from '../../../src/services/database';
 import { semanticSearchService } from '../../../src/services/semanticSearchService';
 
 describe('semanticSearchService', () => {
@@ -119,5 +120,21 @@ describe('semanticSearchService', () => {
         expect(db.getEmbeddingsByItemIds).toHaveBeenCalledWith([7, 8], [1]);
         expect(db.getAllEmbeddings).not.toHaveBeenCalled();
         expect(db.getEmbeddingsByLibraries).not.toHaveBeenCalled();
+    });
+
+    it('ranks by direction, so a long vector does not beat a closer match', async () => {
+        const record = (item_id: number, vector: number[]) => ({
+            item_id, library_id: 1, zotero_key: `KEY${item_id}`, embedding: BeaverDB.embeddingToBlob(Int8Array.from(vector)),
+        });
+        const db = { getAllEmbeddings: vi.fn(async () => [record(1, [100, 100, 0]), record(2, [5, 0, 0])]) };
+        const service = new semanticSearchService(db as any);
+        vi.mocked(embeddingsService.generateQueryEmbeddingWithRetry).mockResolvedValue({ embedding: [20, 0, 0] } as any);
+        vi.stubGlobal('Zotero', { ...(globalThis as any).Zotero, Items: { getAsync: async (ids: number[]) => ids.map((id) => ({ id })), loadDataTypes: async () => undefined } });
+
+        const results = await service.search('q', { minSimilarity: 0 });
+        vi.unstubAllGlobals();
+
+        expect(results.map((r) => r.itemId)).toEqual([2, 1]);
+        expect(results[0].similarity).toBeCloseTo(1, 5);
     });
 });

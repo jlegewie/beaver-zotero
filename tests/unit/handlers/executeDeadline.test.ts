@@ -60,6 +60,13 @@ describe('handleAgentActionExecuteRequest deadline', () => {
         expect(response.timing?.total_ms).toBeGreaterThanOrEqual(12_000);
     });
 
+    // The message is shown to the user, so it carries no "Error:" prefix or class name.
+    it('reports a failed action by its message and code', async () => {
+        executors.editMetadata.mockRejectedValue(Object.assign(new TypeError('The item is locked.'), { code: 'item_locked' }));
+        const response = await handleAgentActionExecuteRequest(request, { receivedAt: Date.now(), reportPhase: () => {} });
+        expect(response).toMatchObject({ success: false, error: 'The item is locked.', error_code: 'item_locked' });
+    });
+
     it('aborts before a write once the executor has spent its own budget', async () => {
         executors.editMetadata.mockImplementation(async (_req, ctx) => {
             await new Promise((resolve) => setTimeout(resolve, 60));

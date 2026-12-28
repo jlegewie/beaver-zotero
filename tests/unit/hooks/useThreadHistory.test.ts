@@ -4,19 +4,53 @@ import { createRoot } from 'react-dom/client';
 import { atom, getDefaultStore, type PrimitiveAtom } from 'jotai';
 import { expect, it, vi } from 'vitest';
 import { useThreadHistory, type ThreadHistory } from '../../../react/hooks/useThreadHistory';
-import { threadViewsAtom, threadEntitiesAtom, EMPTY_THREAD_VIEW } from '../../../react/atoms/threadList';
+import { projectsAtom, threadViewsAtom, threadEntitiesAtom, EMPTY_THREAD_VIEW } from '../../../react/atoms/threadList';
 
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: atom({ id: 'user' }) }));
 vi.mock('../../../react/atoms/ui', () => ({ showAllThreadInstancesAtom: atom(true) }));
 vi.mock('../../../react/atoms/threads', () => ({ loadThreadAtom: atom(null) }));
-vi.mock('../../../react/atoms/runActivity', () => ({}));
+
 vi.mock('../../../react/utils/threadActions', () => ({ renameThread: vi.fn() }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
 vi.mock('../../../react/hooks/useChatAttention', () => ({
-    useChatAttention: () => ({ attentionIds: [] }), useZoteroInstanceRef: () => null,
+    useChatAttention: () => ({
+        attentionIds: ['waiting', 'finished'], needsInput: [chat('waiting')], responding: [chat('running')],
+    }), useZoteroInstanceRef: () => null,
 }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: atom([7]) }));
 import { searchableLibraryIdsAtom } from '../../../react/atoms/profile';
+
+function chat(id: string) {
+    return { id, name: id, projectId: 'p', isPinned: false, createdAt: '2026-01-02', updatedAt: '2026-01-02' };
+}
+
+it('keeps Recent independent of project membership, including quiet and active chats', () => {
+    const store = getDefaultStore();
+    const root = createRoot(document.createElement('div'));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('Zotero', { Beaver: { threads: { retainView: vi.fn() } } });
+    let history!: ThreadHistory;
+    function Harness() {
+        history = useThreadHistory({ enabled: false });
+        return null;
+    }
+    try {
+        act(() => root.render(createElement(Harness)));
+        const ids = ['waiting', 'running', 'finished', 'quiet'];
+        act(() => {
+            store.set(projectsAtom, [{ id: 'p', data: { version: 1, name: 'P', description: null, attachments: [] }, created_at: '', updated_at: '' }]);
+            store.set(threadEntitiesAtom, new Map(ids.map(id => [id, chat(id)])));
+            store.set(threadViewsAtom, new Map([[history.viewKey, { ...EMPTY_THREAD_VIEW, ids }]]));
+        });
+        expect(history.groups.flatMap(g => g.threads.map(t => t.id)).sort()).toEqual(['finished', 'quiet', 'running', 'waiting']);
+    } finally {
+        act(() => root.unmount());
+        store.set(projectsAtom, []);
+        store.set(threadEntitiesAtom, new Map());
+        store.set(threadViewsAtom, new Map());
+        vi.unstubAllGlobals();
+    }
+});
 
 it('blocks reload, reconnect and late results while an item filter is excluded', () => {
     const store = getDefaultStore();

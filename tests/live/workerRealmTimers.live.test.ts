@@ -61,11 +61,11 @@ describe('busy-age lease watchdog (timer-based reap)', () => {
     });
 
     it('reaps a genuinely long op and lets the queued sibling use a fresh worker', async () => {
-        // LARGE_PDF (373 pages): extraction reliably outlives the shortened
-        // lease + 1s watchdog slack even on a fast machine, so the reap is
-        // driven by the timer, never by op completion racing it.
+        // The watchdog fires 1s (its slack) after the lease expires. Keep the
+        // lease minimal so that extracting LARGE_PDF (373 pages), which can
+        // take little more than a second on a fast machine, outlives both.
         const res = await workerWedgeProbe(LARGE_PDF, {
-            leaseMs: 300,
+            leaseMs: 50,
             op: 'extractSerialized',
             sibling: true,
         });

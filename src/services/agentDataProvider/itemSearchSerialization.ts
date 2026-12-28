@@ -167,7 +167,7 @@ export function toQuickSearchHit(
         item_type: item.itemType,
         display_name: getItemDisplayName(item),
         description,
-        title: item.getDisplayTitle?.() || item.getField('title') || undefined,
+        title: item.getDisplayTitle?.() || item.getField('title', false, true) || undefined,
         year: getYearFromItem(item),
         formatted_citation: formattedCitation,
         has_attachment: hasAttachment,
@@ -185,7 +185,8 @@ const BATCH_SIZE_CAP = 20;
  * over-fetches to survive deduplication and the page slice, and only the rows
  * reached here are ever serialized. A row that fails to serialize is dropped
  * and the next candidate backfills it, so a single unreadable item does not
- * shorten the page.
+ * shorten the page. If any row is skipped, return the original candidate
+ * indexes of the surviving rows (possibly an empty array).
  *
  * @param candidates - Ranked, already-filtered and already-offset items
  * @param targetLimit - Rows to return; serialization stops once it is reached
@@ -197,9 +198,10 @@ export async function serializeItemSearchRows(
     targetLimit: number,
     ta: TimingAccumulator,
     logLabel: string,
-): Promise<ItemSearchFrontendResultItem[]> {
+): Promise<{ items: ItemSearchFrontendResultItem[]; candidateIndexes?: number[] }> {
     const batchSize = Math.max(1, Math.min(targetLimit, BATCH_SIZE_CAP));
     const resultItems: ItemSearchFrontendResultItem[] = [];
+    let candidateIndexes: number[] | undefined;
 
     for (let batchStart = 0; batchStart < candidates.length && resultItems.length < targetLimit; batchStart += batchSize) {
         const batch = candidates.slice(batchStart, batchStart + batchSize);
@@ -234,13 +236,17 @@ export async function serializeItemSearchRows(
             })
         );
 
-        for (const result of serialized) {
-            if (result !== null) {
-                resultItems.push(result);
-                if (resultItems.length >= targetLimit) break;
+        for (const [index, result] of serialized.entries()) {
+            if (result === null) {
+                // Before the first gap, row and candidate indexes are identical.
+                candidateIndexes ??= resultItems.map((_, i) => i);
+                continue;
             }
+            candidateIndexes?.push(batchStart + index);
+            resultItems.push(result);
+            if (resultItems.length >= targetLimit) break;
         }
     }
 
-    return resultItems;
+    return { items: resultItems, candidateIndexes };
 }

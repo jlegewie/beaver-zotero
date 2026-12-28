@@ -316,7 +316,7 @@ export async function createNoteMenuItem(
         if (note.parentItem) {
             const parent = note.parentItem;
             const firstCreator = parent.firstCreator || '';
-            const year = parent.getField('date')?.match(/\d{4}/)?.[0] || '';
+            const year = parent.getField('date', false, true)?.match(/\d{4}/)?.[0] || '';
             secondaryText = firstCreator
                 ? `Note on ${firstCreator}${year ? ` ${year}` : ''}`
                 : `Note on ${parent.getDisplayTitle() || 'item'}`;

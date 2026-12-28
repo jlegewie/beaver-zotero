@@ -4,7 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import eslint from "@eslint/js";
+import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
+import beaver from "./eslint-rules/index.mjs";
 
 /** Resolves ambiguous project roots when nested copies (e.g. .claude/worktrees) exist. */
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -44,6 +46,39 @@ const unboundZoteroLogErrorBan = {
         "MemberExpression[object.name='Zotero'][property.name='logError']:not(CallExpression > MemberExpression.callee, UnaryExpression[operator='typeof'] > MemberExpression, AssignmentExpression > MemberExpression.left)",
     message: "Call Zotero.logError instead of passing it: unbound, it throws. Use `(error) => Zotero.logError(error)`.",
 };
+/** Everything shipped in the plugin. Tests, tooling and the Node-only extraction CLI are not. */
+const productFiles = ["src/**/*.{ts,tsx}", "react/**/*.{ts,tsx}", "packages/*/src/**/*.{ts,tsx}"];
+const nodeOnlyFiles = ["src/beaver-extract/node/**", "src/beaver-extract/cli/**"];
+
+/** `item.fileExists()` throws on linked-URL attachments, which have no file. */
+const unsafeFileExistsBan = {
+    selector: "CallExpression[callee.property.name='fileExists'][arguments.length=0]",
+    message: "item.fileExists() throws on linked-URL attachments. Use safeFileExists(item) from src/utils/attachmentFiles.",
+};
+/** The class `flex`: in a className attribute or variable, or beside other layout classes in any string. */
+const flexClass = "(^|\\s)flex(\\s|$)";
+const flexInClassList = `^(?=.*${flexClass}).*(^|\\s)(flex|gap|items|justify|min-w|min-h)-`;
+/** JSX that renders without an error and looks or behaves wrong. */
+const jsxTraps = [
+    {
+        selector: [
+            `:matches(JSXAttribute[name.name=/[cC]lassName$/], VariableDeclarator[id.name=/class(es|Name)?$/i]) :matches(Literal[value=/${flexClass}/], TemplateElement[value.raw=/${flexClass}/])`,
+            `:matches(Literal[value=/${flexInClassList}/s], TemplateElement[value.raw=/${flexInClassList}/s])`,
+        ].join(", "),
+        message: "Zotero owns the class 'flex': it sets flex: 1, not display: flex, so gap, items-* and flex-col do nothing. Use 'display-flex' to lay the element out, 'flex-1' to let it grow, or neither for a plain block. They look different: check the result.",
+    },
+    {
+        selector: "JSXAttribute[name.name=/^(stroke|fill|clip|stop|text|font|color|dominant|alignment)-/]",
+        message: "React needs the camelCase SVG attribute here (strokeWidth, fillRule, clipRule).",
+    },
+    {
+        selector:
+            ":matches(CallExpression[callee.property.name='map'] > :function > JSXElement, CallExpression[callee.property.name='map'] > :function > BlockStatement > ReturnStatement > JSXElement) > JSXOpeningElement:not(:has(JSXAttribute[name.name='key'])):not(:has(JSXSpreadAttribute)), CallExpression[callee.property.name='map'] > :function > JSXFragment, CallExpression[callee.property.name='map'] > :function > BlockStatement > ReturnStatement > JSXFragment",
+        message: "Give each element of a mapped list a stable key. Without one React reuses the wrong element's state when the list changes.",
+    },
+];
+/** For every file outside the packages, which add their own bans to these. */
+const baseSyntaxBans = [...firefox153SyntaxBans, unboundZoteroLogErrorBan, unsafeFileExistsBan, ...jsxTraps];
 const firefox153PropertyBans = [
     {
         property: "ownerGlobal",
@@ -282,7 +317,7 @@ export default tseslint.config(
         },
         rules: {
             "no-restricted-globals": ["error", ...restrictedGlobals],
-            "no-restricted-syntax": ["error", ...firefox153SyntaxBans, unboundZoteroLogErrorBan],
+            "no-restricted-syntax": ["error", ...baseSyntaxBans],
             "no-restricted-properties": ["error", ...firefox153PropertyBans],
 
             "@typescript-eslint/ban-ts-comment": [
@@ -302,6 +337,54 @@ export default tseslint.config(
                 },
             ],
             "@typescript-eslint/no-non-null-assertion": "off",
+        },
+    },
+    // Mistakes that have broken Beaver before. Each rule here pointed at real
+    // bugs when run on the code before their fix, or found live ones. See
+    // docs/regression-guardrails.md before adding one. Violations older than a
+    // rule are counted in eslint-suppressions.json.
+    {
+        files: productFiles,
+        ignores: [...nodeOnlyFiles, "**/*.d.ts"],
+        languageOptions: { parserOptions: { projectService: true } },
+        plugins: { beaver },
+        rules: {
+            "beaver/base-field": "error",
+            "beaver/ime-keys": "error",
+            "beaver/loaded-item-data": "error",
+            "beaver/note-schema": "error",
+            "beaver/observer-lifetime": "error",
+            "beaver/query-rows": "error",
+            "beaver/sync-item-lookup": "error",
+
+            // A dropped promise loses its error and its place in the order of writes.
+            "@typescript-eslint/no-floating-promises": "error",
+            // `return promise` inside try skips the catch meant to handle it.
+            "@typescript-eslint/return-await": ["error", "error-handling-correctness-only"],
+        },
+    },
+    {
+        files: ["react/**/*.{ts,tsx}", "packages/agent-ui/src/**/*.{ts,tsx}"],
+        plugins: { "react-hooks": reactHooks },
+        rules: {
+            "react-hooks/rules-of-hooks": "error",
+            "react-hooks/exhaustive-deps": "error",
+        },
+    },
+    // Text extraction has to work in every script. [A-Za-z] made Cyrillic and
+    // CJK papers look unreadable.
+    {
+        files: ["src/beaver-extract/**/*.ts"],
+        ignores: nodeOnlyFiles,
+        rules: {
+            "no-restricted-syntax": [
+                "error",
+                ...baseSyntaxBans,
+                {
+                    selector: "Literal[regex.pattern=/\\[\\^?[^\\]]*(a-zA-Z|A-Za-z)/]:not([regex.pattern=/\\\\p\\{/])",
+                    message: "[A-Za-z] matches only unaccented Latin letters. Use \\p{L} with the u flag, or disable this line and say why the text is always Latin.",
+                },
+            ],
         },
     },
     // Tests run under node with stubbed globals, so the Zotero-window bans on
@@ -674,7 +757,7 @@ export default tseslint.config(
         rules: {
             "no-restricted-globals": ["error", ...l2UiGlobals],
             "no-restricted-imports": ["error", { patterns: l2UiImportBans }],
-            "no-restricted-syntax": ["error", ...l2UiAmbientTypeBan, ...firefox153SyntaxBans],
+            "no-restricted-syntax": ["error", ...l2UiAmbientTypeBan, ...firefox153SyntaxBans, ...jsxTraps],
         },
     },
 );

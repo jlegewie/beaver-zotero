@@ -16,6 +16,7 @@ type ThreadDataSource = Pick<
     | "updated_at"
     | "zotero_user_id"
     | "zotero_local_id"
+    | "project_id"
     | "starred"
     | "agent_name"
     | "awaiting_input"
@@ -29,6 +30,7 @@ type ThreadDataSource = Pick<
 export function threadModelToThreadData(thread: ThreadDataSource): ThreadData {
     return {
         id: thread.id,
+        projectId: thread.project_id ?? null,
         name: thread.name || "",
         createdAt: thread.created_at,
         updatedAt: thread.updated_at,

@@ -142,28 +142,28 @@ async function resolveParent(item: Zotero.Item): Promise<Zotero.Item | null> {
 
 /** Author-year with display fallbacks ("Smith 2004" → title → "Unknown Author"). */
 function authorYearWithFallback(item: Zotero.Item): string {
-    const firstCreator = item.firstCreator || item.getField?.("title") || "Unknown Author";
-    const year = item.getField?.("date")?.match(/\d{4}/)?.[0] || "";
+    const firstCreator = item.firstCreator || item.getField?.("title", false, true) || "Unknown Author";
+    const year = item.getField?.("date", false, true)?.match(/\d{4}/)?.[0] || "";
     return `${firstCreator}${year ? ` ${year}` : ""}`;
 }
 
 /** Author-year with NO fallback ("Smith 2004", or "" when there are no creators). */
 function authorYearStrict(item: Zotero.Item): string {
     const creator = item.firstCreator || "";
-    const year = item.getField?.("date")?.match(/\d{4}/)?.[0] || "";
+    const year = item.getField?.("date", false, true)?.match(/\d{4}/)?.[0] || "";
     return [creator, year].filter(Boolean).join(" ");
 }
 
 function titleOf(item: Zotero.Item): string {
     try {
-        return item.getDisplayTitle?.() || item.getField?.("title") || "";
+        return item.getDisplayTitle?.() || item.getField?.("title", false, true) || "";
     } catch {
-        return item.getField?.("title") || "";
+        return item.getField?.("title", false, true) || "";
     }
 }
 
 function attachmentOwnName(item: Zotero.Item): string {
-    return item.getField?.("title") || safeAttachmentFilename(item) || "";
+    return item.getField?.("title", false, true) || safeAttachmentFilename(item) || "";
 }
 
 /**
@@ -805,16 +805,16 @@ export async function buildLegacyView(
         }
 
         if (isSearchInAttachmentResult(part)) {
-            return buildSearchInAttachmentView(part);
+            return await buildSearchInAttachmentView(part);
         }
 
         if (isSearchInDocumentsResult(part)) {
-            return buildSearchInDocumentsView(part);
+            return await buildSearchInDocumentsView(part);
         }
 
         // --- self-contained / specialized views ---
         if (isFindInAttachmentsResult(tool_name, content, metadata)) {
-            return buildFindInAttachmentsView(part);
+            return await buildFindInAttachmentsView(part);
         }
 
         // lookup_work before external_search (both carry a `references` array).
@@ -844,15 +844,15 @@ export async function buildLegacyView(
         }
 
         if (isExtractResult(tool_name, content, metadata)) {
-            return buildExtractView(part);
+            return await buildExtractView(part);
         }
 
         if (isGetAnnotationsResult(tool_name, content, metadata)) {
-            return buildAnnotationListView(part, toolCallArgs);
+            return await buildAnnotationListView(part, toolCallArgs);
         }
 
         if (isReadNoteResult(tool_name, content, metadata)) {
-            return buildReadNoteView(part);
+            return await buildReadNoteView(part);
         }
     } catch (error) {
         logger(`legacyToolResults: failed to build view for ${tool_name}: ${error}`, 1);

@@ -80,9 +80,9 @@ function itemSubtitle(item: Zotero.Item): ChipPopupSubtitle | null {
         }
         if (item.isRegularItem()) {
             const firstCreator = item.firstCreator || '';
-            const year = item.getField('date')?.match(/\d{4}/)?.[0] || '';
+            const year = item.getField('date', false, true)?.match(/\d{4}/)?.[0] || '';
             const creatorYear = [firstCreator, year].filter(Boolean).join(' ');
-            const title = item.getField('title') || '';
+            const title = item.getField('title', false, true) || '';
             // When the headline is the creator/year, surface the title beneath it;
             // when the headline already is the title, there is no second line.
             return creatorYear && title && title !== creatorYear ? { text: title } : null;

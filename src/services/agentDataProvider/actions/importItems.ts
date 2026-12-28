@@ -173,7 +173,7 @@ export async function executeImportItemAction(
             timing,
         });
         logger(`executeImportItemAction: created ${result.library_id}-${result.zotero_key}`, 1);
-        return respond({ success: true, result_data: result });
+        return await respond({ success: true, result_data: result });
     } catch (error: any) {
         if (error instanceof TimeoutError) throw error;
         logger(`executeImportItemAction: failed: ${error?.message ?? error}`, 1);

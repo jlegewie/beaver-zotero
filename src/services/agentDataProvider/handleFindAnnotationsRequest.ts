@@ -427,7 +427,7 @@ async function buildParentInfo(
 
         let title = '';
         try {
-            title = (parent.getField('title') as string) || '';
+            title = (parent.getField('title', false, true) as string) || '';
         } catch {
             title = parent.getDisplayTitle?.() || '';
         }
@@ -478,19 +478,8 @@ async function serializeAnnotationPage(
     };
 }
 
-async function queryAnnotationIDsFromDB(options: {
-    libraryID: number;
-    colorPaletteName: string | null;
-    annotationType: string | null;
-    author: string | null;
-    attachmentScopeItemID: number | null;
-    sortBy: string;
-    sortOrder: string;
-    limit: number;
-    offset: number;
-    capBareScan: boolean;
-}): Promise<{ ids: number[]; totalCount: number; note: string | null; invalidAnnotationType: boolean }> {
-    const where = [
+function annotationScope(): string[] {
+    return [
         'I.libraryID = ?',
         `I.itemID NOT IN (
             SELECT itemID FROM deletedItems
@@ -503,6 +492,71 @@ async function queryAnnotationIDsFromDB(options: {
                 )
         )`,
     ];
+}
+
+async function searchAnnotationIDs(libraryID: number, request: WSFindAnnotationsRequest): Promise<number[]> {
+    const text = cleanString(request.text_contains);
+    const comment = cleanString(request.comment_contains);
+    const tag = cleanString(request.tag);
+    // Both search paths use SQLite date modifiers, which do not support weeks.
+    const modified = cleanString(request.modified_in_last)?.replace(
+        /^(\d+)\s+weeks?$/i, (_, amount) => `${Number(amount) * 7} days`,
+    );
+
+    // Zotero 7 (Gecko 115) maps annotation hits to their parent attachments.
+    // Match the same row for every filter so siblings cannot satisfy each other.
+    if (Zotero.platformMajorVersion === 115) {
+        const where = annotationScope();
+        const params: (number | string)[] = [libraryID];
+        if (text) {
+            where.push("IA.text LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(text)}%`);
+        }
+        if (comment) {
+            where.push("IA.comment LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(comment)}%`);
+        }
+        if (tag) {
+            where.push('IA.itemID IN (SELECT itemID FROM itemTags JOIN tags USING (tagID) WHERE name = ?)');
+            params.push(tag);
+        }
+        if (modified) {
+            where.push("DATE(I.dateModified, 'localtime') > DATE('now', 'localtime', ?)");
+            params.push(`-${modified}`);
+        }
+        const ids: number[] = [];
+        await Zotero.DB.queryAsync(
+            `SELECT IA.itemID FROM itemAnnotations IA JOIN items I ON I.itemID = IA.itemID
+             WHERE ${where.join(' AND ')}`,
+            params,
+            { onRow: (row: any) => { ids.push(row.getResultByIndex(0)); } },
+        );
+        return ids;
+    }
+
+    const search = new Zotero.Search() as unknown as ZoteroSearchWritable;
+    search.libraryID = libraryID;
+    search.addCondition('itemType', 'is', 'annotation');
+    if (text) search.addCondition('annotationText', 'contains', text);
+    if (comment) search.addCondition('annotationComment', 'contains', comment);
+    if (tag) search.addCondition('tag', 'is', tag);
+    if (modified) search.addCondition('dateModified', 'isInTheLast', modified);
+    return search.search();
+}
+
+async function queryAnnotationIDsFromDB(options: {
+    libraryID: number;
+    colorPaletteName: string | null;
+    annotationType: string | null;
+    author: string | null;
+    attachmentScopeItemID: number | null;
+    sortBy: string;
+    sortOrder: string;
+    limit: number;
+    offset: number;
+    capBareScan: boolean;
+}): Promise<{ ids: number[]; totalCount: number; note: string | null; invalidAnnotationType: boolean }> {
+    const where = annotationScope();
     const params: any[] = [options.libraryID];
 
     if (options.annotationType) {
@@ -723,26 +777,10 @@ export async function handleFindAnnotationsRequest(
                 return invalidResponse(request, `Unknown annotation type: ${annotationType}`, 'invalid_annotation_type');
             }
             const page = await loadAnnotationItems(dbResult.ids);
-            return serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
+            return await serializeAnnotationPage(request, page, dbResult.totalCount, dbResult.note);
         }
 
-        const search = new Zotero.Search() as unknown as ZoteroSearchWritable;
-        search.libraryID = library.libraryID;
-        search.addCondition('itemType', 'is', 'annotation');
-        if (cleanString(request.text_contains)) {
-            search.addCondition('annotationText', 'contains', cleanString(request.text_contains)!);
-        }
-        if (cleanString(request.comment_contains)) {
-            search.addCondition('annotationComment', 'contains', cleanString(request.comment_contains)!);
-        }
-        if (cleanString(request.tag)) {
-            search.addCondition('tag', 'is', cleanString(request.tag)!);
-        }
-        if (modifiedInLast) {
-            search.addCondition('dateModified', 'isInTheLast', modifiedInLast);
-        }
-
-        let annotationIDs = await search.search();
+        let annotationIDs = await searchAnnotationIDs(library.libraryID, request);
 
         if (collection) {
             const allowed = await getCollectionAnnotationIDs(collection, request.recursive !== false);
@@ -773,7 +811,7 @@ export async function handleFindAnnotationsRequest(
         const note: string | null = null;
         const totalCount = candidates.length;
         const page = candidates.slice(offset, offset + limit);
-        return serializeAnnotationPage(request, page, totalCount, note);
+        return await serializeAnnotationPage(request, page, totalCount, note);
     } catch (error: any) {
         logger(`handleFindAnnotationsRequest: Failed: ${error}`, 1);
         return invalidResponse(

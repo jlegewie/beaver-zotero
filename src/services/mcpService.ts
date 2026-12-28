@@ -1,16 +1,7 @@
 import { validateInput } from './mcpInputValidation';
 import { registerEndpoint } from "./localEndpoints/registration";
-/**
- * MCP (Model Context Protocol) Service
- *
- * Implements MCP's Streamable HTTP transport on Zotero's built-in HTTP server
- * at /beaver/mcp. Handles JSON-RPC 2.0 messages for initialize, tools/list,
- * and tools/call methods.
- *
- * This file lives in the esbuild bundle but is imported by the webpack bundle
- * (via useMcpServer hook). Use `Zotero.Beaver?.xxx` instead of `addon.xxx`.
- */
-
+import { cachePolicy, checkProtocol, complete, discovery, header, handshakes, legacyVersions, prefix, serverInfo, supported } from './localEndpoints/mcp/protocol';
+import { countCall } from './localEndpoints/mcp/usage';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 // =============================================================================
@@ -58,16 +49,9 @@ interface ZoteroRequestData {
     data: any;
 }
 
-// MCP protocol version with widest client support
-const MCP_PROTOCOL_VERSION = '2024-11-05';
-
-// =============================================================================
-// MCP Service
-// =============================================================================
-
 export class MCPService {
     private tools: Map<string, McpToolEntry> = new Map();
-    private registered = false;
+    constructor(private readonly bridgePath?: string) {}
     private authCheck: (() => boolean) | null = null;
 
     /**
@@ -121,8 +105,9 @@ export class MCPService {
             },
         };
 
-        this.releaseEndpoint = registerEndpoint('/beaver/mcp', Endpoint);
-        this.registered = true;
+        const release = registerEndpoint('/beaver/mcp', Endpoint, { finishInFlight: true });
+        const bridge = this.bridgePath && registerEndpoint(this.bridgePath, Endpoint, { finishInFlight: true });
+        this.releaseEndpoint = () => { release(); if (bridge) bridge(); };
         logger(`MCPService: Registered /beaver/mcp endpoint with ${this.tools.size} tools`, 3);
         return true;
     }
@@ -133,7 +118,6 @@ export class MCPService {
     unregister(): void {
         this.releaseEndpoint?.();
         this.releaseEndpoint = undefined;
-        this.registered = false;
     }
 
     // =========================================================================
@@ -152,139 +136,85 @@ export class MCPService {
             return this.jsonRpcError(null, -32700, 'Parse error');
         }
 
-        if (body.jsonrpc !== '2.0' || !body.method) {
-            return this.jsonRpcError(body.id ?? null, -32600, 'Invalid Request');
-        }
 
-        // Notification (no id) → acknowledge with 202
-        if (body.id === undefined || body.id === null) {
-            return [202, 'application/json', ''];
+        const headers = requestData.headers;
+        const origin = header(headers, 'Origin');
+        if (origin !== undefined && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin)) {
+            return this.jsonRpcError(null, -32600, 'Invalid origin', 403);
         }
-
+        if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string' || !body.method ||
+            (body.id != null && typeof body.id !== 'string' && !Number.isSafeInteger(body.id))) {
+            return this.jsonRpcError(null, -32600, 'Invalid Request');
+        }
         try {
-            const result = await this.dispatch(body);
-            return this.jsonRpcSuccess(body.id, result);
+            const modern = checkProtocol(body.method, body.params, headers);
+            if (body.id == null) return [202, 'application/json', ''];
+            const result = await this.dispatch(body, modern, headers);
+            return this.jsonRpcSuccess(body.id, modern ? { ...complete, ...result } : result);
         } catch (err: any) {
-            const message = err instanceof Error ? err.message : String(err);
-            logger(`MCPService: Error handling ${body.method}: ${message}`, 1);
-            return this.jsonRpcError(body.id, -32603, message);
+            const code = Number.isInteger(err?.code) ? err.code : -32603;
+            return this.jsonRpcError(body.id ?? null, code, err?.message ?? String(err), err?.status ?? 200, err?.data);
         }
     }
 
-    private async dispatch(request: JsonRpcRequest): Promise<any> {
-        switch (request.method) {
-            case 'initialize':
-                return this.handleInitialize();
-
+    private async dispatch({ method, params }: JsonRpcRequest, modern: boolean, headers: Headers): Promise<any> {
+        switch (method) {
+            case 'initialize': {
+                if (modern) break;
+                const requested = params?.protocolVersion ?? '2024-11-05';
+                const protocolVersion = Object.hasOwn(handshakes, requested) ? handshakes[requested] : legacyVersions[0];
+                return { ...discovery, serverInfo, protocolVersion };
+            }
+            case 'server/discover':
+                return { ...discovery, supportedVersions: supported, ...cachePolicy };
             case 'tools/list':
-                return this.handleToolsList();
-
+                return { ...this.listTools(), ...(modern && cachePolicy) };
             case 'tools/call':
-                return this.handleToolsCall(request.params);
-
-            // ping
+                return this.handleToolsCall(params, params?._meta?.[prefix + 'clientInfo']?.name ?? header(headers, 'X-Beaver-Client'));
             case 'ping':
                 return {};
-
-            default:
-                throw Object.assign(
-                    new Error(`Method not found: ${request.method}`),
-                    { code: -32601 },
-                );
         }
+        throw Object.assign(new Error('Method not found'), { code: -32601, status: modern ? 404 : 200 });
     }
 
-    // =========================================================================
-    // MCP method handlers
-    // =========================================================================
-
-    private handleInitialize() {
-        return {
-            protocolVersion: MCP_PROTOCOL_VERSION,
-            capabilities: {
-                tools: {},
-            },
-            serverInfo: {
-                name: 'beaver-zotero',
-                version: '1.0.0',
-            },
-            instructions:
-                "You have access to the user's Zotero reference library through Beaver. " +
-                'Use these tools when the user\'s task would benefit from their collected academic sources: ' +
-                'literature reviews, research questions, finding references, reading papers, ' +
-                'or any question where scholarly sources add value.\n\n' +
-                '## Tool Strategy\n' +
-                "- Search the user's library before concluding sources are unavailable.\n" +
-                '- For exploratory discovery, use `search_by_topic`. For known references (author, title, journal), use `search_by_metadata`.\n' +
-                "- Use `read_attachment` to verify claims about a paper's findings or methods — don't rely on metadata alone for substantive claims.\n" +
-                '- Paginate (via `offset`) only when current results are insufficient.\n\n' +
-                '## Citations\n' +
-                'Always cite Zotero sources that inform your response. Adapt format to the output context:\n' +
-                '- **Plain text**: Author-year — e.g., (Smith 2004).\n' +
-                '- **Markdown**: Use the `zotero_uri` from results — e.g., [Smith 2004](zotero://select/library/items/KEY).\n' +
-                '- **LaTeX**: Use the `citation_key` if available — e.g., \\cite{smith2004}.\n' +
-                'Only cite items actually returned by the tools. Never fabricate citations.',
-        };
+    listTools() {
+        return { tools: Array.from(this.tools.values(), entry => entry.definition) };
     }
 
-    private handleToolsList() {
-        const tools = Array.from(this.tools.values()).map(({ definition }) => ({
-            name: definition.name,
-            description: definition.description,
-            inputSchema: definition.inputSchema,
-            ...(definition.annotations ? { annotations: definition.annotations } : {}),
-        }));
-        return { tools };
-    }
-
-    private async handleToolsCall(params: any) {
-        // Check authentication before executing any tool
+    private async handleToolsCall(params: any, client: unknown) {
+        const name = params?.name;
+        const entry = this.tools.get(name);
+        const tool = entry ? name : 'unknown';
         if (this.authCheck && !this.authCheck()) {
-            return {
-                content: [{
-                    type: 'text',
-                    text: 'Error: User is not logged into Beaver. Please open Zotero and sign in to Beaver before using this tool.',
-                }],
-                isError: true,
-            };
+            countCall(tool, client, 'signed_out');
+            throw Object.assign(new Error('Signed out of Beaver. Open Zotero and sign in to Beaver.'), { code: -33001 });
         }
-
-        if (!params?.name) {
-            throw new Error('Missing tool name');
-        }
-
-        const entry = this.tools.get(params.name);
         if (!entry) {
-            throw new Error(`Unknown tool: ${params.name}`);
+            countCall(tool, client, 'invalid');
+            throw Object.assign(new Error(name ? 'Unknown tool' : 'Missing tool name'), { code: -32602 });
         }
-
         const args = Object.prototype.hasOwnProperty.call(params, 'arguments') ? params.arguments : {};
         try {
             validateInput(args, entry.definition.inputSchema);
         } catch (error) {
-            return { content: [{ type: 'text', text: `Invalid arguments for ${params.name}: ${String(error)}` }], isError: true };
+            countCall(tool, client, 'invalid');
+            return { content: [{ type: 'text', text: `Invalid arguments for ${name}: ${String(error)}` }], isError: true };
         }
-        const result = await entry.handler(args);
-
-        // MCP tools/call must return { content: [...] }
-        if (typeof result === 'string') {
-            return { content: [{ type: 'text', text: result }] };
+        try {
+            const result = await entry.handler(args);
+            const partial = result?.total_failed > 0 && result?.total_created > 0;
+            const failed = result?.isError || result?.total_failed > 0;
+            const response = Array.isArray(result?.content) ? result : {
+                content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result, compactField) }],
+                ...(failed && { isError: true }),
+            };
+            countCall(tool, client, partial ? 'partial' : failed ? 'error' : 'success');
+            return response;
+        } catch (error) {
+            countCall(tool, client, 'error');
+            throw error;
         }
-
-        // If handler already returned MCP-shaped content, pass through
-        if (result && Array.isArray(result.content)) {
-            return result;
-        }
-
-        // Default: JSON-serialize the result
-        return {
-            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        };
     }
-
-    // =========================================================================
-    // JSON-RPC helpers
-    // =========================================================================
 
     private jsonRpcSuccess(
         id: string | number | null,
@@ -298,12 +228,23 @@ export class MCPService {
         id: string | number | null,
         code: number,
         message: string,
+        status = 200,
+        data?: unknown,
     ): [number, string, string] {
         const response: JsonRpcResponse = {
             jsonrpc: '2.0',
             id,
-            error: { code, message },
+            error: { code, message, data },
         };
-        return [200, 'application/json', JSON.stringify(response)];
+        return [status, 'application/json', JSON.stringify(response)];
     }
+}
+
+// Preserve empty result sets, requested relationships, pagination sentinels,
+// and geometry. Drop missing optional metadata, never zero or false.
+function compactField(key: string, value: unknown) {
+    if (value == null && !['next_offset', 'parent_key', 'collection_key'].includes(key)) return undefined;
+    if (value === '' && key !== 'text' && key !== 'content') return undefined;
+    if (Array.isArray(value) && !value.length && ['creators', 'authors', 'not_found', 'unresolved_collections'].includes(key)) return undefined;
+    return value;
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
+import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { ArrowDownIcon, ArrowUpIcon, CancelIcon, SearchIcon } from '../icons/icons';
 
 export interface FindBarProps {
@@ -68,6 +69,7 @@ const FindBar: React.FC<FindBarProps> = ({
     }, [focusToken]);
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (isImeKeyEvent(event.nativeEvent)) return;
         if (event.key === 'Escape') {
             event.preventDefault();
             onClose();

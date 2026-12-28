@@ -45,7 +45,7 @@ beforeEach(() => {
             getFileBaseNameFromItem: () => 'paper',
             createURLAttachmentFromTemporaryStorageDirectory: save,
         },
-        Items: { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(parent), getAsync: vi.fn() },
+        Items: { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(parent), getAsync: vi.fn(), loadDataTypes: vi.fn(async () => undefined) },
         MIME: { getPrimaryExtension: () => 'pdf' },
         File: { rename: vi.fn().mockResolvedValue('paper.pdf') },
         getString: () => 'Full Text',
@@ -108,7 +108,15 @@ it.each(['scope', 'account', 'deleted', 'cancelled'])('rechecks %s after waiting
 
 it('uses a PDF attached during download instead of saving a duplicate', async () => {
     const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType: 'application/pdf' };
-    parent.getAttachments.mockReturnValue([2]);
+    // As in Zotero: a parent the session has not opened throws until its children are loaded.
+    let childrenLoaded = false;
+    vi.mocked(Zotero.Items.loadDataTypes).mockImplementation(async (_items, types) => {
+        childrenLoaded ||= !!types?.includes('childItems');
+    });
+    parent.getAttachments.mockImplementation(() => {
+        if (!childrenLoaded) throw new Error('UnloadedDataException: childItems');
+        return [2];
+    });
     vi.mocked(Zotero.Items.getAsync).mockResolvedValue(existing as any);
     await expect(fetchPdf()).resolves.toEqual({ attachment: existing });
     expect(save).not.toHaveBeenCalled();

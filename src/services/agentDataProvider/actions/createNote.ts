@@ -726,6 +726,8 @@ async function createNote(
             }
         }
 
+        checkAborted(ctx, 'create_note:commit');
+        assertLibraryNotExcluded(targetLibraryId);
         await ta.track('save_tx_ms', () => zoteroNote.saveTx());
 
         logger(`applyCreateNote: Created note "${title}" with key ${zoteroNote.key} in library ${targetLibraryId}`, 1);

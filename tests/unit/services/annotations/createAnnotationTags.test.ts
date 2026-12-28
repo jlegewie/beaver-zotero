@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@beaver/agent-core/platform/logger", () => ({ logger: vi.fn() }));
 vi.mock("../../../../src/services/agentDataProvider/utils", () => ({
   getAttachmentFileStatus: vi.fn(),
-  isLibrarySearchable: vi.fn(() => true),
+  checkLibraryExcluded: vi.fn(() => null),
 }));
 
+import { checkLibraryExcluded } from "../../../../src/services/agentDataProvider/utils";
 import {
   createHighlightAnnotation,
   createNoteAnnotation,
@@ -96,6 +97,27 @@ describe("createAnnotation tag application", () => {
     expect(constructedItems[0].tags).toEqual(["methods", "important"]);
     expect(constructedItems[0].tagsAtSave).toEqual(["methods", "important"]);
     expect(constructedItems[0].saveTx).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["file inspection", "parent save"])("rechecks access after %s", async (phase) => {
+    const revoke = () => vi.mocked(checkLibraryExcluded).mockReturnValueOnce({ message: "Library excluded" });
+    const attachment = Object.assign(mockAttachment(), {
+      attachmentContentType: "application/octet-stream",
+      attachmentFilename: "file.pdf",
+      saveTx: vi.fn(async () => { if (phase === "parent save") revoke(); }),
+    });
+    Object.assign(Zotero, {
+      Libraries: { get: () => ({ editable: true }) },
+      File: { getSample: async () => { if (phase === "file inspection") revoke(); return "%PDF-1.4"; } },
+      MIME: { sniffForMIMEType: () => "application/pdf" },
+    });
+    await expect(createHighlightAnnotation(attachment, {
+      pageIndex: 0,
+      boxes: [{ l: 10, t: 20, r: 110, b: 50, coord_origin: CoordOrigin.TOPLEFT }],
+      text: "highlighted text",
+    })).rejects.toThrow("Library excluded");
+    expect(attachment.saveTx).toHaveBeenCalledTimes(phase === "parent save" ? 1 : 0);
+    expect(constructedItems[0].saveTx).not.toHaveBeenCalled();
   });
 
   it("corrects a mislabelled parent PDF before saving the annotation", async () => {

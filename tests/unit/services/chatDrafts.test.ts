@@ -24,6 +24,14 @@ describe('SQLite chat drafts', () => {
         await db.closeDatabase();
     });
 
+    it('reopens a first message with its project and keeps legacy drafts unfiled', async () => {
+        const selected = await drafts.save('a', null, { ...draft('Paper'), projectId: 'reading' });
+        const plain = await drafts.save('a', null, draft('Other'));
+        await open();
+        expect((await drafts.read(selected!))?.projectId).toBe('reading');
+        expect((await drafts.read(plain!))?.projectId).toBeUndefined();
+    });
+
     it('stores one reply per account and chat, and never overwrites another window’s work', async () => {
         const first = await drafts.save('a', 't', draft('First'));
         const other = await drafts.save('b', 't', draft('Other user'));
