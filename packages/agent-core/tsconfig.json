@@ -41,6 +41,7 @@
     "./src/protocol/duplicates.ts",
     "./src/protocol/citationText.ts",
     "./src/protocol/prepareCitation.ts",
+    "./src/protocol/refreshCitations.ts",
     "./src/transport/connectionFailure.ts",
     "./src/extract/document/dom/schema.ts",
     "./src/extract/document/epub/schema.ts",
