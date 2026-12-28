@@ -41,7 +41,7 @@ const HomeActionsTray: React.FC<{ showActions: boolean }> = ({ showActions }) =>
     ] : [];
 
     return (
-        <div className="home-tray is-line home-actions-tray">
+        <div className="home-actions-tray">
             <ProjectPicker />
             {/* Keep the grid inline so the tooltip anchor can shrink even with a cached stylesheet. */}
             {shown && (

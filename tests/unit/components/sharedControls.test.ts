@@ -77,8 +77,7 @@ it('keeps the same two tray items and sizing when the action tooltip appears', (
         expect(style.gridTemplateColumns).toBe('minmax(0, 1fr)');
         expect(parseFloat(style.minWidth)).toBe(0);
         expect(style.maxWidth).toContain('18rem');
-        expect(style.marginTop).toBe('-3px');
-        expect(style.marginBottom).toBe('-3px');
+        expect(style.getPropertyValue('margin-inline-end')).toBe('-6px');
         expect(parseFloat(getComputedStyle(button).minWidth)).toBe(0);
         expect(getComputedStyle(button).maxWidth).toBe('100%');
     };
