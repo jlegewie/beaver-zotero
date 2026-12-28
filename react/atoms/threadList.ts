@@ -39,6 +39,9 @@ export const chatDraftsAtom = atom(get => {
 });
 export const draftThreadIdsAtom = atom(get => new Set(get(chatDraftsAtom).map(record => record.threadId)));
 
+/** Keep the user's choices when they reopen history in this window. */
+export const collapsedHistorySectionsAtom = atom({ Pinned: false, Projects: false, Recent: false });
+
 /** Window-local projections; only the instance repository performs network/cache writes. */
 export const projectsAtom = atom<readonly ProjectSummary[]>([]);
 export const projectsFailedAtom = atom(false);

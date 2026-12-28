@@ -1,6 +1,7 @@
 import React from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { currentThreadIdAtom, currentThreadNameAtom } from '@beaver/agent-core/run-state/atoms';
+import { collapsedHistorySectionsAtom } from '../../atoms/threadList';
 import { isAuthenticatedAtom } from '../../atoms/auth';
 import { toggleWindowNavAtom, windowNavCollapsedAtom } from '../../atoms/windowLayout';
 import { SidebarLeftIcon } from '../icons/icons';
@@ -23,6 +24,7 @@ interface WindowHeaderProps {
  */
 const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat }) => {
     const collapsed = useAtomValue(windowNavCollapsedAtom);
+    const sections = useAtomValue(collapsedHistorySectionsAtom);
     const toggleNav = useSetAtom(toggleWindowNavAtom);
     const threadId = useAtomValue(currentThreadIdAtom);
     // Kept current by the thread projection on every store snapshot, so a
@@ -37,8 +39,7 @@ const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat }) => {
             <div className="beaver-window-header-lead">
                 {showChat && (
                     <>
-                        {/* While the sidebar is hidden, its toggle carries the
-                            state of the other chats; shown, the list does. */}
+                        {/* The toggle carries activity when chat rows can be hidden. */}
                         <ChatActivityButton
                             icon={SidebarLeftIcon}
                             label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
@@ -46,7 +47,7 @@ const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat }) => {
                             onClick={() => toggleNav()}
                             className="scale-14 chat-activity-panel"
                             ariaPressed={!collapsed}
-                            showActivity={collapsed}
+                            showActivity={collapsed || sections.Pinned || sections.Recent}
                         />
                         <div className="beaver-window-header-title-group">
                             <h1 className="beaver-window-header-title" title={title} dir="auto">{title}</h1>
