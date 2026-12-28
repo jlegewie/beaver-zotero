@@ -7634,7 +7634,7 @@
     overflow-y: auto;
     gap: 18px;
     padding: clamp(14px, 4%, 22px);
-    background: var(--fill-primary);
+    background: var(--material-background);
     color: var(--fill-primary);
     border: 1px solid var(--fill-quinary);
     border-radius: 14px;
