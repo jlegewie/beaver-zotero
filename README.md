@@ -78,7 +78,9 @@ Search over **240 million scholarly works** outside your Zotero library. Underst
 
 ### MCP server
 
-Beaver ships an [MCP server](https://www.beaverapp.ai/docs/mcp-server) that exposes your library to MCP‑compatible clients (e.g. Claude Desktop). It includes read tools for searching and reading your library and notes, plus `create_note` an additive write tool that creates new notes without modifying existing data.
+Connect an MCP app to Zotero through [Beaver’s local MCP server](docs/mcp.md). Search by topic or metadata, browse collections and tags, and read documents, notes and annotations. In Beaver Settings → Advanced, enable the server and copy the HTTP or stdio configuration. The stdio bridge can list tools while Zotero is closed. Open Zotero and sign in to use them.
+
+Optional write tools create notes, highlights and sticky notes. Set approval rules in your MCP app. Beaver’s chat approval preferences don’t apply.
 
 ### Your library, your control
 
