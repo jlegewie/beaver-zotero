@@ -258,6 +258,13 @@ describe('handleFindAnnotationsRequest', () => {
         expect(colorSelects[0]).toContain('LIMIT ? OFFSET ?');
     });
 
+    it('passes week windows to native search as SQLite days', async () => {
+        const result = await handleFindAnnotationsRequest({ ...baseRequest, modified_in_last: '2 weeks' });
+        expect(result.error).toBeUndefined();
+        const search = vi.mocked(Zotero.Search).mock.instances[0];
+        expect(search.addCondition).toHaveBeenCalledWith('dateModified', 'isInTheLast', '14 days');
+    });
+
     it('rejects non-palette color names instead of falling back to yellow', async () => {
         const response = await handleFindAnnotationsRequest({
             ...baseRequest,

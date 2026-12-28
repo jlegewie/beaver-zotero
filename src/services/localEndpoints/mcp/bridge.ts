@@ -29,13 +29,13 @@ export async function publishBridge(route: string | null, tools: unknown[]) {
 }
 
 const script = String.raw`#!/usr/bin/env node
-import { createInterface } from 'node:readline';
 import { argv, env } from 'node:process';
 import { request } from 'node:http';
 import { readFile } from 'node:fs/promises';
 
 const prefix = '${prefix}';
 const disabled = 'Beaver MCP is off, the plugin is not loaded, or this is a different Zotero instance. Enable MCP in Beaver settings.';
+const starting = new Error('Zotero may still be starting. If Beaver MCP stays unavailable, check the profile and make sure Beaver and MCP are enabled.');
 const closed = 'Zotero is closed or unreachable. Open Zotero with the configured profile.';
 let client = '';
 let negotiated;
@@ -72,11 +72,17 @@ function post(msg, state) {
                     ((res.statusCode === 200 && reply.result && !reply.error) ||
                      (!('result' in reply) && Number.isInteger(reply.error?.code) && typeof reply.error.message === 'string'))) {
                     resolve(reply);
+                } else if (res.statusCode === 404 && body.trim() === 'No endpoint found') {
+                    // Zotero can start listening before the plugin registers its route.
+                    reject(starting);
                 } else reject(new Error(disabled));
             });
         });
         req.on('error', reject);
-        req.setTimeout(180000, () => req.destroy(new Error('timeout')));
+        // The write deadline starts after the library mutation queue releases.
+        const write = msg.method === 'tools/call' && state.tools.some(tool =>
+            tool.name === msg.params?.name && tool.annotations?.readOnlyHint === false);
+        req.setTimeout(write ? 600000 : 180000, () => req.destroy(new Error('timeout')));
         req.end(JSON.stringify(msg));
     });
 }
@@ -91,7 +97,7 @@ async function send(msg) {
     try {
         return await post(msg, state);
     } catch (error) {
-        if (error.code !== 'ECONNREFUSED') throw error;
+        if (error.code !== 'ECONNREFUSED' && error !== starting) throw error;
         const meta = msg.params?._meta;
         const version = meta?.[prefix + 'protocolVersion'];
         const modern = version !== undefined || msg.method === 'server/discover';
@@ -129,11 +135,21 @@ async function handle(line) {
     } catch (error) {
         reply = { error: msg === undefined ? { code: -32700, message: 'Parse error' } :
             { code: -32000, message: error.message === disabled || error.code === 'ENOENT' ? disabled :
-                error.code === 'ECONNREFUSED' ? closed : 'Zotero connection failed. Check for completed writes before retrying.' } };
+                error === starting ? starting.message : error.code === 'ECONNREFUSED' ? closed : 'Zotero connection failed. Check for completed writes before retrying.' } };
     }
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg?.id ?? null, ...reply }) + '\n');
+    // Some clients also split on Unicode line separators. Escape them on output.
+    const json = JSON.stringify({ jsonrpc: '2.0', id: msg?.id ?? null, ...reply });
+    process.stdout.write(json.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n');
 }
 
-const lines = createInterface({ input: process.stdin, terminal: false });
-lines.on('line', line => { if (line.trim()) void handle(line); });
+// MCP frames end at LF. U+2028 and U+2029 are valid inside JSON strings.
+let pending = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+    const lines = chunk.split('\n');
+    lines[0] = pending + lines[0];
+    pending = lines.pop();
+    for (const line of lines) if (line.trim()) void handle(line);
+});
+process.stdin.on('end', () => { if (pending.trim()) void handle(pending); });
 `;

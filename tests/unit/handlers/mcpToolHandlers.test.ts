@@ -76,7 +76,7 @@ beforeEach(() => {
     zotero.Utilities = { randomString: vi.fn(() => 'test-request-id') };
     zotero.DataDirectory = { dir: '/mock/data' };
     zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
+    zotero.Beaver = { libraryScopeInitialized: true, account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
     zotero.Items = { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(null) };
     zotero.Libraries = { get: vi.fn(() => ({ libraryType: 'user' })) };
 });
@@ -182,7 +182,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
         // Re-setup Zotero globals
         zotero.Utilities = { randomString: vi.fn(() => 'test-request-id') };
         zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
         zotero.Items = { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(null) };
         zotero.Libraries = { get: vi.fn(() => ({ libraryType: 'user' })) };
 
@@ -2322,7 +2321,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             for (const itemCategory of ['regular', 'note', 'attachment', 'standalone_attachment', 'all']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
                 endpoint = setupMcpEndpoint();
 
                 mockHandleListItemsRequest.mockResolvedValue({
@@ -2342,7 +2340,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             for (const sortBy of ['dateAdded', 'dateModified', 'title', 'creator', 'year']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
                 endpoint = setupMcpEndpoint();
 
                 mockHandleListItemsRequest.mockResolvedValue({
@@ -3112,6 +3109,21 @@ describe('MCP libraries and annotations', () => {
         expect(result.pages[0]).toMatchObject({ page: 2, page_label: 'iii' });
         expect(result.pages[0].passages[0]).toEqual({ text: 'Source.', page_label: 'iii', page_locations: [{ page_idx: 1, page_label: 'iii', boxes: [box] }], note_position: { ...note.note_position, page_index: 1 } });
     });
+});
+
+it('keeps discovery available but blocks tool calls until library access is ready', async () => {
+    const endpoint = setupMcpEndpoint();
+    Zotero.Beaver.libraryScopeInitialized = false;
+    Zotero.Beaver.searchableLibraryIds = [];
+    expect((await listTools(endpoint)).tools.length).toBeGreaterThan(0);
+    mockHandleListItemsRequest.mockClear().mockResolvedValueOnce({ items: [], total_count: 0 });
+    const blocked = await callTool(endpoint, 'list_items');
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content[0].text).toContain('Library access is not ready');
+    expect(mockHandleListItemsRequest).not.toHaveBeenCalled();
+    Zotero.Beaver.libraryScopeInitialized = true;
+    expect((await callTool(endpoint, 'list_items')).isError).toBeUndefined();
+    expect(mockHandleListItemsRequest).toHaveBeenCalledOnce();
 });
 
 it('discards an MCP read that completes after library access is revoked', async () => {

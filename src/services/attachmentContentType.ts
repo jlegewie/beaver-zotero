@@ -31,9 +31,8 @@ export async function canUseReaderContentType(item: Zotero.Item): Promise<boolea
  * leading bytes confirm it. Call only from paths that are about to open or
  * annotate the attachment on the user's behalf.
  *
- * This does not check library exclusions. Opening a file the user clicked is
- * allowed in an excluded library, as Zotero applies the same correction there;
- * agent writes must reject excluded libraries before calling this.
+ * Opening a file the user clicked is allowed in an excluded library.
+ * Agent writes supply a guard to recheck access after file inspection.
  *
  * Callers must already hold the library mutation queue when one applies.
  *
@@ -41,13 +40,14 @@ export async function canUseReaderContentType(item: Zotero.Item): Promise<boolea
  *   Zotero can open, false when the library is read-only or the file could
  *   not confirm the type.
  */
-export async function ensureReaderContentType(item: Zotero.Item): Promise<boolean> {
+export async function ensureReaderContentType(item: Zotero.Item, assertWritable?: (libraryID: number) => void): Promise<boolean> {
     const canonical = canonicalContentTypeCorrection(item);
     if (canonical === null) return true;
     const library = Zotero.Libraries.get(item.libraryID);
     if (!library || !library.editable) return false;
     if (!await fileConfirmsContentType(item, canonical)) return false;
     logger(`attachmentContentType: correcting ${item.libraryKey} from '${item.attachmentContentType}' to '${canonical}'`, 3);
+    assertWritable?.(item.libraryID);
     item.attachmentContentType = canonical;
     await item.saveTx();
     return true;
