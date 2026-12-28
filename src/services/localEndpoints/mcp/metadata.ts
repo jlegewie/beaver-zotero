@@ -4,7 +4,7 @@ import { UNRESOLVED_LIBRARY_ID } from '../../../utils/libraryIdentity';
 import { getCitationKeyFromItem, getZoteroSelectURI } from '../../../utils/zoteroUtils';
 import { mcpAnnotation } from './libraryAnnotationTools';
 import { generateRequestId, mcpError } from './utils';
-import { parseItemId, getMcpAttachmentStatus, getMcpAttachmentStatusReason, getMcpAttachmentId } from './attachments';
+import { tableRow, parseItemId, getMcpAttachmentStatus, getMcpAttachmentStatusReason, getMcpAttachmentId } from './attachments';
 
 export async function handleGetItemDetails(args: any): Promise<any> {
     const itemIds: string[] = args.item_ids;
@@ -54,10 +54,12 @@ export async function handleGetItemDetails(args: any): Promise<any> {
         }
 
         // Apply the same explanation to a directly requested attachment.
-        if ((item as any).is_table || item.result_type === 'attachment' || item.itemType === 'attachment') (item as any).status_reason = getMcpAttachmentStatusReason(item);
+        if ((item as any).is_table) return { ...tableRow(item.item_id, item.title), zotero_uri: item.zotero_uri };
+        if (item.result_type === 'attachment' || item.itemType === 'attachment') (item as any).status_reason = getMcpAttachmentStatusReason(item);
 
         if (item.attachments && Array.isArray(item.attachments)) {
             item.attachments = item.attachments.map((a: any) => {
+                if (a.is_table) return tableRow(getMcpAttachmentId(a), a.title);
                 return {
                     attachment_id: getMcpAttachmentId(a),
                     filename: a.filename || null,

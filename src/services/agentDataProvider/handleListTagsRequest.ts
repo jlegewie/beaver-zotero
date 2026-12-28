@@ -1,3 +1,4 @@
+import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
 /**
  * Agent Data Provider
  * 
@@ -59,7 +60,8 @@ function likeContainsPattern(query: string): string {
  * Lists tags in a library.
  */
 export async function handleListTagsRequest(
-    request: WSListTagsRequest
+    request: WSListTagsRequest,
+    tableCounts?: Map<string, number>,
 ): Promise<WSListTagsResponse> {
     logger(`handleListTagsRequest: library=${request.library_id}, collection=${request.collection_key}, name_query=${request.name_query ?? ''}, tag_type=${request.tag_type ?? 'all'}`, 1);
     
@@ -126,6 +128,7 @@ export async function handleListTagsRequest(
             const annotationCount = (row.getResultByIndex(4) as number) || 0;
             const hasManual = ((row.getResultByIndex(5) as number) || 0) > 0;
 
+            if (tableCounts) tableCounts.set(name, (tableCounts.get(name) ?? 0) + Number(row.getResultByIndex(6)));
             const existing = tagMap.get(name);
             if (existing) {
                 existing.itemCount += itemCount;
@@ -146,7 +149,8 @@ export async function handleListTagsRequest(
                 SUM(CASE WHEN IA.itemID IS NOT NULL THEN 1 ELSE 0 END) AS attachmentCount,
                 SUM(CASE WHEN INo.itemID IS NOT NULL THEN 1 ELSE 0 END) AS noteCount,
                 SUM(CASE WHEN IAn.itemID IS NOT NULL THEN 1 ELSE 0 END) AS annotationCount,
-                MAX(CASE WHEN IT.type = 0 THEN 1 ELSE 0 END) AS hasManual`;
+                MAX(CASE WHEN IT.type = 0 THEN 1 ELSE 0 END) AS hasManual
+                ${tableCounts ? `, SUM(CASE WHEN ${tableAttachmentSql('IA')} THEN 1 ELSE 0 END)` : ''}`;
 
         const COUNT_JOINS = `
                 LEFT JOIN itemAttachments IA ON I.itemID = IA.itemID

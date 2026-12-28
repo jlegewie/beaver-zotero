@@ -32,6 +32,13 @@ export function registerMcpServer(writeToolsEnabled: boolean) {
             if (!current()) return mcpError('MCP access unavailable');
             let result;
             try {
+                const qualify = (id: string) => /^[A-Z0-9]{8}$/.test(id) ? 'u-' + id : id;
+                for (const field of ['item_id', 'attachment_id', 'note_id', 'parent_id']) {
+                    if (args[field]) args[field] = qualify(args[field]);
+                }
+                for (const field of ['item_ids', 'attachment_ids']) {
+                    if (args[field]) args[field] = args[field].map(qualify);
+                }
                 result = await handler(args);
             } catch {
                 if (!current()) return mcpError('MCP access changed');

@@ -1,3 +1,6 @@
+import { extract, isTable } from './documents';
+import { tableHint } from './attachments';
+import { sentenceResolver } from './passages';
 import { captureInstanceOperation } from '../operation';
 import type { WSFindAnnotationsRequest } from '@beaver/agent-core/protocol/agentProtocol';
 import {
@@ -28,6 +31,7 @@ export async function handleListLibraries(): Promise<any> {
 
 export async function handleFindAnnotations(args: any = {}): Promise<any> {
     try {
+        if (args.attachment_id && await isTable(args.attachment_id)) return mcpError(tableHint(args.attachment_id));
         const { library, ...filters } = args;
         const request: WSFindAnnotationsRequest = {
             ...filters, event: 'find_annotations_request', request_id: generateRequestId(), library_id: library,
@@ -67,19 +71,41 @@ async function createAnnotations(args: any, highlight: boolean): Promise<any> {
             }
         }
         const actionType = highlight ? 'create_highlight_annotations' : 'create_note_annotations';
+        if (await isTable(args.attachment_id)) return mcpError(tableHint(args.attachment_id));
+        const failed: { index: number; error: string }[] = [];
+        let resolve;
+        if (args.items.some((item: any) => item.loc)) {
+            const read = await extract(args.attachment_id, true, 'annotate');
+            if (read.ref.library_id !== ref.library_id || read.ref.zotero_key !== ref.zotero_key) {
+                return mcpError('Use the exact attachment_id from read_attachment.');
+            }
+            resolve = sentenceResolver(read.result, !read.verified);
+        }
+        const items = [];
+        for (const [index, item] of args.items.entries()) {
+            try {
+                if (item.loc && (item.reading_order_offset != null || item.page_locations || item.note_position || item.section_href || item.section_ordinal || item.anchor_id)) {
+                    throw new Error('Use loc alone without another location.');
+                }
+                const resolved = item.loc ? resolve!(item, highlight)
+                    : { ...item, loc_raw: '', loc: { kind: 'unknown', value: '', raw: '' } };
+                if (highlight && !resolved.text) throw new Error('Supply loc or exact text for a highlight.');
+                items.push({ ...resolved, index, client_item_id: String(index), title: '', color: item.color ?? 'yellow' });
+            } catch (error) {
+                failed.push({ index, error: mcpError(error).content[0].text });
+            }
+        }
+        if (!items.length) return { failed, total_created: 0, total_failed: failed.length };
         const data = {
-            requested_ref: ref, resolved_ref: ref, tags: args.tags,
+            requested_ref: ref, resolved_ref: ref, tags: args.tags, items,
             ...(highlight && args.style === 'underline' ? { style: 'underline' } : {}),
-            items: args.items.map((item: any, index: number) => ({
-                ...item, index, client_item_id: String(index), title: '', loc_raw: '',
-                loc: { kind: 'unknown', value: '', raw: '' }, color: item.color ?? 'yellow',
-            })),
         };
         const validate = highlight ? validateCreateHighlightAnnotationsAction : validateCreateNoteAnnotationsAction;
         const validation = await validate({ event: 'agent_action_validate', request_id: generateRequestId(), action_type: actionType, action_data: data });
         if (!validation.valid) return mcpError(validation.error ?? 'Annotation validation failed.');
         const kind = validation.current_value?.content_kind;
-        for (const [index, item] of args.items.entries()) {
+        for (const item of items) {
+            const index = item.index;
             if (kind === 'pdf' && !(highlight ? item.page_locations : item.note_position)) {
                 throw new Error(`items[${index}] requires ${highlight ? 'page_locations' : 'note_position'} for a PDF. Read with include_annotation_locations=true first.`);
             }
@@ -103,7 +129,10 @@ async function createAnnotations(args: any, highlight: boolean): Promise<any> {
                     (key !== 'loc_raw' || value !== '') && (key !== 'page_label' || kind !== 'pdf'))), annotation_id: modelObjectIdFromReference(annotation),
                 zotero_uri: getZoteroSelectURI(annotation.library_id, annotation.zotero_key),
             })),
-            failed: (result.failed ?? []).map((failure: any) => Object.fromEntries(Object.entries(failure).filter(([key, value]) => key !== 'loc_raw' || value !== ''))), total_created: result.total_created ?? 0, total_failed: result.total_failed ?? 0,
+            failed: failed.concat((result.failed ?? []).map((failure: any) =>
+                Object.fromEntries(Object.entries(failure).filter(([key, value]) => key !== 'loc_raw' || value !== '')))),
+            total_created: result.total_created ?? 0,
+            total_failed: failed.length + (result.total_failed ?? 0),
         };
     } catch (error) {
         if (!saved) return mcpError(error);

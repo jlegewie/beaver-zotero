@@ -10,10 +10,9 @@ export const prefix = 'io.modelcontextprotocol/';
 export const serverInfo = { name: 'beaver-zotero', version: '1.0.0' };
 export const discovery = {
     capabilities: { tools: {} },
-    instructions: "Use Beaver to search the user's Zotero reference library for research questions, reviews and citations. " +
-        'Explore with search_by_topic or find known papers with search_by_metadata. Browse collections and tags with list_collections and list_tags to narrow searches. ' +
-        'Verify claims with read_attachment. Follow pagination only when needed.\n' +
-        'Citations: cite only returned sources. Use author and year, link to zotero_uri in Markdown and use citation_key in LaTeX.',
+    instructions: 'Search the user’s Zotero reference library. Use get_context for what is open or selected. Find papers by topic with search_by_topic or by author, title or journal with search_by_metadata. Browse collections and tags via list_items. Filter records or search note text with search_by_conditions. Review duplicates with find_duplicates. ' +
+        'Find highlights and comments with find_annotations. Search inside known files with find_in_attachments, read text with read_attachment and see pages with view_attachment. Use read_note for notes and read_table for Beaver tables. ' +
+        'Use returned IDs (u-KEY or g123-KEY, bare keys mean My Library). Use list_libraries for library refs. Citations should use only returned sources with author, year and a Markdown link to zotero_uri, or citation_key in LaTeX. Never guess sentence IDs. Writes take effect immediately after client approval.',
 };
 export const cachePolicy = { ttlMs: 0, cacheScope: 'private' };
 export const complete = { resultType: 'complete', _meta: { [prefix + 'serverInfo']: serverInfo } };

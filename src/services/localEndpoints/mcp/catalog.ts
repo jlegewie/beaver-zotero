@@ -1,10 +1,14 @@
+import { handleFindDuplicates, handleGetContext, handleReadTable } from './libraryReads';
+import { handleViewAttachment } from './documents';
+import { handleFindInAttachments } from './findInAttachments';
 import { handleCreateHighlightAnnotations, handleCreateNoteAnnotations, handleFindAnnotations, handleListLibraries } from './libraryAnnotationTools';
 import { handleSearchByTopic, handleSearchByMetadata } from './search';
 import { handleReadNote, handleCreateNote } from './notes';
 import { handleReadAttachment } from './readAttachment';
-import { handleListCollections, handleListTags, handleListItems } from './listing';
+import { handleConditions, handleListCollections, handleListTags, handleListItems } from './listing';
 import { handleGetItemDetails } from './metadata';
 
+const positive = { type: 'integer', minimum: 1 };
 const readHints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const writeHints = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const colors = ['yellow', 'red', 'green', 'blue', 'purple', 'magenta', 'orange', 'gray'];
@@ -67,10 +71,7 @@ function creationTool(highlight: boolean) {
         name: highlight ? 'create_highlight_annotations' : 'create_note_annotations',
         annotations: { title: highlight ? 'Create Highlight Annotations' : 'Create Note Annotations', ...writeHints },
         description: `Create a batch of ${highlight ? 'highlights' : 'sticky-note annotations (not standalone Zotero notes)'} on one local PDF, EPUB, or HTML snapshot attachment. ` +
-            'For PDFs, copy exact page_locations or note_position from read_attachment with include_annotation_locations=true; never guess coordinates. ' +
-            'The same read option returns EPUB section and text/anchor locators; snapshots use text or anchor_id. ' +
-            'Writes immediately after validation; the MCP client handles approval. Returns created annotation IDs and per-item failures. ' +
-            'A highlight covers at most two consecutive pages and is always one annotation. Retrying successful items creates duplicates; retry only failed items.',
+            'Use loc from find_in_attachments or read_attachment, e.g. s5.6 or s5.6-s5.9. Highlights span at most two consecutive pages. Retry only failed items.',
         inputSchema: {
             type: 'object', additionalProperties: false, required: ['attachment_id', 'items'],
             properties: {
@@ -80,9 +81,9 @@ function creationTool(highlight: boolean) {
                 items: {
                     type: 'array', minItems: 1, maxItems: 50,
                     items: {
-                        type: 'object', additionalProperties: false, required: [highlight ? 'text' : 'comment'],
+                        type: 'object', additionalProperties: false, required: highlight ? [] : ['comment'],
                         properties: {
-                            text: { ...string, description: 'Exact source passage. Required for highlights; optional anchor for notes.' },
+                            loc: string, text: string,
                             comment: { type: 'string', ...(highlight ? {} : { minLength: 1 }) },
                             color: { type: 'string', enum: colors, default: 'yellow' },
                             page_label: string,
@@ -107,12 +108,7 @@ const SEARCH_BY_TOPIC_TOOL = {
         title: 'Search Library by Topic',
         ...readHints,
     },
-    description:
-        "Search the user's Zotero reference library by research topic using semantic similarity. " +
-        'Returns papers whose content is conceptually related to the query, ranked by relevance. ' +
-        'Use this to explore what the user has collected on a subject, build literature reviews, or find relevant background reading. ' +
-        'Each result includes an item ID and attachment IDs that can be used with `read_attachment` to read full-text content. ' +
-        'Only attachments with `status: "available"` can be read.',
+    description: 'Explore papers by topic using semantic similarity. For known papers use search_by_metadata.',
     inputSchema: {
         type: 'object' as const,
         properties: {
@@ -176,13 +172,7 @@ const SEARCH_BY_METADATA_TOOL = {
         title: 'Search Library by Metadata',
         ...readHints,
     },
-    description:
-        "Search the user's Zotero reference library by bibliographic metadata: author name, title keywords, " +
-        'or publication/journal name. At least one search field must be provided. Use this when you know specific ' +
-        'details about the paper(s) you\'re looking for, such as an author name or title fragment. ' +
-        'For conceptual/topic-based discovery, use `search_by_topic` instead. ' +
-        'Each result includes attachment IDs that can be used with `read_attachment` to read full-text content. ' +
-        'Only attachments with `status: "available"` can be read.',
+    description: 'Find known papers by author, title or publication. For record filters use search_by_conditions.',
     inputSchema: {
         type: 'object' as const,
         properties: {
@@ -247,15 +237,7 @@ const READ_ATTACHMENT_TOOL = {
         title: 'Read Attachment',
         ...readHints,
     },
-    description:
-        "Read the text content of a PDF, EPUB or HTML snapshot from the user's Zotero library. " +
-        'Extracts and returns text from specified pages (or the first 30 if no range is given). ' +
-        'The `attachment_id` must be obtained from another tool: use `search_by_topic` or `search_by_metadata` ' +
-        '(which include attachment IDs in results), or call `get_item_details` with `include_attachments: true`. ' +
-        'For PDFs, “p. N” is the printed label. “PDF p. N”, page arguments and <pageN> tags use 1-based physical pages. ' +
-        'Cite the printed label when supplied, otherwise identify the PDF page. ' +
-        'For long documents, read progressively by specifying page ranges. EPUBs use physical or synthetic extraction pages. ' +
-        'Use attachments with `status: "available"`.',
+    description: 'Read PDF, EPUB, HTML snapshot or text/Markdown. Use start_line/end_line for text. EPUBs use physical or synthetic extraction pages. “p. N” is the printed label. “PDF p. N”, page arguments and <pageN> tags use 1-based physical pages. Follow next_page or next_line. Request include_sentence_ids to cite or annotate.',
     inputSchema: {
         type: 'object' as const,
         properties: {
@@ -264,6 +246,8 @@ const READ_ATTACHMENT_TOOL = {
                 description:
                     'The attachment ID as returned by other tools, in the form `<library>-<zotero_key>` (e.g., "u-ABC12345"; legacy numeric ids like "1-ABC12345" are also accepted). Obtain this from search results.',
             },
+            max_chars: { type: 'integer', minimum: 1, default: 40000 },
+            start_line: positive, end_line: positive, include_sentence_ids: { type: 'boolean' },
             include_annotation_locations: {
                 type: 'boolean', default: false,
                 description: 'Return structured passages with exact annotation locators: PDF page_locations and note_position, or EPUB/snapshot text and section/anchor identifiers.',
@@ -319,13 +303,7 @@ const CREATE_NOTE_TOOL = {
         title: 'Create Zotero Note',
         ...writeHints,
     },
-    description:
-        "Create a Zotero note from markdown in the user's library. " +
-        'Content supports `<citation>` tags: use `<citation id="libraryID-zoteroKey"/>`, optionally with page locators such as `loc="page5"` or `loc="page5-page6"`. ' +
-        'Use the 1-based page numbers from `read_attachment` `<pageN>` tags (physical page index, not printed labels). ' +
-        'Only use citation IDs returned by this session\'s tool results; never construct or guess IDs. ' +
-        'Copy citation tags and their locators verbatim from `read_note` when reusing them; omit `loc` for metadata-only citations. ' +
-        'Do not use legacy citation attributes such as `item_id`, `att_id`, `page`, or `sid`.',
+    description: 'Create a Zotero note from Markdown. Cite a returned attachment with <citation id="u-ABC12345" loc="s5.6-s5.9"/>. Use a sentence ID, range or physical page (page5). Omit loc for metadata.',
     inputSchema: {
         type: 'object' as const,
         properties: {
@@ -511,17 +489,7 @@ const LIST_ITEMS_TOOL = {
         title: 'List Items',
         ...readHints,
     },
-    description:
-        "Browse items in the user's Zotero library, optionally filtered by collection and/or tag. " +
-        'Unlike the search tools, this does not require a query — it simply lists items matching the given filters, ' +
-        'sorted by the specified field. Use this to enumerate what\'s in a specific collection, find recently added items, ' +
-        'or get an overview of items with a particular tag. ' +
-        'Filters are cumulative: specifying both collection and tag returns only items matching both criteria. ' +
-        'By default only regular bibliographic items are returned; use `item_category` to list notes, attachments, ' +
-        'or all supported item types instead. ' +
-        'Note: for regular items this tool returns lightweight metadata without attachment IDs. ' +
-        'To read an item\'s PDF, EPUB or snapshot, first call `get_item_details` with `include_attachments: true` to obtain the attachment ID, ' +
-        'then call `read_attachment`.',
+    description: 'Browse a collection or tag, or list tables. Request include_attachments for child IDs. For missing fields or note text use search_by_conditions.',
     inputSchema: {
         type: 'object' as const,
         properties: {
@@ -537,11 +505,10 @@ const LIST_ITEMS_TOOL = {
                 type: 'string',
                 description: 'Tag to filter items by.',
             },
+            include_attachments: { type: 'boolean' },
             item_category: {
                 type: 'string',
-                enum: ['regular', 'note', 'attachment', 'standalone_attachment', 'all'],
-                description:
-                    'Item type to return: "regular" (bibliographic items), "note", "attachment", "standalone_attachment" (attachments with no parent item, other than Beaver tables), or "all" (regular items, notes, and attachments). Default: "regular".',
+                enum: ['regular', 'note', 'attachment', 'standalone_attachment', 'table', 'all'],
                 default: 'regular',
             },
             recursive: {
@@ -575,8 +542,43 @@ const LIST_ITEMS_TOOL = {
     },
 };
 
+const library = { type: ['string', 'integer'] };
+const paging = { offset: pageIndex, limit: { ...positive, maximum: 100 } };
+
+function readTool(name: string, description: string, properties: Record<string, unknown>, required: string[] = []) {
+    return { name, description, annotations: readHints, inputSchema: { type: 'object', properties, required } };
+}
+
+const conditions = readTool('search_by_conditions',
+    'Advanced Search for missing fields (DOI is ""), dates (dateAdded isInTheLast "30 days"), unfiled (true), and note text (note contains). Literal matches. One join_mode applies to all conditions. Use collection IDs and is/isNot. Defaults to regular items, or notes for note text.',
+    { conditions: { type: 'array', minItems: 1, maxItems: 50, items: {
+        type: 'object', additionalProperties: false, required: ['field','operator'], properties: {
+            field: { type: 'string', enum: ['title','abstractNote','publicationTitle','date','year','creator','author','DOI','ISBN','ISSN','url','tag','collection','itemType','dateAdded','dateModified','note','publisher','place','volume','issue','pages','extra','language','rights','callNumber','series','seriesTitle','unfiled','retracted','publications','filename'] },
+            operator: { type: 'string', enum: ['is','isNot','contains','doesNotContain','isInTheLast','isBefore','isAfter','true'] },
+            value: { type: 'string' },
+        },
+    } }, join_mode: { type: 'string', enum: ['all','any'], default: 'all' },
+    item_category: { type: 'string', enum: ['regular','note','attachment','all'] },
+    library, recursive: { type: 'boolean', default: true }, sort_by: { type: 'string', enum: ['dateAdded','dateModified','title','creator','year','itemType'] },
+    sort_order: { type: 'string', enum: ['asc','desc'] }, ...paging }, ['conditions']);
+const find = readTool('find_in_attachments', 'Rank matching passages in known files by keywords. Returns sentence IDs or text line ranges. Limit per file.',
+    { attachment_ids: { type: 'array', minItems: 1, maxItems: 5, items: string }, query: string, limit: { ...positive, maximum: 20, default: 5 } }, ['attachment_ids','query']);
+const view = readTool('view_attachment', 'See a PDF page, figure, scan or image file. One page by default, up to five consecutive pages.',
+    { attachment_id: string, start_page: positive, end_page: positive }, ['attachment_id']);
+const table = readTool('read_table', 'Read Beaver table rows, answers and citations. Request evidence for quotes. Find tables with list_items item_category="table".',
+    { item_id: string, include_evidence: { type: 'boolean' }, ...paging }, ['item_id']);
+const context = readTool('get_context', 'What is open or selected in Zotero, including reader page, note, table and collections.', {});
+const duplicates = readTool('find_duplicates', 'Review likely duplicate groups, differences and recommended item to keep. Pass snapshot_id with next_offset as offset.',
+    { library, collection: string, snapshot_id: string, offset: pageIndex, limit: { ...positive, maximum: 25, default: 10 } });
+
 // Only the creation group requires the write preference.
 export const catalog = [
+    { group: 'research', def: conditions, handler: handleConditions },
+    { group: 'research', def: find, handler: handleFindInAttachments },
+    { group: 'research', def: view, handler: handleViewAttachment },
+    { group: 'research', def: table, handler: handleReadTable },
+    { group: 'research', def: context, handler: handleGetContext },
+    { group: 'research', def: duplicates, handler: handleFindDuplicates },
     { group: 'research', def: SEARCH_BY_TOPIC_TOOL, handler: handleSearchByTopic },
     { group: 'research', def: SEARCH_BY_METADATA_TOOL, handler: handleSearchByMetadata },
     { group: 'research', def: READ_ATTACHMENT_TOOL, handler: handleReadAttachment },

@@ -1,9 +1,10 @@
+import { isLibrarySearchable } from '../../agentDataProvider/utils';
 import type { AttachmentRowResult, NoteResultItem, RegularListResultItem, WSListCollectionsRequest, WSListCollectionsResponse, WSListItemsRequest, WSListItemsResponse, WSListTagsRequest, WSListTagsResponse, ListItemsCategory } from '@beaver/agent-core/protocol/agentProtocol';
-import { handleListCollectionsRequest, handleListItemsRequest, handleListTagsRequest } from '../../agentDataProvider';
-import { UNRESOLVED_LIBRARY_ID } from '../../../utils/libraryIdentity';
+import { handleZoteroSearchRequest, handleListCollectionsRequest, handleListItemsRequest, handleListTagsRequest } from '../../agentDataProvider';
+import { modelObjectId, UNRESOLVED_LIBRARY_ID } from '../../../utils/libraryIdentity';
 import { getZoteroSelectURI } from '../../../utils/zoteroUtils';
 import { generateRequestId, mcpError } from './utils';
-import { parseItemId, getMcpAttachmentStatus, getMcpAttachmentStatusReason, getMcpAttachmentId } from './attachments';
+import { tableRow, parseItemId, getMcpAttachmentStatus, getMcpAttachmentStatusReason, getMcpAttachmentId } from './attachments';
 
 export async function handleListCollections(args: any): Promise<any> {
     const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
@@ -65,7 +66,8 @@ export async function handleListTags(args: any): Promise<any> {
         offset,
     };
 
-    const response: WSListTagsResponse = await handleListTagsRequest(wsRequest);
+    const counts = new Map<string, number>();
+    const response: WSListTagsResponse = await handleListTagsRequest(wsRequest, counts);
 
     if (response.error) {
         return mcpError(`Failed to list tags: ${response.error}`);
@@ -83,7 +85,8 @@ export async function handleListTags(args: any): Promise<any> {
             const tag: any = {
                 name: t.name,
                 item_count: t.item_count,
-                attachment_count: t.attachment_count ?? 0,
+                attachment_count: (t.attachment_count ?? 0) - (counts.get(t.name) ?? 0),
+                table_count: counts.get(t.name) ?? 0,
                 note_count: t.note_count ?? 0,
                 annotation_count: t.annotation_count ?? 0,
             };
@@ -102,8 +105,8 @@ export async function handleListItems(args: any): Promise<any> {
     const sortBy = validSortFields.includes(args.sort_by) ? args.sort_by : 'dateModified';
     const sortOrder = args.sort_order === 'asc' ? 'asc' : 'desc';
 
-    const validCategories: ListItemsCategory[] = ['regular', 'note', 'attachment', 'standalone_attachment', 'all'];
-    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, standalone_attachment, or all; use find_annotations for annotations.');
+    const validCategories: ListItemsCategory[] = ['regular', 'note', 'attachment', 'standalone_attachment', 'table', 'all'];
+    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, standalone_attachment, table, or all; use find_annotations for annotations.');
     const itemCategory: ListItemsCategory = args.item_category ?? 'regular';
 
     const wsRequest: WSListItemsRequest = {
@@ -126,6 +129,10 @@ export async function handleListItems(args: any): Promise<any> {
         return mcpError(`Failed to list items: ${response.error}`);
     }
 
+    return formatPage(response, offset, limit, args.include_attachments);
+}
+
+async function formatPage(response: Pick<WSListItemsResponse, 'items' | 'total_count'>, offset: number, limit: number, includeAttachments = false) {
     const hasMore = offset + limit < response.total_count;
 
     return {
@@ -134,7 +141,7 @@ export async function handleListItems(args: any): Promise<any> {
         next_offset: hasMore ? offset + limit : null,
         // With item_category other than 'regular', results can be notes or attachments,
         // so format each item according to its result_type rather than assuming regular.
-        items: response.items.map((item) => {
+        items: await Promise.all(response.items.map(async (item) => {
             const rowItemId = item.result_type === 'attachment'
                 ? (item.attachment_id ?? (item as any).item_id)
                 : item.item_id;
@@ -144,6 +151,9 @@ export async function handleListItems(args: any): Promise<any> {
                 : null;
             const uriField = zoteroUri ? { zotero_uri: zoteroUri } : {};
 
+            if (item.result_type === 'table' || (item.result_type === 'attachment' && item.is_table)) {
+                return { ...tableRow(rowItemId, item.title), date_modified: item.date_modified, ...uriField };
+            }
             if (item.result_type === 'note') {
                 const note = item as NoteResultItem;
                 return {
@@ -174,8 +184,6 @@ export async function handleListItems(args: any): Promise<any> {
                     parent_title: attachment.parent_title ?? null,
                     annotations_count: attachment.annotations_count ?? null,
                     date_modified: attachment.date_modified ?? null,
-                    // A Beaver table is not a document: read_attachment refuses it.
-                    ...(attachment.is_table ? { is_table: true } : {}),
                     ...uriField,
                 };
             }
@@ -183,6 +191,7 @@ export async function handleListItems(args: any): Promise<any> {
             const regular = item as RegularListResultItem;
             return {
                 item_id: regular.item_id,
+                ...(includeAttachments && parsed && { attachment_ids: await childIds(parsed.libraryId, parsed.key) }),
                 item_type: regular.item_type,
                 title: regular.title ?? null,
                 authors: regular.creators ?? null,
@@ -191,6 +200,59 @@ export async function handleListItems(args: any): Promise<any> {
                 date_modified: regular.date_modified ?? null,
                 ...uriField,
             };
-        }),
+        })),
     };
+}
+
+async function childIds(libraryID: number, key: string) {
+    if (!isLibrarySearchable(libraryID)) return [];
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+    if (!item) return [];
+    await item.loadDataType('childItems');
+    return item.getAttachments().flatMap(id => {
+        const child = Zotero.Items.getLibraryAndKeyFromID(id);
+        return child && child.libraryID === libraryID ? [modelObjectId(libraryID, child.key)] : [];
+    });
+}
+
+export async function handleConditions(args: any) {
+    const { conditions, join_mode = 'all', library, recursive = true, limit = 20, offset = 0 } = args;
+    const explicitChild = conditions.some((c: any) => c.field === 'itemType' && c.operator === 'is' && ['note', 'attachment'].includes(c.value));
+    const defaultCategory = conditions.some((c: any) => c.field === 'note') ? 'note'
+        : explicitChild ? 'all' : 'regular';
+    const item_category = args.item_category ?? defaultCategory;
+    for (const { field, operator, value } of conditions) {
+        if (field === 'collection' && item_category !== 'regular' && (operator === 'isNot' || join_mode === 'any')) {
+            return mcpError('Child items inherit collections. Use collection is with join_mode "all", or search regular items.');
+        }
+        if (field === 'note' && !['note', 'all'].includes(item_category)) return mcpError('Use item_category "note" or "all" to search note text.');
+        if (['unfiled', 'retracted', 'publications'].includes(field)) {
+            if (join_mode === 'any' && conditions.length > 1) return mcpError(`Zotero always requires ${field}. Use join_mode "all" or search it separately.`);
+            if (operator !== 'true' || value !== undefined) return mcpError(`Use ${field} with operator "true" and no value.`);
+            continue;
+        }
+        if (value === undefined || operator === 'true') return mcpError(`Supply an operator and value for ${field}. Use is with "" for a missing field.`);
+        if (value === '' && !['is', 'contains', 'doesNotContain'].includes(operator)) return mcpError('For missing fields use is with an empty string.');
+        if (field === 'itemType' && !value) return mcpError('Supply a Zotero item type such as journalArticle.');
+        if (['isAfter','isBefore'].includes(operator) && !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(value)) return mcpError('Supply a date such as 2024, 2024-02 or 2024-02-15.');
+        if (field === 'note' && !['contains', 'doesNotContain'].includes(operator)) return mcpError('Use note with contains or doesNotContain.');
+        if (field === 'title' && item_category === 'note') return mcpError('Use note contains to search note titles.');
+        if (field === 'tag' && value === '' && join_mode === 'any') return mcpError('Use join_mode "all" for tag presence or absence.');
+        if (field === 'itemType' && operator === 'is' && item_category !== 'all'
+            && item_category !== (['attachment', 'note'].includes(value) ? value : 'regular')) {
+            return mcpError('The item type conflicts with the category. Use item_category "all" or a matching category.');
+        }
+        if (field === 'itemType' && value === 'annotation') return mcpError('Use find_annotations for annotations.');
+        if (operator === 'isInTheLast' && !/^[1-9]\d* (?:days?|months?|years?)$/.test(value)) return mcpError('Use a duration such as "30 days".');
+    }
+    let note: string | undefined;
+    const response = await handleZoteroSearchRequest({
+        event: 'zotero_search_request', request_id: generateRequestId(), join_mode,
+        // Zotero supports the empty-field test on the year projection of date.
+        conditions: conditions.map((c: any) => c.field === 'date' && c.value === '' ? { ...c, field: 'year' } : c),
+        library_id: library, item_category, recursive, include_children: true,
+        sort_by: args.sort_by ?? 'dateModified', sort_order: args.sort_order ?? 'desc', limit, offset,
+    }, { strict: true, onNote: message => { note = message; }, filesOnly: item_category === 'attachment' });
+    if (response.error || response.warnings?.length) return mcpError((response.error ?? response.warnings!.join(' ')) + ' Correct the condition and retry with all filters.');
+    return { ...await formatPage(response, offset, limit), note };
 }

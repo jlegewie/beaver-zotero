@@ -1,3 +1,5 @@
+import { isTable } from './documents';
+import { tableHint, tableRow } from './attachments';
 import { CollectionResolutionError } from '../../collections/collectionIdentity';
 import { captureInstanceOperation } from '../operation';
 import type { WSDataError, WSAgentActionExecuteRequest, WSAgentActionExecuteResponse, WSAgentActionValidateRequest, WSReadNoteRequest, WSReadNoteResponse } from '@beaver/agent-core/protocol/agentProtocol';
@@ -28,10 +30,12 @@ export async function handleReadNote(args: any): Promise<any> {
     const response: WSReadNoteResponse = await handleReadNoteRequest(wsRequest);
 
     if (!response.success) {
-        return mcpError(response.error ?? 'Failed to read note');
+        if (response.error?.includes('not a note') && await isTable(args.note_id).catch(() => false)) return mcpError(tableHint(args.note_id));
+        return mcpError(response.error?.replace('the read_pages tool', 'the read_attachment tool') ?? 'Failed to read note');
     }
 
     return {
+        ...(response.parent_item_id && await isTable(response.parent_item_id) && { parent: tableRow(response.parent_item_id, response.parent_title) }),
         note_id: response.note_id,
         title: response.title ?? null,
         parent_item_id: response.parent_item_id ?? null,
@@ -44,6 +48,7 @@ export async function handleReadNote(args: any): Promise<any> {
         cited_items: (response.cited_items ?? []).map((item) => ({
             item_id: modelObjectIdFromReference(item),
             item_type: item.item_type,
+            ...(item.item_type === 'table' && { is_table: true }),
             title: item.title ?? null,
         })),
     };
