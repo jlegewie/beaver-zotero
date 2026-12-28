@@ -41,7 +41,7 @@ export function ProjectPicker() {
             customContent={<>
                 <Icon icon={Folder02Icon} size={14} className="flex-shrink-0" />
                 <span className="truncate">{label}</span>
-                <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0 home-actions-tray-caret" />
+                <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0" />
             </>} />
     );
 }

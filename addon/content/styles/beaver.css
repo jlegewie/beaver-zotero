@@ -3849,7 +3849,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 3px 0 0.75rem;
+    gap: 4px;
+    margin: 3px 0 0.3rem;
     padding-inline: calc(var(--beaver-card-pad-x) + 1px) calc(var(--beaver-card-pad-x) + 1px - 0.2rem);
 }
 
@@ -3878,7 +3879,7 @@
     max-width: 100%;
 }
 
-/* The side padding widens the click target; the negative margins above keep
+/* The side padding is for the hover background; the negative margins above keep
  * the content on the line's edges. The font size is set here, not on the line,
  * because the open menus render inside the line and would inherit it. */
 .beaver-root button.home-actions-tray-button {
@@ -3891,8 +3892,9 @@
     color: var(--fill-secondary);
 }
 
-.beaver-root .home-actions-tray-caret {
-    opacity: 0.6;
+.beaver-root button.home-actions-tray-button:is(:hover, [aria-expanded="true"]) {
+    background-color: var(--beaver-fill-hover);
+    color: var(--fill-primary);
 }
 
 /* The menu's title: what the actions act on, with the object's own icon and

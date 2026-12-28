@@ -72,7 +72,7 @@ const HomeActionsTray: React.FC<{ showActions: boolean }> = ({ showActions }) =>
                             <>
                                 <Icon icon={ZapIcon} size={12} className="flex-shrink-0" />
                                 <span className="truncate">{shown.shortLabel ?? shown.label}</span>
-                                <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0 home-actions-tray-caret" />
+                                <Icon icon={ArrowDownIcon} size={10} className="flex-shrink-0" />
                             </>
                         }
                     />
