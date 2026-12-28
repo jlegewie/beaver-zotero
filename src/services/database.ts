@@ -5272,11 +5272,14 @@ export class BeaverDB {
         );
     }
 
-    /** Release interrupted work so its next owner can claim it immediately. */
-    public async releaseBackgroundJob(id: number, now: number): Promise<void> {
+    /**
+     * Release interrupted or parked work so its next owner can claim it.
+     * Among rows of one priority, the lowest `availableAt` is claimed first.
+     */
+    public async releaseBackgroundJob(id: number, availableAt: number): Promise<void> {
         await this.queryAsync(
             `UPDATE background_jobs SET available_at = ? WHERE id = ?`,
-            [now, id],
+            [availableAt, id],
         );
     }
 
