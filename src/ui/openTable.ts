@@ -210,7 +210,7 @@ export async function openTable(ref: TableRef, options: OpenTableOptions = {}): 
         }
         if (!read.ok) {
             logger(`openTable: ${read.message}`, 2);
-            const title = String(item.getField('title') || '') || 'this table';
+            const title = String(item.getField('title', false, true) || '') || 'this table';
             const problem = read.code === 'no_file' && download
                 ? "Its file couldn't be downloaded to this device."
                 : tableReadProblem(read.code) ?? read.message;

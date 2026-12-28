@@ -1787,7 +1787,7 @@ describe('the instance\'s run sessions', () => {
             expect(threads.rememberNewChat).not.toHaveBeenCalled();
             port.set('currentThreadId', 'thread-new');
             await flush();
-            expect(threads.rememberNewChat).toHaveBeenCalledExactlyOnceWith('thread-new', 'Count to ten');
+            expect(threads.rememberNewChat).toHaveBeenCalledExactlyOnceWith('thread-new', 'Count to ten', undefined);
         });
 
         it('marks a chat whose response ended with no window showing it, until a window shows its history', async () => {

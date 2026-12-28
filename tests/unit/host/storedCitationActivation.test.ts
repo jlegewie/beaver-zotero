@@ -22,12 +22,14 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
     resolveItemReference,
     libraryRefForLibraryID: vi.fn(),
 }));
+vi.mock('../../../react/utils/sourceUtils', () => ({ revealSource: vi.fn() }));
 vi.mock('../../../react/host/zotero/sourceActions', () => ({
     launchExternalFile: vi.fn(),
     notifyReferenceUnavailable,
 }));
 
-import { activateStoredCitation } from '../../../react/host/zotero/citationActivation';
+import { activateCitation, activateStoredCitation } from '../../../react/host/zotero/citationActivation';
+import { revealSource } from '../../../react/utils/sourceUtils';
 
 const pdf = { kind: 'zotero' as const, library_id: 1, library_ref: 'u', zotero_key: 'ATTACH01' };
 const doc = {} as Document;
@@ -72,5 +74,28 @@ describe('activateStoredCitation', () => {
             ),
         ).toBe(false);
         expect(resolveItemReference).not.toHaveBeenCalled();
+    });
+});
+
+describe('activateCitation on the cited work', () => {
+    // Only the child is loaded when a citation is resolved by key; Zotero's
+    // `parentItem` getter throws for a parent that is not cached.
+    it('reveals the parent item even when Zotero has not loaded it', async () => {
+        const attachment = {
+            id: 2, libraryID: 1, key: 'ATTACH01', parentItemID: 1, loadAllData: async () => undefined,
+            get parentItem() { throw new Error('UnloadedDataException'); },
+        };
+        const parent = { id: 1, libraryID: 1, key: 'PARENT01', parentItemID: false };
+        resolveItemReference.mockResolvedValue({ status: 'found', item: attachment });
+        vi.stubGlobal('Zotero', { ...(globalThis as any).Zotero, Items: { getAsync: async () => parent } });
+
+        await activateCitation({
+            metadata: { citation_id: 'c', resolved_ref: pdf }, intent: 'item', isExternal: false, isExternalFile: false,
+            externalFileKey: null, hasMappedItem: false, effectiveLibraryID: 1, effectiveItemKey: 'ATTACH01',
+            effectiveLibraryRef: 'u', previewText: '', ownerDocument: doc,
+        });
+        vi.unstubAllGlobals();
+
+        expect(revealSource).toHaveBeenCalledWith(expect.objectContaining({ zotero_key: 'PARENT01' }));
     });
 });

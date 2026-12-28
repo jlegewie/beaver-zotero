@@ -72,6 +72,7 @@ import {
     isCreateAnnotationsAgentAction,
 } from '../agents/agentActions';
 import { retryUndoes } from '../../src/services/agentRuns/undoAppliedActions';
+import { safeFileExists } from '../../src/utils/attachmentFiles';
 
 /** Applied actions a retry would remove, by kind, for the undo confirmation. */
 interface ActionsToUndo {
@@ -290,7 +291,7 @@ async function determineMissingReason(view: Store, ref: ZoteroItemReference, use
 
         // Check if available locally or on server
         const availableLocallyOrOnServer = !item.isAttachment()
-            || (await item.fileExists())
+            || (await safeFileExists(item))
             || isAttachmentOnServer(item)
             || willDownloadOnRead(item);
         if (!availableLocallyOrOnServer) {

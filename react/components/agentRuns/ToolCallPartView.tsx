@@ -5,7 +5,7 @@ import { getToolCallStatusFromResult, toolResultAtom } from '@beaver/agent-core/
 import { isTableToolName, isTableWriteToolName, tableResultMessages } from '@beaver/agent-core/run-state/tableResults';
 import { getToolCallLabelParts, type ToolCallLabelEnrich } from '@beaver/agent-core/run-state/toolLabels';
 import { activityLabelParts } from '@beaver/agent-export/activity';
-import { parseArgs } from '@beaver/agent-core/run-state/toolCallRequest';
+import { parseArgs, type KnownToolName } from '@beaver/agent-core/run-state/toolCallRequest';
 import {
     isExternalReferenceListView,
     isToolResultView,
@@ -30,6 +30,7 @@ import {
     ViewIcon,
     Icon,
     PuzzleIcon,
+    NoteIcon,
     HelpCircleIcon,
     FileViewIcon,
     GlobalSearchIcon,
@@ -64,7 +65,7 @@ type IconComponent = React.FC<React.SVGProps<SVGSVGElement>>;
 /**
  * Maps tool names to their appropriate icons
  */
-const TOOL_ICONS: Record<string, IconComponent> = {
+const TOOL_ICONS: Record<KnownToolName | 'edit_item', IconComponent> = {
     // Search tools - library search
     item_search: SearchIcon,
     item_search_by_topic: SearchIcon,
@@ -88,10 +89,17 @@ const TOOL_ICONS: Record<string, IconComponent> = {
     get_annotations: HighlighterIcon,
     find_annotations: HighlighterIcon,
     find_highlight_passages: HighlighterIcon,
+    add_highlight_annotations: HighlighterIcon,
+    create_highlight_annotations: HighlighterIcon,
+    add_note_annotations: NoteIcon,
+    create_note_annotations: NoteIcon,
+    edit_annotations: HighlighterIcon,
+    delete_annotations: HighlighterIcon,
 
     // Reading tools
     search_in_documents: TextAlignLeftIcon,
     search_in_attachment: SearchIcon,
+    search_in_attachments: SearchIcon,
     find_in_attachments: SearchIcon,
     read: TextAlignLeftIcon,
     read_pages: TextAlignLeftIcon,
@@ -116,6 +124,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
 
     // External search tools
     external_search: GlobalSearchIcon,
+    search_external_references: GlobalSearchIcon,
     web_search: GlobalSearchIcon,
     lookup_work: GlobalSearchIcon,
     find_related_works: FlowConnectionIcon,
@@ -123,6 +132,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
     pubmed_search: GlobalSearchIcon,
     openalex_search_by_topic: GlobalSearchIcon,
     openalex_search_by_keywords: GlobalSearchIcon,
+    openalex_resolve_names: AuthorIcon,
     trials_search: GlobalSearchIcon,
     search_trials: GlobalSearchIcon,
     get_trial: FileViewIcon,
@@ -164,6 +174,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
 
     // User interaction
     ask_user_question: ChattingIcon,
+    return_suggestions: IdeaIcon,
 };
 
 /**
@@ -171,7 +182,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
  * be expandable. Their result is a file or an instruction blob written for the
  * model, so expanding one shows raw text rather than anything a reader can use.
  */
-const NON_EXPANDABLE_TOOLS = new Set([
+const NON_EXPANDABLE_TOOLS: ReadonlySet<string> = new Set<KnownToolName>([
     'read_file',
     'read_documentation',
     'load_capability',
@@ -183,7 +194,7 @@ const NON_EXPANDABLE_TOOLS = new Set([
 ]);
 
 /** Tools that support streaming argument preview */
-const STREAMING_PREVIEW_TOOLS = new Set(['create_note']);
+const STREAMING_PREVIEW_TOOLS: ReadonlySet<string> = new Set<KnownToolName>(['create_note']);
 
 /**
  * Detect the type of file being read by the file-reading tools.
@@ -239,11 +250,9 @@ function getToolIcon(part: ToolCallPart): IconComponent {
         }
     }
     
-    if (toolName === 'openalex_resolve_names') {
-        return parseArgs(part).kind === 'venue' ? LibraryIcon : AuthorIcon;
-    }
+    if (toolName === 'openalex_resolve_names' && parseArgs(part).kind === 'venue') return LibraryIcon;
 
-    return Object.prototype.hasOwnProperty.call(TOOL_ICONS, toolName) ? TOOL_ICONS[toolName] : PuzzleIcon;
+    return Object.prototype.hasOwnProperty.call(TOOL_ICONS, toolName) ? TOOL_ICONS[toolName as KnownToolName] : PuzzleIcon;
 }
 
 interface ToolCallPartViewProps {
@@ -516,7 +525,7 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         <div
             id={`tool-${part.tool_call_id}`}
             className={`
-                rounded-card flex flex-col min-w-0
+                rounded-card min-w-0
                 ${effectiveExpanded ? 'border-card' : 'border-transparent'}
                 ${hasExpandedResult ? 'mb-2' : ''}
             `}

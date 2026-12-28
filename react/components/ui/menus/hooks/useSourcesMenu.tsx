@@ -49,6 +49,7 @@ interface UseSourcesMenuOptions {
  */
 export interface SourcesMenuEntries {
     libraries: boolean;
+    tags?: boolean;
     notes: boolean;
     files: boolean;
     /** How scope rows are labelled: "Filter by Collections" or "Add Collection". */
@@ -229,7 +230,7 @@ export const useSourcesMenu = ({
                     collectionIds = [];
                 }
                 try {
-                    const tags = await Zotero.Tags.getAll(effectiveLibraryId);
+                    const tags = entries?.tags === false ? [] : await Zotero.Tags.getAll(effectiveLibraryId);
                     hasTagsInLibrary = Array.isArray(tags) && tags.length > 0;
                 } catch {
                     hasTagsInLibrary = false;
@@ -303,7 +304,7 @@ export const useSourcesMenu = ({
                 )
             });
 
-            filterItems.push({
+            if (entries?.tags !== false) filterItems.push({
                 label: `"${tagsLabel}"`,
                 onClick: async () => {
                     const latestLibraryIdRaw = getActiveZoteroLibraryId();

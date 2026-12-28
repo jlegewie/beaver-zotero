@@ -130,6 +130,12 @@ describe('getLibraryByIdOrName / validateLibraryAccess', () => {
         (globalThis as any).Zotero = previousZotero;
     });
 
+    it('does not resolve a digit-prefixed name to an existing numeric ID', () => {
+        const named = { ...groupAlpha, name: '100 Papers', libraryID: 200 };
+        vi.mocked(Zotero.Libraries.getAll).mockReturnValueOnce([named] as any);
+        expect(getLibraryByIdOrName('100 Papers').library).toBe(named);
+    });
+
     it('resolves a numeric library id', () => {
         const result = getLibraryByIdOrName(100);
         expect(result).toEqual({ library: groupAlpha, wasExplicitlyRequested: true, searchInput: '100' });

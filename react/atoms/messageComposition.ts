@@ -100,6 +100,7 @@ export const validateFiltersAtom = atom((get) => {
 /**
 * Current user message and sources
 */
+export const draftProjectIdAtom = atom<string | null>(null);
 export const currentMessageContentAtom = atom<string>('');
 
 /**
@@ -182,7 +183,7 @@ export const messageTableNamesAtom = atom<string[]>((get) => {
         seen.add(key);
         let title = '';
         try {
-            title = String(item.getField('title') || '');
+            title = String(item.getField('title', false, true) || '');
         } catch {
             // Item data not loaded yet: the table reads as untitled.
         }
@@ -332,6 +333,7 @@ export const composerResetTokenAtom = atom<number>(0);
 /** Capture the editable draft independently of an expanded submission prompt. */
 export function readComposerDraft(get: Getter) {
     return {
+        projectId: get(draftProjectIdAtom),
         content: get(currentMessageContentAtom),
         pills: get(currentMessagePillsAtom),
         readerAction: get(readerActionContextAtom),
@@ -381,6 +383,7 @@ export const hasComposerDraftAtom = atom(get => {
 export const clearComposerAtom = atom(
     null,
     (get, set) => {
+        set(draftProjectIdAtom, null);
         set(removePopupMessageAtom, 'draft-sources');
         set(currentMessageContentAtom, '');
         set(currentMessageQuotesAtom, []);
@@ -1157,6 +1160,7 @@ export const updateReaderAttachmentAtom = atom(
 
         // Get reader item
         const item = await Zotero.Items.getAsync(reader.itemID);
+        if (item) await loadItemDisplayData([item]);
         // A newer update (or a clear) ran while the item was loading
         if (generation !== readerAttachmentGeneration) return;
         // The user can exclude the library while the item loads. Re-check

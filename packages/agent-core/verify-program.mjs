@@ -115,6 +115,14 @@ if (ts.sys.directoryExists(path.join(pkgDir, "node_modules"))) {
   );
 }
 
+// This repo resolves the package through path mappings, so only other clients
+// notice a wrong entry here.
+if (manifest.exports?.["./*"] !== "./src/*.ts") {
+  setupErrors.push(
+    `package.json \`exports\` must be {"./*": "./src/*.ts"}; it is ${JSON.stringify(manifest.exports)}.`,
+  );
+}
+
 // Guards the two tsconfig settings the isolation depends on. Both are allowed
 // exactly one shape rather than screened for known-bad values: `types` and
 // `lib` each mean "everything available" when omitted, and each has more ways

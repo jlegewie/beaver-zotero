@@ -963,6 +963,9 @@ export async function handleZoteroDocumentRequest(
             );
         }
         const response = errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        if (result.code === 'worker_unavailable' && result.workerDiagnostics) {
+            response.worker_diagnostics = result.workerDiagnostics;
+        }
         // The backend renders why a scan has no text from its reason.
         return ocrReason && isScanResult(result) ? { ...response, ocr_reason: ocrReason } : response;
     } catch (error) {
@@ -1260,7 +1263,11 @@ async function handleExternalFileDocumentRequest(
             return errorResponse(externalFileMissingMessage(extKey, record), 'file_missing', result.pageCount, 'pdf');
         }
         const contentKindOnError = result.contentKind ?? (result.code !== 'unsupported_type' ? 'pdf' : undefined);
-        return errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        const response = errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        if (result.code === 'worker_unavailable' && result.workerDiagnostics) {
+            response.worker_diagnostics = result.workerDiagnostics;
+        }
+        return response;
     } catch (error) {
         if (error instanceof TimeoutError) {
             return errorResponse(

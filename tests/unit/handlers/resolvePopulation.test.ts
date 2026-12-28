@@ -530,6 +530,20 @@ describe('handleResolvePopulationRequest', () => {
             expect(addedConditions().some(([field]) => field === 'publicationTitle')).toBe(false);
         });
 
+        // The caller acts on this text, so it must name the list that holds the flag.
+        it.each([
+            ['conditions', { conditions_join_mode: 'any' }, "conditions_join_mode='any'", "with 'all' instead"],
+            ['any_conditions', {}, 'any_conditions', 'Move it to the ANDed'],
+        ])('says which list a search-wide flag has to leave (%s)', async (list, extra, named, remedy) => {
+            const response = await handleResolvePopulationRequest(makeRequest({
+                ...extra,
+                [list]: [{ field: 'unfiled', operator: 'true', value: '' }],
+            } as never));
+            expect(response.error_code).toBe('invalid_request');
+            expect(response.error).toContain(named);
+            expect(response.error).toContain(remedy);
+        });
+
         it('never sets a join mode on the main search under any', async () => {
             searchResultIds = [1];
             seedItem(1);
@@ -1732,6 +1746,18 @@ describe('handleResolvePopulationRequest', () => {
     });
 
     describe('invalid filters', () => {
+        it.each(['conditions', 'any_conditions'])('refuses a filename condition in %s', async (list) => {
+            const response = await handleResolvePopulationRequest(makeRequest({
+                item_category: 'attachment',
+                [list]: [{ field: 'filename', operator: 'contains', value: 'smith' }],
+            }));
+
+            expect(response.error_code).toBe('invalid_condition');
+            expect(response.error).toContain("field='filename'");
+            expect(response.item_ids).toEqual([]);
+            expect(searches).toHaveLength(0);
+        });
+
         it('reports collection_not_found for a key the library does not have', async () => {
             const response = await handleResolvePopulationRequest(makeRequest({ collection_keys: ['ZZZZ9999'] }));
 

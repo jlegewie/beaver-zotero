@@ -11,6 +11,7 @@ import type {
 } from "@beaver/agent-core/types/agentActions/createAnnotations";
 import { NotePosition } from "@beaver/agent-core/types/agentActions/annotations";
 import { PageGeometry } from "@beaver/agent-core/extract/types";
+import { assertLibraryNotExcluded } from "../agentDataProvider/actions/actionExecution";
 import { getAttachmentFileStatus } from "../agentDataProvider/utils";
 import { annotationPageLabels } from "../documentExtraction/pageLabels";
 import { isRemoteFilePath } from "../documentFileIdentity";
@@ -71,7 +72,7 @@ async function saveBeaverAnnotation(
     item: Zotero.Item,
     { tags, notifications }: AnnotationSaveOptions,
 ): Promise<void> {
-    if (!await ensureReaderContentType(attachment)) {
+    if (!await ensureReaderContentType(attachment, assertLibraryNotExcluded)) {
         throw new Error(
             `Zotero cannot annotate this attachment: it is stored as '${attachment.attachmentContentType || "unknown"}' `
             + "and its file could not be confirmed as a PDF or EPUB.",
@@ -82,8 +83,11 @@ async function saveBeaverAnnotation(
     if (tags?.length) {
         for (const tag of tags) item.addTag(tag);
     }
-    markBeaverAnnotationWrite(item);
-    const save = (notifierQueue?: _ZoteroTypes.Notifier.Queue) => item.saveTx({ notifierQueue });
+    const save = (notifierQueue?: _ZoteroTypes.Notifier.Queue) => {
+        assertLibraryNotExcluded(attachment.libraryID);
+        markBeaverAnnotationWrite(item);
+        return item.saveTx({ notifierQueue });
+    };
     await (notifications ? notifications.write(save) : save());
 }
 

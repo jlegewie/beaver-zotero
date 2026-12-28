@@ -107,7 +107,7 @@ const EditNoteRowViewComponent: React.FC<EditNoteRowViewProps> = ({
     const onReject = previewStatus === 'awaiting' ? handleReject : handleRejectPending;
 
     return (
-        <div className="agent-action-view rounded-md flex flex-col min-w-0">
+        <div className="agent-action-view rounded-md min-w-0">
             <div className="display-flex flex-row min-w-0">
                 {/* Batch rows skip the status-icon gutter: the group header
                     already carries the batch's status, so the column would

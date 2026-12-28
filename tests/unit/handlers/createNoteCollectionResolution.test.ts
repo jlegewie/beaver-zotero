@@ -318,3 +318,17 @@ describe('create_note citations', () => {
         });
     });
 });
+
+it('rechecks library access after rendering and before saving a note', async () => {
+    const prepared = await validate({ library_ref: 'g12345' });
+    const save = vi.fn();
+    (Zotero as any).Item = function () { return { setNote: vi.fn(), saveTx: save, libraryID: 7, key: 'NOTEKEY1' }; };
+    vi.mocked(renderNoteMarkdown).mockImplementationOnce(async () => {
+        Zotero.Beaver.searchableLibraryIds = [1];
+        return { html: 'Note', warnings: [] };
+    });
+    const result = await executeCreateNoteAction({ request_id: 'r', action_data: prepared.normalized_action_data,
+        operation: {} } as any, { signal: new AbortController().signal, timeoutSeconds: 60, startTime: Date.now() });
+    expect(result).toMatchObject({ success: false, error_code: 'library_not_searchable' });
+    expect(save).not.toHaveBeenCalled();
+});

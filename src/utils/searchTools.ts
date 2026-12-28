@@ -1,4 +1,4 @@
-import { matchesCreatorName, matchesPublicationYear } from './searchFilters';
+import { matchesCreatorName, matchesPublicationYear, titleLabelFilter, titleTermFilter } from './searchFilters';
 /**
  * Search tools for AI agent to query Zotero library using native search capabilities
  */
@@ -9,6 +9,8 @@ import { matchesCreatorName, matchesPublicationYear } from './searchFilters';
 export interface SearchItemsByMetadataOptions {
     /** Text to search in title field (substring match) */
     title_query?: string;
+    title_terms?: string[];
+    creator_terms?: string[];
     /** Author name to search (substring match, searches creator field) */
     author_query?: string;
     /** Journal/publication name (searches publicationTitle field) */
@@ -67,8 +69,15 @@ const buildMetadataSearch = (
     if (title_query) {
         search.addCondition('title', 'contains', title_query);
     }
+    for (const term of options.title_terms ?? []) {
+        search.addCondition('title', 'contains', term);
+    }
 
-    // Author/Creator search
+    // Independent creator conditions can match coauthors. Only author_query
+    // gets the additional single-creator check in loadMetadataMatches.
+    for (const term of options.creator_terms ?? []) {
+        search.addCondition('creator', 'contains', term);
+    }
     if (author_query) {
         for (const token of author_query.trim().split(/[\s,]+/).filter(Boolean)) {
             search.addCondition('creator', 'contains', token);
@@ -223,7 +232,7 @@ export const searchItemIDsByMetadataInLibraries = async (
 
 /**
  * Load one library's matching items and apply the filters Zotero's search
- * cannot express exactly (publication year, full creator names) and the
+ * cannot express exactly (title labels, publication year, full creator names) and the
  * result limit.
  *
  * @param itemIDs - Matching item IDs from one library
@@ -241,28 +250,27 @@ export const loadMetadataMatches = async (
     // deterministic when the IDs come from a union of several searches.
     const sortedIDs = [...itemIDs].sort((a, b) => a - b);
 
-    // Apply limit
-    const needsFiltering = year_min != null || year_max != null || year_exact != null || !!author_query;
-    const limitedIDs = limit > 0 && !needsFiltering ? sortedIDs.slice(0, limit) : sortedIDs;
-
-    if (limitedIDs.length === 0) {
-        return [];
-    }
-
-    // Load items with full data
-    const items: Zotero.Item[] = await Zotero.Items.getAsync(limitedIDs);
-    
-    // Only what a caller needs to compare results (fields + creators). Child
-    // items are left to the caller, which loads them for the rows it serializes.
-    if (items.length > 0) {
+    // A single letter can produce thousands of substring hits. Load in batches
+    // until enough records pass the checks, so rejected hits never use a page slot.
+    const matchesLabel = titleLabelFilter(options.title_query);
+    const matchesTerms = titleTermFilter(options.title_terms);
+    const checkYear = year_min != null || year_max != null || year_exact != null;
+    const batchSize = limit > 0 && !matchesLabel && !matchesTerms && !checkYear && !author_query ? limit : 200;
+    const matches: Zotero.Item[] = [];
+    for (let start = 0; start < sortedIDs.length; start += batchSize) {
+        const items = await Zotero.Items.getAsync(sortedIDs.slice(start, start + batchSize));
+        if (!items.length) continue;
         await Zotero.Items.loadDataTypes(items, ["itemData", "creators"]);
+        for (const item of items) {
+            if (matchesLabel && !matchesLabel(String(item.getField('title', false, true)))) continue;
+            if (matchesTerms && !matchesTerms(String(item.getField('title', false, true)))) continue;
+            if (checkYear && !matchesPublicationYear(item.getField('date', false, true), year_exact ?? year_min, year_exact ?? year_max)) continue;
+            if (author_query && !matchesCreatorName(item.getCreators(), author_query)) continue;
+            matches.push(item);
+            if (limit > 0 && matches.length >= limit) return matches;
+        }
     }
-
-    const filtered = needsFiltering ? items.filter(item =>
-        matchesPublicationYear(item.getField('date', false, true), year_exact ?? year_min, year_exact ?? year_max)
-        && (!author_query || matchesCreatorName(item.getCreators(), author_query))
-    ) : items;
-    return limit > 0 ? filtered.slice(0, limit) : filtered;
+    return matches;
 };
 
 

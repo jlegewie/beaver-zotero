@@ -71,12 +71,12 @@ export async function collectDemoItems(limit: number): Promise<DemoItem[]> {
             libraryID: item.libraryID,
             key: item.key,
             libraryRef: libraryRefForLibraryID(item.libraryID) ?? undefined,
-            title: item.getField('title') || '(no title)',
+            title: item.getField('title', false, true) || '(no title)',
             creators: creators.join(', ') || 'Unknown',
             year: yearOf(item),
             venue:
-                item.getField('publicationTitle') ||
-                item.getField('publisher') ||
+                item.getField('publicationTitle', false, true) ||
+                item.getField('publisher', false, true) ||
                 '',
             itemType: item.itemType,
             abstract: item.getField('abstractNote') || '',
@@ -87,7 +87,7 @@ export async function collectDemoItems(limit: number): Promise<DemoItem[]> {
 }
 
 export function yearOf(item: Zotero.Item): string {
-    const raw = item.getField('date');
+    const raw = item.getField('date', false, true);
     if (!raw) return '';
     const parsed = Zotero.Date.strToDate(raw) as { year?: number };
     return parsed?.year ? String(parsed.year) : '';
@@ -489,7 +489,7 @@ export async function handleTestTableListHttpRequest(): Promise<any> {
                 library_id: item.libraryID,
                 library_name: library.name,
                 library_excluded: !searchable.has(library.libraryID),
-                title: item.getField('title'),
+                title: item.getField('title', false, true),
                 filename: safeAttachmentFilename(item),
                 deleted: !!item.deleted,
                 rows: read.ok ? read.spec.rows.length : null,

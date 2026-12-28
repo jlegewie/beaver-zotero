@@ -22,7 +22,7 @@ export const ContextCompressionIndicator: React.FC<ContextCompressionIndicatorPr
     return (
         <div
             id={`context-compression-indicator`}
-            className="rounded-md flex flex-col min-w-0"
+            className="rounded-md min-w-0"
         >
             <div
                 className="display-flex flex-row py-15"

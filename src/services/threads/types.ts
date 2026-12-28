@@ -1,5 +1,6 @@
 import type { ChatLoadError } from "./chatLoadError";
 export interface ThreadData {
+    projectId?: string | null;
     id: string;
     name: string;
     createdAt: string;

@@ -592,7 +592,7 @@ export async function getAttachmentInfo(
         attachment_id: attachmentId(item),
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
         parent_item_id: options.parentItemId ?? defaultParentItemId(item),
-        title: item.getField?.('title') || item.getDisplayTitle?.() || null,
+        title: item.getField?.('title', false, true) || item.getDisplayTitle?.() || null,
         filename: safeAttachmentFilename(item),
         content_kind: contentKind,
         mime_type: item.attachmentContentType || null,

@@ -491,7 +491,7 @@ export async function readTableItemSpec(item: Zotero.Item): Promise<ReadTableIte
     }
     let text: string;
     try {
-        if (!(await IOUtils.exists(path))) return missingTableFile(item);
+        if (!(await IOUtils.exists(path))) return await missingTableFile(item);
         text = await IOUtils.readUTF8(path);
     } catch (error) {
         return { ok: false, code: 'no_file', message: `Table ${item.key} could not be read: ${String(error)}` };

@@ -12,6 +12,7 @@ import { useEventSubscription } from './useEventSubscription';
 import { store } from '../store';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
+import { loadItemDisplayData } from '../../src/utils/zoteroDataLoading';
 import { readerExplainMessage } from '../utils/readerExplainPrompt';
 import { beginReaderActionThread } from '../utils/beginReaderActionThread';
 import { getCurrentReader } from '../utils/readerUtils';
@@ -37,8 +38,7 @@ export function useReaderSelectionActionHandler() {
         try {
             const item = await Zotero.Items.getAsync(readerItemID);
             if (!item || !allowed()) return;
-            await Zotero.Items.loadDataTypes([item], ['itemData']);
-            if (item.parentItem) await Zotero.Items.loadDataTypes([item.parentItem], ['itemData', 'creators']);
+            await loadItemDisplayData([item]);
             if (navigation !== store.get(threadNavigationSeqAtom) || draft !== store.get(composerResetTokenAtom)
                 || !allowed() || user.id !== store.get(userAtom)?.id) return;
 

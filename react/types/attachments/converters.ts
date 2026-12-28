@@ -57,7 +57,7 @@ export async function toValidatedMessageAttachment(item: Zotero.Item, labelsFor 
     }
     // Match the current local display after validation; renaming the Zotero
     // item does not rewrite the title embedded in its snapshot.
-    const title = String(item.getField('title') || entry.title || 'Untitled table');
+    const title = String(item.getField('title', false, true) || entry.title || 'Untitled table');
     return { type: 'table', reference: { kind: 'table', key, title: title.slice(0, 300) } };
 }
 

@@ -163,7 +163,7 @@ export async function buildZoteroApplicationState(get: Getter, labelsFor = creat
     if (tableItem && searchableLibrarySet.has(tableItem.libraryID)) {
         const libraryRef = libraryRefForLibraryID(tableItem.libraryID);
         if (libraryRef) {
-            const title = String(tableItem.getField('title') || '').slice(0, 300);
+            const title = String(tableItem.getField('title', false, true) || '').slice(0, 300);
             tableState = {
                 library_id: tableItem.libraryID,
                 zotero_key: tableItem.key,

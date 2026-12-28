@@ -136,31 +136,19 @@ describe('MCP argument and result contracts', () => {
         );
         expect(pdf?.content_type).toBe('application/pdf');
     });
-    it.runIf(zeroWindowTest)('rejects Markdown note creation without a renderer and saves no note', async () => {
+    it.runIf(zeroWindowTest)('creates and reads a Markdown note with no open windows', async () => {
         const { windows } = await post<any>('/beaver/test/window-runtime', { command: 'list' });
         expect(windows).toEqual([]);
-        const noteIds = async (): Promise<string[]> => {
-            const ids: string[] = [];
-            for (let offset = 0; ; offset += 100) {
-                const page = await call('list_items', { library: 'u', item_category: 'note', limit: 100, offset });
-                ids.push(...page.items.map((item: any) => item.item_id));
-                if (!page.has_more) return ids.sort();
-            }
-        };
-        const before = await noteIds();
-        const result = await call('create_note', {
-            title: 'MCP contract unavailable renderer',
-            content: 'This note requires Markdown rendering.',
-        }, true);
+        const note = await call('create_note', {
+            library: 'u',
+            title: 'MCP contract background note',
+            content: 'This **test note** uses the instance renderer.',
+        });
         try {
-            expect(result.isError).toBe(true);
-            expect(result.content[0].text).toContain('Note rendering is unavailable');
-            expect(await noteIds()).toEqual(before);
+            const read = await call('read_note', { note_id: note.note_id });
+            expect(read.content).toContain('test note');
         } finally {
-            if (!result.isError) {
-                const note = JSON.parse(result.content[0].text);
-                if (note.note_id) await deleteNote(1, note.note_id.split('-')[1]);
-            }
+            await deleteNote(1, note.note_id.split('-')[1]);
         }
     });
     it.skipIf(zeroWindowTest)('includes directly cited PDF attachments in note citation summaries', async () => {

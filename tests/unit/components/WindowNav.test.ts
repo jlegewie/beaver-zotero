@@ -24,6 +24,8 @@ vi.mock('jotai', async (importOriginal) => {
     const actual = await importOriginal<typeof import('jotai')>();
     return {
         ...actual,
+        useStore: () => mocks.store,
+        useAtom: (atom: any) => actual.useAtom(atom, { store: mocks.store }),
         // Real atoms read the test's store; the stand-ins of mocked modules read nothing.
         useAtomValue: (atom: any) => (typeof atom?.read === 'function' ? mocks.store.get(atom) : null),
         useSetAtom: () => vi.fn(),
@@ -63,7 +65,7 @@ vi.mock('../../../react/components/preferences/BillingSection', () => ({ formatP
 vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    return { AlertIcon: NullIcon, Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
+    return { Folder02Icon: NullIcon, Folder03Icon: NullIcon, SettingsIcon: NullIcon, AlertIcon: NullIcon, Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
         DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon,
         BubbleChatQuestionIcon: NullIcon, LibraryIcon: NullIcon, LinkIcon: NullIcon, PictureInPictureIcon: NullIcon };
 });
@@ -76,7 +78,7 @@ import WindowNav from '../../../react/components/window/WindowNav';
 
 import { createStore } from 'jotai';
 import { runActivityAtom, unseenChatsAtom } from '../../../react/atoms/runActivity';
-import { storedChatDraftsAtom } from '../../../react/atoms/threadList';
+import { projectsAtom, threadViewsAtom, threadEntitiesAtom, storedChatDraftsAtom } from '../../../react/atoms/threadList';
 
 /** The chats with a response going. */
 const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, threadIds.map((threadId, i) => ({
@@ -85,6 +87,7 @@ const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, 
 const setUnseen = (unseen: Record<string, string>) => mocks.store.set(unseenChatsAtom, unseen);
 
 const makeHistory = (overrides: Record<string, unknown> = {}) => ({
+    showPinnedGroup: !overrides.activeQuery,
     searchQuery: '',
     setSearchQuery: vi.fn(),
     activeQuery: '',
@@ -144,6 +147,89 @@ it('marks the new chat drafts heading once for multiple drafts', () => {
     expect(group.querySelector('.beaver-window-nav-group-label .thread-draft-icon')).not.toBeNull();
 });
 
+const projects = ['Greenhouse', 'Ocean'].map(name => ({
+    id: name.toLowerCase(), data: { name, version: 1, description: null, attachments: [] },
+}));
+
+it('expands a project between pinned and recent chats and loads its own page', () => {
+    const loadThreadPage = vi.fn();
+    Zotero.Beaver = { threads: { retainView: () => () => {}, loadThreadPage } } as any;
+    mocks.history = makeHistory({ viewKey: 'base', showPinnedGroup: true, pinnedThreads: [{ ...thread, id: 'pin', name: 'Pinned' }] });
+    mocks.store.set(projectsAtom, projects);
+    mocks.store.set(threadViewsAtom, new Map([['base|project:ocean', { status: 'ready', ids: ['child'] }]]));
+    mocks.store.set(threadEntitiesAtom, new Map([['child', { ...thread, id: 'child', name: 'Waves', projectId: 'ocean' }]]));
+    render();
+    const folder = container.querySelector<HTMLButtonElement>('[data-project-id="ocean"] button')!;
+    expect(Array.from(container.querySelectorAll('section')).map(s => s.getAttribute('aria-label')))
+        .toEqual(['Pinned chats', 'Projects', 'Recent chats']);
+    expect(folder.getAttribute('aria-expanded')).toBe('false');
+    expect(loadThreadPage).not.toHaveBeenCalled();
+    act(() => folder.click());
+    expect(loadThreadPage).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'ocean' }));
+    expect(folder.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-thread-id="child"]')?.textContent).toContain('Waves');
+    act(() => folder.click());
+    expect(container.querySelector('[data-thread-id="child"]')).toBeNull();
+});
+
+it('folds each chat section independently and keeps search results outside the folded sections', () => {
+    mocks.history = makeHistory({ pinnedThreads: [{ ...thread, id: 'pin' }] });
+    mocks.store.set(projectsAtom, projects);
+    render();
+    const headings = container.querySelectorAll<HTMLButtonElement>('.history-section-heading button[aria-expanded]');
+    const [pinned, folders, recent] = headings;
+    expect(Array.from(headings, b => b.textContent)).toEqual(['Pinned', 'Projects', 'Recent']);
+    expect(container.querySelectorAll('.history-section-heading button:not([aria-expanded])')).toHaveLength(1);
+    act(() => pinned.click());
+    expect(container.querySelector('[data-thread-id="pin"]')!.closest('[hidden]')).not.toBeNull();
+    expect(row().closest('[hidden]')).toBeNull();
+    act(() => { folders.click(); recent.click(); });
+    expect(container.querySelector('[data-project-id]')!.closest('[hidden]')).not.toBeNull();
+    expect(row().closest('[hidden]')).not.toBeNull();
+    act(() => pinned.click());
+    expect(container.querySelector('[data-thread-id="pin"]')!.closest('[hidden]')).toBeNull();
+
+    mocks.history.searchQuery = 'Reading';
+    act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+    expect(row().closest('[hidden]')).not.toBeNull();
+    mocks.history = makeHistory({ activeQuery: 'Reading', searchQuery: 'Reading', showPinnedGroup: false });
+    act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+    expect(container.querySelector('.history-section-heading')).toBeNull();
+    expect(row().closest('[hidden]')).toBeNull();
+    mocks.history = makeHistory();
+    act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Recent chats"] button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(row().closest('[hidden]')).toBeNull();
+});
+
+it('changes a filed chat from the hover submenu and keeps its current project read-only', () => {
+    const moveThread = vi.fn();
+    Zotero.Beaver = { threads: { moveThread } } as any;
+    mocks.history = makeHistory({ groups: [{ label: 'Today', threads: [{ ...thread, projectId: 'ocean' }] }] });
+    mocks.store.set(projectsAtom, projects);
+    render();
+    rightClick(rowButton(), 80, 60);
+    const change = menu()!.querySelector<HTMLElement>('[aria-label="Change project"]')!;
+    act(() => { change.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    const submenu = container.querySelector<HTMLElement>('[role="menu"][aria-label="Change project"]')!;
+    expect(submenu.textContent).toContain('CurrentOcean');
+    const choices = Array.from(submenu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(choices.map(c => c.getAttribute('aria-label'))).toEqual(['Greenhouse', 'New Project', 'Remove from Project']);
+    act(() => choices[0].click());
+    expect(moveThread).toHaveBeenCalledWith(thread.id, 'greenhouse');
+});
+
+it('keeps removal accessible while Change project is disabled for the only project', () => {
+    mocks.history = makeHistory({ groups: [{ label: 'Today', threads: [{ ...thread, projectId: 'ocean' }] }] });
+    mocks.store.set(projectsAtom, projects.slice(1));
+    render();
+    act(() => menuButton().click());
+    expect(menu()!.querySelector('[aria-label="Change project"]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(menu()!.querySelector('[aria-label="Remove from Project"]')).not.toBeNull();
+});
+
 describe('thread row menu', () => {
     it('opens the row menu at the pointer on right-click, suppressing the native menu', () => {
         render();
@@ -158,7 +244,7 @@ describe('thread row menu', () => {
         expect(menu()!.style.top).toBe('240px');
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
         // In the separate window there is no "Open in Beaver window".
-        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Move to Project', 'Copy link to chat', 'Delete chat…']);
         expect(row().classList.contains('history-row-menu-open')).toBe(true);
     });
 
@@ -305,6 +391,16 @@ describe('history kind', () => {
         expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
     });
 
+    it('keeps Recent folded while matching tables before the chat search settles', () => {
+        mocks.tables = [table];
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Recent chats"] button')!.click());
+        mocks.history = makeHistory({ searchQuery: 'knee' });
+        act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(row().closest('[hidden]')).not.toBeNull();
+    });
+
     it('says nothing about chats until the typed search has settled', () => {
         mocks.tables = [table];
         // Typed, not yet searched: the tables match at once, the chats not yet.
@@ -361,7 +457,7 @@ describe('chats that need the user, and chats responding', () => {
     const waiting = { id: 'thread-4', name: 'Pick a colour', isPinned: false, awaitingInput: { ask_user_question: 1 } };
     const rowOf = (id: string) => container.querySelector<HTMLElement>(`[data-thread-id="${id}"]`)!;
 
-    it('stay where their date puts them, marked by the row, with no group of their own', () => {
+    it('stay in order under Recent with their own status marks', () => {
         setRunning('thread-3');
         mocks.history = makeHistory({
             pinnedThreads: [pinned], groups: [{ label: 'Today', threads: [responding, thread] }, { label: 'Older', threads: [waiting] }],
@@ -369,7 +465,9 @@ describe('chats that need the user, and chats responding', () => {
         render();
 
         const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
-        expect(labels).toEqual(['Pinned', 'Today', 'Older']);
+        expect(labels).toEqual(['Pinned', 'Projects', 'Recent']);
+        expect(Array.from(container.querySelectorAll('[aria-label="Recent chats"] [data-thread-id]'), el => el.getAttribute('data-thread-id')))
+            .toEqual(['thread-3', 'thread-1', 'thread-4']);
         expect(rowOf('thread-3').querySelector('.thread-run-indicator')).not.toBeNull();
         expect(rowOf('thread-4').querySelector('.thread-awaiting-input')).not.toBeNull();
         expect(rowOf('thread-1').querySelector('.thread-run-indicator, .thread-awaiting-input')).toBeNull();
@@ -382,7 +480,7 @@ describe('chats that need the user, and chats responding', () => {
         expect(row().querySelectorAll('button')).toHaveLength(2);
         rightClick(rowButton(), 120, 240);
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
-        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Move to Project', 'Copy link to chat', 'Delete chat…']);
     });
 });
 
@@ -428,6 +526,21 @@ describe('renaming a chat', () => {
     };
     const rerender = () => act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
 
+    it('renames only the selected copy of a pinned project chat', () => {
+        Zotero.Beaver = { threads: { retainView: () => () => {}, loadThreadPage: vi.fn() } } as any;
+        const pinned = { ...thread, projectId: 'ocean', isPinned: true };
+        mocks.history = makeHistory({ viewKey: 'base', showPinnedGroup: true, pinnedThreads: [pinned], groups: [] });
+        mocks.store.set(projectsAtom, projects);
+        mocks.store.set(threadViewsAtom, new Map([['base|project:ocean', { status: 'ready', ids: [thread.id] }]]));
+        mocks.store.set(threadEntitiesAtom, new Map([[thread.id, pinned]]));
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('[data-project-id="ocean"] button')!.click());
+        expect(container.querySelectorAll('[data-thread-id="thread-1"]')).toHaveLength(2);
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        expect(container.querySelectorAll('.history-row-rename')).toHaveLength(1);
+        expect(row().contains(renameInput())).toBe(true);
+    });
+
     it('keeps what was typed when the row moves to another group while it is renamed', async () => {
         setRunning('thread-1');
         mocks.history = makeHistory({ pinnedThreads: [], groups: [{ label: 'Yesterday', threads: [thread] }] });
@@ -435,14 +548,14 @@ describe('renaming a chat', () => {
         act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
         type(renameInput()!, 'Reading list, drafts');
 
-        // Its response ended, dating it today: the row moves to Today.
+        // The chat was pinned in another window.
         setRunning();
-        mocks.history = makeHistory({ pinnedThreads: [], groups: [{ label: 'Today', threads: [thread] }] });
+        mocks.history = makeHistory({ pinnedThreads: [{ ...thread, isPinned: true }], groups: [] });
         rerender();
         await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
         const input = renameInput()!;
-        expect(input.closest('.beaver-window-nav-group')!.querySelector('.beaver-window-nav-group-label')!.textContent).toBe('Today');
+        expect(input.closest('.beaver-window-nav-group')!.querySelector('.beaver-window-nav-group-label')!.textContent).toBe('Pinned');
         expect(input.value).toBe('Reading list, drafts');
         expect(input.ownerDocument.activeElement).toBe(input);
         expect(mocks.history.renameThread).not.toHaveBeenCalled();

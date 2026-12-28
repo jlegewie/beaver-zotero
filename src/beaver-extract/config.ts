@@ -109,8 +109,8 @@ export interface PDFConfig {
     /** Logger sink (see `PDFLogSink`). */
     log: PDFLogSink;
 
-    /** Optional host hook fired when a worker fails to *start* */
-    onWorkerStartFailure?: (info: WorkerStartFailureInfo) => void;
+    /** Returns whether a restart notice was enqueued, when known. */
+    onWorkerStartFailure?: (info: WorkerStartFailureInfo) => boolean | void;
 
     /**
      * Optional realm-independent timers for internal watchdogs (see

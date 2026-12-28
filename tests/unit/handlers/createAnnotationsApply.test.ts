@@ -123,6 +123,22 @@ describe('a create_highlight_annotations batch that reaches its deadline', () =>
         expect(createPdfHighlightForItem).toHaveBeenCalledOnce();
     });
 
+    it('reports the committed count before an account change interrupts the batch', async () => {
+        const progress = vi.fn();
+        vi.mocked(createPdfHighlightForItem).mockResolvedValue({ library_id: 1, zotero_key: 'ANNOT001' } as any);
+        const response = await executeHighlightsOverSocket({
+            ...request([item(0), item(1)]), operation: { onAnnotationProgress: progress },
+        }, {
+            signal: new AbortController().signal, timeoutSeconds: 25, startTime: Date.now(),
+            assertCurrent: () => {
+                if (progress.mock.calls.length) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+            },
+        });
+        expect(response.error_code).toBe('account_changed');
+        expect(progress).toHaveBeenCalledExactlyOnceWith(1);
+        expect(createPdfHighlightForItem).toHaveBeenCalledOnce();
+    });
+
     it('fails with a timeout when nothing was created yet', async () => {
         await expect(executeHighlightsOverSocket(request([item(0)]),
             { signal: { aborted: true }, timeoutSeconds: 25, startTime: Date.now() } as any))

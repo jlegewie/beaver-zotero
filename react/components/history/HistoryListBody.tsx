@@ -1,9 +1,11 @@
+import { ProjectHistory } from '../projects/ProjectHistory';
 import React, { useState, useEffect } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
-import { useAtomValue, useStore } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
+import { ArrowDownIcon, ArrowRightIcon, Icon, PlusSignIcon } from '@beaver/agent-ui/icons';
 import DraftGroup from './DraftGroup';
-import { chatDraftsAtom } from '../../atoms/threadList';
+import { chatDraftsAtom, collapsedHistorySectionsAtom, projectEditorAtom, projectsAtom, projectsFailedAtom } from '../../atoms/threadList';
 import { currentThreadIdAtom, type ThreadData } from '../../atoms/threads';
 import type { ThreadHistory } from '../../hooks/useThreadHistory';
 import type { TableListEntry } from '../../../src/services/artifacts/tableLibrary';
@@ -60,7 +62,7 @@ export interface HistoryListBodyProps {
 /**
  * The rows of a history list and its states: tables (by date while browsing
  * them, first under their own heading in a search's or filter's results),
- * pinned chats, chats by date, and the loading, error and empty states.
+ * pinned chats, projects, recent chats and the loading, error and empty states.
  * Shared by the chat list overlay and the separate window's sidebar, which
  * draw their own search field, tabs and filter around it.
  */
@@ -80,6 +82,9 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
 }) => {
     const store = useStore();
     const drafts = useAtomValue(chatDraftsAtom);
+    const projects = useAtomValue(projectsAtom);
+    const projectsFailed = useAtomValue(projectsFailedAtom);
+    const [collapsed, setCollapsed] = useAtom(collapsedHistorySectionsAtom);
     const query = history.searchQuery.trim();
     const [matches, setMatches] = useState<Set<string>>();
     const user = drafts[0]?.userId;
@@ -116,6 +121,27 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
         </section>
     );
     const kindHeading = (kind: 'chats' | 'tables') => <HistoryKindHeading kind={kind} className={style.label} />;
+    const chatGroup = (label: keyof typeof collapsed, rows: React.ReactNode) => {
+        const closed = collapsed[label];
+        return group(
+            <div className={`${style.label} history-section-heading`}>
+                <button type="button" aria-expanded={!closed}
+                    onClick={() => setCollapsed(previous => ({ ...previous, [label]: !previous[label] }))}>
+                    {label}
+                    <Icon icon={closed ? ArrowRightIcon : ArrowDownIcon} size={11} aria-hidden="true" className="-ml-1" />
+                </button>
+                {label === 'Projects' && (
+                    <button type="button" className="history-add-project" aria-label="New Project" title="New Project"
+                        onClick={() => store.set(projectEditorAtom, {})}>
+                        <Icon icon={PlusSignIcon} size={13} aria-hidden="true" />
+                    </button>
+                )}
+            </div>,
+            label === 'Projects' ? label : `${label} chats`,
+            <div hidden={closed}>{rows}</div>,
+            label,
+        );
+    };
 
     const tableRows = (tables: TableListEntry[], query = '') => tables.map(table => (
         <TableHistoryRow
@@ -128,7 +154,8 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
         />
     ));
 
-    const chatRow = (thread: ThreadData) => (
+    // A chat can appear in Recent or Pinned and inside its open project.
+    const renderChat = (thread: ThreadData, rowId: string) => (
         <ChatHistoryRow
             key={thread.id}
             thread={thread}
@@ -140,7 +167,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             inWindow={inWindow}
             isForeign={isForeign?.(thread) ?? false}
             renameField={renameField}
-            renaming={editingThreadId === thread.id}
+            renaming={editingThreadId === rowId}
             onSelect={t => {
                 // Even if history failed, the session may now show its
                 // existing runs or a retry prompt. A declined load stays here.
@@ -149,12 +176,15 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
                 });
             }}
             onTogglePin={history.togglePin}
-            onStartRename={t => setEditingThreadId(t.id)}
+            onStartRename={() => setEditingThreadId(rowId)}
             onRename={(t, name) => { setEditingThreadId(null); void history.renameThread(t.id, name); }}
             onCancelRename={() => setEditingThreadId(null)}
             onDelete={t => { void history.deleteThread(t.id); }}
         />
     );
+
+    const chatRow = (thread: ThreadData) => renderChat(thread, thread.id);
+    const projectRow = (thread: ThreadData) => renderChat(thread, `project:${thread.id}`);
 
     // What the list shows: browsing tables, or a search's or filter's
     // results, where matching tables come before the chats.
@@ -178,8 +208,10 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     const showChatDrafts = filterLabel === null && showChats;
     const firstMessages = showChatDrafts ? drafts.filter(({ id, threadId, preview }) =>
         threadId === null && (!query || matches?.has(id) || preview.toLowerCase().includes(query.toLowerCase()))) : [];
-    // Pinned chats come from every known chat, not only this view's page.
-    const hasRows = groups.length > 0 || pinnedThreads.length > 0;
+    // Keep the current sections until the debounced search actually replaces them.
+    const browsingChats = history.showPinnedGroup;
+    const showProjects = browsingChats && !query;
+    const hasRows = groups.length > 0 || pinnedThreads.length > 0 || (showProjects && (projects.length > 0 || projectsFailed));
     // Tables match as the user types; chats once the search settles. Until
     // then no chat result is "not found".
     const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');
@@ -216,8 +248,17 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             {combined && showTables && !showChats && !tablesListed && tableSource && empty(noTablesLabel)}
             {showChats && (
                 <>
-                    {pinnedThreads.length > 0 && group('Pinned', 'Pinned chats', pinnedThreads.map(chatRow))}
-                    {combined ? (
+                    {pinnedThreads.length > 0 && chatGroup('Pinned', pinnedThreads.map(chatRow))}
+                    {showProjects && chatGroup('Projects', <>
+                        {projectsFailed && <Button variant="ghost-secondary" onClick={() => void Zotero.Beaver.threads.loadProjects(true)}>
+                            Retry loading projects
+                        </Button>}
+                        {projects.map(project => <ProjectHistory key={project.id} project={project}
+                            history={history} density={style.density} chatRow={projectRow} onOpened={onChatOpened} />)}
+                    </>)}
+                    {browsingChats ? (
+                        groups.length > 0 && chatGroup('Recent', groups.flatMap(g => g.threads).map(chatRow))
+                    ) : combined ? (
                         groups.length > 0 && group(kindHeading('chats'), 'Matching chats', groups.flatMap(g => g.threads).map(chatRow))
                     ) : groups.map((dateGroup, index) => group(
                         variant === 'nav' && activeQuery && index === 0 ? 'Results' : dateGroup.label,
@@ -250,7 +291,7 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
 
                     {isLoading && !hasRows && spinner(variant === 'nav' ? 16 : 18)}
 
-                    <div ref={sentinelRef} style={{ minHeight: view.hasMore ? 32 : 1 }}>
+                    <div ref={sentinelRef} hidden={browsingChats && collapsed.Recent && groups.length > 0} style={{ minHeight: view.hasMore ? 32 : 1 }}>
                         {isLoading && hasRows && (
                             <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
                                 <Spinner size={16} />

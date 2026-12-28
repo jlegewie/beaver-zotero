@@ -59,7 +59,7 @@ export const EditMetadataPreview: React.FC<EditMetadataPreviewProps> = ({
 
     return (
         <div className="edit-metadata-preview">
-            <div className="flex flex-col gap-3">
+            <div className="display-flex flex-col gap-3">
                 {edits.map((edit, index) => {
                     const currentValue = currentValues[edit.field];
                     const appliedEdit = appliedEdits?.find(ae => ae.field === edit.field);
@@ -76,7 +76,7 @@ export const EditMetadataPreview: React.FC<EditMetadataPreviewProps> = ({
                     return (
                         <div
                             key={`${edit.field}-${index}`}
-                            className="flex flex-col gap-1"
+                            className="display-flex flex-col gap-1"
                         >
                             <div className="text-sm font-color-primary font-medium px-3 py-1">
                                 {formatFieldName(displayField)}
@@ -103,7 +103,7 @@ export const EditMetadataPreview: React.FC<EditMetadataPreviewProps> = ({
                 })}
 
                 {hasCreatorChanges && (
-                    <div className="flex flex-col gap-1">
+                    <div className="display-flex flex-col gap-1">
                         <div className="text-sm font-color-primary font-medium px-3 py-1">
                             Creators
                         </div>

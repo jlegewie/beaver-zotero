@@ -269,8 +269,8 @@ describe('zoteroItemData.resolveLinkedObject', () => {
     });
 
     it('falls back to a collection when the key names no item', async () => {
-        getByLibraryAndKey.mockReturnValue({ key: 'ANVV522N' });
-        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'collection' });
+        getByLibraryAndKey.mockReturnValue({ key: 'ANVV522N', name: 'Reading' });
+        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'collection', name: 'Reading' });
         expect(getByLibraryAndKey).toHaveBeenCalledWith(1, 'ANVV522N');
     });
 
@@ -278,5 +278,39 @@ describe('zoteroItemData.resolveLinkedObject', () => {
         expect(await zoteroItemData.resolveLinkedObject!(ref)).toBeNull();
         resolveLibraryRef.mockReturnValue(null);
         expect(await zoteroItemData.resolveLinkedObject!(ref)).toBeNull();
+    });
+});
+
+describe('zoteroItemData.subscribeCollectionChanges', () => {
+    const registerObserver = vi.fn(() => 'observer-1');
+    const unregisterObserver = vi.fn();
+    const getIDFromLibraryAndKey = vi.fn();
+    const ref = { library_id: 0, library_ref: 'u', zotero_key: 'ANVV522N' };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        (Zotero as any).Notifier = { registerObserver, unregisterObserver };
+        (Zotero as any).Collections = { getIDFromLibraryAndKey };
+        resolveLibraryRef.mockReturnValue(1);
+        getIDFromLibraryAndKey.mockReturnValue(42);
+    });
+
+    it('reports changes to this collection only, until unsubscribed', () => {
+        const changed = vi.fn();
+        const unsubscribe = zoteroItemData.subscribeCollectionChanges!(ref, changed);
+        const [observer, types] = registerObserver.mock.calls[0] as unknown as [{ notify: (...args: unknown[]) => void }, string[]];
+        expect(types).toEqual(['collection']);
+        observer.notify('modify', 'collection', [7], {});
+        expect(changed).not.toHaveBeenCalled();
+        observer.notify('modify', 'collection', [7, 42], {});
+        expect(changed).toHaveBeenCalledTimes(1);
+        unsubscribe();
+        expect(unregisterObserver).toHaveBeenCalledWith('observer-1');
+    });
+
+    it('observes nothing for a collection this computer lacks', () => {
+        getIDFromLibraryAndKey.mockReturnValue(false);
+        zoteroItemData.subscribeCollectionChanges!(ref, vi.fn())();
+        expect(registerObserver).not.toHaveBeenCalled();
     });
 });

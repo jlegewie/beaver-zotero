@@ -198,10 +198,6 @@ export const TagCloseTrigger = forwardRef<HTMLButtonElement, TagCloseTriggerProp
     const { onClose, closable } = useTagContext();
     const { icon, onClick, ...rest } = props;
 
-    if (!closable) {
-      return null;
-    }
-
     const handleClick = useCallback(
       (e: MouseEvent<HTMLButtonElement>) => {
         onClick?.(e);
@@ -209,6 +205,10 @@ export const TagCloseTrigger = forwardRef<HTMLButtonElement, TagCloseTriggerProp
       },
       [onClick, onClose]
     );
+
+    if (!closable) {
+      return null;
+    }
 
     return (
       <button

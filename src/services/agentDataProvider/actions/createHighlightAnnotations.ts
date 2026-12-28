@@ -28,7 +28,7 @@ import { canUseReaderContentType } from '../../attachmentContentType';
 import type { ActionExecuteRequest, ActionValidateRequest } from '../operationContext';
 import { checkAborted, TimeoutContext } from '../timeout';
 import { checkLibraryExcluded, getAttachmentFileStatus, getDeferredToolPreference, validateLibraryAccess } from '../utils';
-import { toExecuteResponse } from './actionExecution';
+import { assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
 import {
     annotationBatchError,
     createdRow,
@@ -275,6 +275,7 @@ export async function validateCreateHighlightAnnotationsAction(
 export async function applyCreateHighlightAnnotations(
     rawData: Record<string, any>,
     ctx: TimeoutContext,
+    onProgress?: (created: number) => void,
 ): Promise<CreateHighlightAnnotationsResultData> {
     const data = normalizeActionData(rawData);
     const { requested_ref, resolved_ref, items, tags } = data;
@@ -301,8 +302,8 @@ export async function applyCreateHighlightAnnotations(
     await withNotifierBatch(async (notifications) => {
         for (const [position, item] of items.entries()) {
             if (stopForDeadline(ctx, `create_highlight_annotations:item_${item.index}`, items, position, created, failed)) break;
-
             try {
+                assertLibraryNotExcluded(attachment.libraryID);
                 if (contentKind === 'epub') {
                     created.push(createdRow(item, await createEpubHighlightAnnotation(attachment, {
                         sectionHref: item.section_href ?? undefined,
@@ -340,6 +341,7 @@ export async function applyCreateHighlightAnnotations(
             } catch (error) {
                 failed.push(failedRow(item, error));
             }
+            onProgress?.(created.length);
         }
     });
 
@@ -359,5 +361,5 @@ export async function executeCreateHighlightAnnotationsAction(
     ctx: TimeoutContext,
 ): Promise<WSAgentActionExecuteResponse> {
     return toExecuteResponse(request.request_id, 'executeCreateHighlightAnnotationsAction',
-        () => applyCreateHighlightAnnotations(request.action_data ?? {}, ctx));
+        () => applyCreateHighlightAnnotations(request.action_data ?? {}, ctx, request.operation?.onAnnotationProgress));
 }

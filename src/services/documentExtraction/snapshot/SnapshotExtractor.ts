@@ -118,7 +118,7 @@ export async function resolveSnapshotSectionMeta(
         url = undefined;
     }
     try {
-        title = item.getField?.("title") || undefined;
+        title = item.getField?.("title", false, true) || undefined;
     } catch {
         title = undefined;
     }

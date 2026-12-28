@@ -29,7 +29,7 @@ export async function rowDocumentChoices(row: Row): Promise<RowDocumentChoice[]>
     if (libraryID == null) return [];
     const item = (await Zotero.Items.getByLibraryAndKeyAsync(libraryID, ref.zotero_key)) as Zotero.Item | false;
     if (!item || !item.isRegularItem()) return [];
-    await Zotero.Items.loadDataTypes([item], ['childItems']);
+    await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems']);
     const attachments = (await Zotero.Items.getAsync(item.getAttachments(false) as number[])) as Zotero.Item[];
     if (attachments.length) await Zotero.Items.loadDataTypes(attachments, ['itemData']);
     const best = (await item.getBestAttachment()) as Zotero.Item | false;
@@ -40,7 +40,7 @@ export async function rowDocumentChoices(row: Row): Promise<RowDocumentChoice[]>
         if (!isRowDocumentKind(getReadableContentKind(attachment))) continue;
         let title = '';
         try {
-            title = attachment.getField('title') as string;
+            title = attachment.getField('title', false, true) as string;
         } catch {
             title = '';
         }

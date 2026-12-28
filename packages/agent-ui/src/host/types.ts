@@ -255,13 +255,15 @@ export interface ResolvedItemDisplay {
 
 /**
  * What a key in an object link (`[Smith 2004](u-KEY)`) names, for the link's
- * type icon.
+ * type icon and for a citation whose id names a collection.
  */
 export interface LinkedObject {
     /** `table` is a research table, which a client may store as an attachment. */
     kind: 'item' | 'attachment' | 'note' | 'annotation' | 'collection' | 'table';
     /** Attachments only: the broad content kind ("pdf", "epub", "snapshot", …), when the client can say. */
     contentKind?: string;
+    /** Collections only: the collection's name. */
+    name?: string;
 }
 
 /**
@@ -304,12 +306,19 @@ export interface ItemDataHost {
     ): Promise<ResolvedItemDisplay | null>;
     /**
      * Say what the key of an object link names (an item, attachment, note,
-     * annotation or collection), so the link can show a type icon. Resolved
+     * annotation or collection), so the link can show a type icon and an invalid
+     * citation that names a collection can show the collection. Resolved
      * like `navigation.revealObject`: an item key first, then a collection key.
      * Returns null when the key names nothing this client can see. Optional —
-     * without it, object links show no type icon.
+     * without it, object links show no type icon and such a citation stays invalid.
      */
     resolveLinkedObject?(ref: ZoteroItemReference): Promise<LinkedObject | null>;
+    /**
+     * Call `changed` when a collection is renamed, moved, trashed or deleted,
+     * so the chat can show its current name. Returns the unsubscribe function.
+     * Optional: without it, a shown name is refreshed when it next mounts.
+     */
+    subscribeCollectionChanges?(ref: ZoteroItemReference, changed: () => void): () => void;
     /**
      * Resolve a library's display name for a tool-call header label. Accepts the
      * raw `library` arg (numeric id or name). Returns null when unavailable.

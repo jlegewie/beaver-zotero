@@ -354,47 +354,45 @@ export const EditNotePreview: React.FC<EditNotePreviewProps> = ({
 
     return (
         <div className="edit-note-preview">
-            <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1">
-                    {/* A rewrite discards everything the payload omits, so the
-                        card must say so before the diff — the diff itself is
-                        easy to read as an ordinary long edit. */}
-                    {isRewrite && (
-                        <div
-                            className={`text-sm font-medium px-3 py-1 ${
-                                rewriteScope?.isDestructive && !isApplied
-                                    ? 'font-color-red'
-                                    : 'font-color-secondary'
-                            }`}
-                        >
-                            {formatRewriteScope(rewriteScope)}
-                        </div>
-                    )}
-                    {/* Show header for str_replace_all mode */}
-                    {operation === 'str_replace_all' && (
-                        <div className="text-sm font-color-primary font-medium px-3 py-1">
-                            {isDelete ? 'Delete' : 'Replace'}
-                            {' (all occurrences)'}
-                            {occurrencesReplaced != null && occurrencesReplaced > 0
-                                ? ` — ${occurrencesReplaced} occurrence${occurrencesReplaced === 1 ? '' : 's'}`
-                                : ''}
-                        </div>
-                    )}
-                    <div className="inline-diff-container">
-                        {splitIntoParagraphs(inlineSegments).map((para, pi) => {
-                            const isHeading = para.length > 0
-                                && para[0].text.charAt(0) === HEADING_START;
-                            const cls = [
-                                pi > 0 ? 'inline-diff-para' : '',
-                                isHeading ? 'inline-diff-heading' : '',
-                            ].filter(Boolean).join(' ') || undefined;
-                            return (
-                                <div key={pi} className={cls}>
-                                    {renderFormattedParagraph(para)}
-                                </div>
-                            );
-                        })}
+            <div className="display-flex flex-col gap-1">
+                {/* A rewrite discards everything the payload omits, so the
+                    card must say so before the diff — the diff itself is
+                    easy to read as an ordinary long edit. */}
+                {isRewrite && (
+                    <div
+                        className={`text-sm font-medium px-3 py-1 ${
+                            rewriteScope?.isDestructive && !isApplied
+                                ? 'font-color-red'
+                                : 'font-color-secondary'
+                        }`}
+                    >
+                        {formatRewriteScope(rewriteScope)}
                     </div>
+                )}
+                {/* Show header for str_replace_all mode */}
+                {operation === 'str_replace_all' && (
+                    <div className="text-sm font-color-primary font-medium px-3 py-1">
+                        {isDelete ? 'Delete' : 'Replace'}
+                        {' (all occurrences)'}
+                        {occurrencesReplaced != null && occurrencesReplaced > 0
+                            ? ` — ${occurrencesReplaced} occurrence${occurrencesReplaced === 1 ? '' : 's'}`
+                            : ''}
+                    </div>
+                )}
+                <div className="inline-diff-container">
+                    {splitIntoParagraphs(inlineSegments).map((para, pi) => {
+                        const isHeading = para.length > 0
+                            && para[0].text.charAt(0) === HEADING_START;
+                        const cls = [
+                            pi > 0 ? 'inline-diff-para' : '',
+                            isHeading ? 'inline-diff-heading' : '',
+                        ].filter(Boolean).join(' ') || undefined;
+                        return (
+                            <div key={pi} className={cls}>
+                                {renderFormattedParagraph(para)}
+                            </div>
+                        );
+                    })}
                 </div>
             </div>
         </div>

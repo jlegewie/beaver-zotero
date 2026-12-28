@@ -185,7 +185,8 @@ export async function saveDownloadedAttachment(
             const current = await Zotero.Items.getByLibraryAndKeyAsync(item.libraryID, item.key);
             if (!current || current.deleted) throw new Error('Attachment parent item is unavailable');
             if (options.skipIfPdfExists) {
-                const ids = await current.getAttachments();
+                await Zotero.Items.loadDataTypes([current], ['childItems']);
+                const ids = current.getAttachments();
                 const existing = await Promise.all(ids.map(id => Zotero.Items.getAsync(id)));
                 options.assertCurrent();
                 const pdf = existing.find(candidate => candidate && !candidate.deleted && isPdfDocument(candidate));

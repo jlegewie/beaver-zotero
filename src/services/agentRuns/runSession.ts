@@ -70,6 +70,8 @@ export interface RetryCommit {
 let sessionSeq = 0;
 
 export class RunSession {
+    /** Retained across pre-admission retries until the chat has an id. */
+    newChatProjectId?: string | null;
     /** Identifies the session in the registry, in owner tokens and in diagnostics. */
     readonly id = `s${++sessionSeq}-${Date.now().toString(36)}`;
 

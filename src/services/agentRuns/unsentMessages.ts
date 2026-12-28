@@ -25,6 +25,7 @@ export interface UnsentItemRef {
 
 /** A message box's content as plain data, free of window objects. Pills and files are opaque composer types. */
 export interface UnsentDraft {
+    projectId?: string | null;
     content: string;
     pills: unknown[];
     items: UnsentItemRef[];

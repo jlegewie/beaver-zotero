@@ -133,7 +133,7 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             for (let i = 0; i < topResults.length; i++) {
                 const result = topResults[i];
                 const item = itemMap.get(result.itemId);
-                console.log(`${i + 1}. [${result.similarity.toFixed(3)}] ${item?.getField('title') || 'Unknown'}`);
+                console.log(`${i + 1}. [${result.similarity.toFixed(3)}] ${item?.getField('title', false, true) || 'Unknown'}`);
             }
             console.groupEnd();
         } catch (error) {
@@ -156,7 +156,7 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        console.log("[PDF Test] Starting line-based extraction for:", pdfItem.getField("title") || pdfItem.getDisplayTitle());
+        console.log("[PDF Test] Starting line-based extraction for:", pdfItem.getField("title", false, true) || pdfItem.getDisplayTitle());
 
         try {
             const path = await pdfItem.getFilePathAsync();
@@ -528,7 +528,7 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        const title = pdfItem.getField("title") || pdfItem.getDisplayTitle();
+        const title = pdfItem.getField("title", false, true) || pdfItem.getDisplayTitle();
         console.log(`[OCR Detection Test] Analyzing: ${title}`);
 
         try {
@@ -616,7 +616,7 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        const title = pdfItem.getField("title") || pdfItem.getDisplayTitle();
+        const title = pdfItem.getField("title", false, true) || pdfItem.getDisplayTitle();
         console.log(`[PDF Search Test] Searching in: ${title}`);
         console.log(`[PDF Search Test] Query: "${query}"`);
 
