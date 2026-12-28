@@ -99,7 +99,7 @@ const AdvancedSection: React.FC = () => {
         }
     }, []);
 
-    // --- Copy MCP config for HTTP clients ---
+    // --- Copy MCP config for stdio clients ---
     const handleCopyMcpConfig = useCallback(async () => {
         try {
             const scriptPath = await ensureMcpBridgeScript();
@@ -107,9 +107,6 @@ const AdvancedSection: React.FC = () => {
                 command: "node",
                 args: [scriptPath],
             };
-            if (mcpServerPort !== 23119) {
-                serverConfig.args.push(String(mcpServerPort));
-            }
             const config = JSON.stringify({
                 mcpServers: {
                     "beaver-zotero": serverConfig,
@@ -121,11 +118,11 @@ const AdvancedSection: React.FC = () => {
         } catch (err: any) {
             logger(`Failed to copy MCP config: ${err?.message}`, 1);
         }
-    }, [mcpServerPort]);
+    }, []);
 
     const mcpEndpointUrl = `http://localhost:${mcpServerPort}/beaver/mcp`;
 
-    // --- Copy MCP config for HTTPS-only clients ---
+    // --- Copy MCP config for HTTP clients ---
     const handleCopyMcpHttpConfig = useCallback(async () => {
         const config = JSON.stringify({
             mcpServers: {
@@ -280,7 +277,7 @@ const AdvancedSection: React.FC = () => {
                 />
                 <SettingsRow
                     title="Enable Write Tools"
-                    description="Allow MCP clients to create Zotero notes, highlights, and sticky-note annotations. Changing setting requires reloading of the MCP server."
+                    description="Allow MCP clients to create Zotero notes, highlights, and sticky-note annotations. Your MCP app decides when to ask for approval. Beaver’s “always ask” settings don’t apply."
                     onClick={handleMcpWriteToolsToggle}
                     hasBorder
                     tooltip="Advertise and allow the MCP tools that write to your library"
@@ -320,10 +317,10 @@ const AdvancedSection: React.FC = () => {
                     }
                 />
                 <SettingsRow
-                    title="Config for HTTPS-Only Clients"
+                    title="Config for stdio Clients"
                     description={
                         <span style={{ opacity: mcpServerEnabled ? 1 : 0.45 }}>
-                            For clients that only connect to HTTPS endpoints (e.g., Claude Desktop). Requires Node.js.
+                            For clients that launch a local command (e.g., Claude Desktop). Requires Node.js.
                         </span>
                     }
                     hasBorder

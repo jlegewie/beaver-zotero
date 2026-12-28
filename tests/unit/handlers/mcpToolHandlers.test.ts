@@ -85,6 +85,9 @@ beforeEach(() => {
 // Import useMcpServer — mocks are already wired
 // ---------------------------------------------------------------------------
 
+import { TOOL_BASE_LABELS } from '@beaver/agent-core/run-state/toolCallRequest';
+import { catalog } from '../../../src/services/localEndpoints/mcp/catalog';
+import { CollectionResolutionError } from '../../../src/services/collections/collectionIdentity';
 import { registerMcpServer, getMcpBridgeScriptPath, ensureMcpBridgeScript } from '../../../src/services/localEndpoints/mcp';
 
 // ---------------------------------------------------------------------------
@@ -234,17 +237,17 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             }
         });
 
-        it('describes read_attachment as supporting PDFs and EPUB sections', async () => {
+        it('describes read_attachment as supporting PDFs, EPUB pages and snapshots', async () => {
             const result = await listTools(endpoint);
             const readAttachmentTool = result.tools.find((tool: any) => tool.name === 'read_attachment');
 
-            expect(readAttachmentTool?.description).toContain('PDF or EPUB');
-            expect(readAttachmentTool?.description).toContain('EPUB sections');
+            expect(readAttachmentTool?.description).toContain('HTML snapshot');
+            expect(readAttachmentTool?.description).toContain('physical or synthetic extraction pages');
             expect(readAttachmentTool?.description).toContain('“p. N” is the printed label');
             expect(readAttachmentTool?.description).toContain('“PDF p. N”, page arguments and <pageN> tags use 1-based physical pages');
             expect(readAttachmentTool?.description).not.toContain('Only PDF attachments');
-            expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('section ordinal');
-            expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('section ordinal');
+            expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('extraction pages');
+            expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('extraction pages');
         });
 
         it('advertises MCP tool annotations', async () => {
@@ -1446,6 +1449,25 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             });
         });
 
+        it('omits excluded lookup records from a saved note with citation examples in code', async () => {
+            mockValidateCreateNoteAction.mockResolvedValueOnce({ valid: true });
+            const missing = { error_code: 'not_found', error: 'Missing reference' };
+            mockExecuteCreateNoteAction.mockResolvedValueOnce({
+                success: true,
+                result_data: {
+                    library_id: 1, zotero_key: 'NOTEKEY1',
+                    cited_items_data: { errors: [
+                        { error_code: 'library_excluded', error: 'The library "private" is excluded from Beaver.', reference: { library_id: 2 } },
+                        missing,
+                    ] },
+                },
+            });
+            const result = await callTool(endpoint, 'create_note', {
+                title: 'Example', content: '`<citation id="2-ABCD1234"/>`',
+            });
+            expect(JSON.parse(result.content[0].text).citation_issues.errors).toEqual([missing]);
+        });
+
         it('omits collection when creating a child note', async () => {
             mockValidateCreateNoteAction.mockResolvedValue({ valid: true });
             mockExecuteCreateNoteAction.mockResolvedValue({
@@ -1685,7 +1707,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(att.filename).toBe('paper.pdf');
             expect(att.content_type).toBe('application/pdf');
             expect(att.status).toBe('available');
-            expect(att.page_count).toBeNull();
+            expect(att.page_count).toBeUndefined();
             expect(att.annotations_count).toBe(4);
         });
 
@@ -1724,6 +1746,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                         filename: 'paper.pdf',
                         contentType: 'application/pdf',
                         path: null,
+                        file_status: { status: 'unreadable', status_reason: 'File missing' },
                     }],
                 }],
                 not_found: [],
@@ -1732,7 +1755,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             const result = await callTool(endpoint, 'get_item_details', { item_ids: ['1-KEY1'] });
             const data = JSON.parse(result.content[0].text);
 
-            expect(data.items[0].attachments[0].status).toBe('unavailable');
+            expect(data.items[0].attachments[0]).toMatchObject({ status: 'unavailable', status_reason: 'File missing' });
         });
 
         it('transforms child notes when requested', async () => {
@@ -1759,7 +1782,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(data.items[0].notes).toEqual([{
                 item_id: '1-NOTE1',
-                title: null,
                 parent_item_id: '1-KEY1',
                 parent_title: 'Parent Paper',
                 date_modified: '2026-06-05T10:00:00Z',
@@ -1842,7 +1864,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID when parseable', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListCollectionsRequest.mockResolvedValue({
                 type: 'list_collections',
                 collections: [],
@@ -1852,7 +1874,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_collections', { library: '42' });
 
             const req = mockHandleListCollectionsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(42);
+            expect(req.library_id).toBe('42');
         });
 
         it('passes library as string when not numeric', async () => {
@@ -2027,7 +2049,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListTagsRequest.mockResolvedValue({
                 type: 'list_tags',
                 tags: [],
@@ -2037,7 +2059,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_tags', { library: '7' });
 
             const req = mockHandleListTagsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(7);
+            expect(req.library_id).toBe('7');
         });
 
         it('passes library as string name', async () => {
@@ -2205,7 +2227,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListItemsRequest.mockResolvedValue({
                 type: 'list_items',
                 items: [],
@@ -2215,7 +2237,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_items', { library: '1' });
 
             const req = mockHandleListItemsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(1);
+            expect(req.library_id).toBe('1');
         });
 
         it('passes library as string name', async () => {
@@ -2975,6 +2997,26 @@ describe('MCP libraries and annotations', () => {
                 expect(JSON.parse(result.content[0].text)).toMatchObject({ total_created: 1, total_failed: 1, failed: [{ index: 1, error: 'Missing geometry' }] });
             });
 
+            it('reports partial writes without identifiers across a change in access', async () => {
+                execute.mockImplementationOnce(async () => {
+                    Zotero.Beaver.searchableLibraryIds = [999];
+                    return { success: true, result_data: { created: [created], failed: [{ index: 1, error: 'private' }], total_created: 1, total_failed: 1 } };
+                });
+                const result = await callTool(endpoint, name, { attachment_id: 'u-ATT00001', items: [item, item] });
+                expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 1, warning: expect.stringContaining('access changed') });
+                expect(result.isError).toBe(true);
+            });
+
+            it('acknowledges saved items even when the executor aborts the rest of the batch', async () => {
+                execute.mockImplementationOnce(async request => {
+                    request.operation.onAnnotationProgress(1);
+                    zotero.Beaver.account.getGeneration = () => 2;
+                    return { success: false, error: 'Account changed' };
+                });
+                const result = await callTool(endpoint, name, { attachment_id: 'u-ATT00001', items: [item, item] });
+                expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 1, warning: expect.stringContaining('access changed') });
+            });
+
             it('reports execution errors without pretending annotations were created', async () => {
                 execute.mockResolvedValue({ success: false, error: 'Library became excluded' });
                 expect((await callTool(endpoint, name, { attachment_id: '1-ATT00001', items: [item] })).isError).toBe(true);
@@ -3082,4 +3124,74 @@ it('discards an MCP read that completes after library access is revoked', async 
     const result = await callTool(endpoint, 'list_libraries');
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('MCP access changed');
+});
+
+it.each([
+    ['list_items', mockHandleListItemsRequest],
+    ['list_tags', mockHandleListTagsRequest],
+    ['list_collections', mockHandleListCollectionsRequest],
+] as const)('preserves digit-prefixed names in %s', async (name, handler) => {
+    const endpoint = setupMcpEndpoint();
+    for (const library of ['2024 Papers', '2 Projects', '2', 2]) {
+        handler.mockResolvedValueOnce({ error: 'The library "private" is excluded from Beaver' });
+        const result = await callTool(endpoint, name, { library });
+        expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ library_id: library }));
+        expect(result.content[0].text).not.toContain('private');
+    }
+});
+
+it.each([
+    ['collection_not_found', 'Collection not found: "Excluded studies". Call list_collections.'],
+    ['library_not_searchable', 'Library access is still loading. Retry after initialization.'],
+])('preserves collection recovery guidance for %s', async (code, message) => {
+    mockMcpWriteToolsEnabled.value = true;
+    mockValidateCreateNoteAction.mockRejectedValueOnce(new CollectionResolutionError(code as CollectionResolutionError['code'], message));
+    const result = await callTool(setupMcpEndpoint(), 'create_note', { title: 'title', content: 'body', collection: 'Excluded studies' });
+    expect(result.content[0].text).toBe(message);
+});
+
+it('reports a committed note across account change and endpoint shutdown without returning content', async () => {
+    const stop = registerMcpServer(true);
+    const endpoint = new zotero.Server.Endpoints['/beaver/mcp']();
+    mockValidateCreateNoteAction.mockResolvedValueOnce({ valid: true });
+    mockExecuteCreateNoteAction.mockImplementationOnce(async () => {
+        stop();
+        zotero.Beaver.account.getGeneration = () => 2;
+        return { success: true, result_data: { library_id: 1, zotero_key: 'PRIVATE1', note_content: 'private' } };
+    });
+    const result = await callTool(endpoint, 'create_note', { title: 'title', content: 'body' });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 0, warning: expect.stringContaining('access changed') });
+});
+
+
+it('accounts for every named agent tool with an MCP equivalent or an omission reason', () => {
+    const aliases: Record<string, string> = {
+        item_search_by_topic: 'search_by_topic', item_search_by_metadata: 'search_by_metadata',
+        read: 'read_attachment', read_pages: 'read_attachment', get_metadata: 'get_item_details',
+        get_annotations: 'find_annotations', add_highlight_annotations: 'create_highlight_annotations',
+        add_note_annotations: 'create_note_annotations',
+    };
+    const omitted = {
+        'Chat interaction and orchestration': ['load_capability', 'search_tools', 'return_suggestions', 'ask_user_question', 'load_tool_results', 'batch_start', 'batch_resolve', 'batch_digest', 'batch_results'],
+        'Internal files and help': ['read_documentation', 'read_file'],
+        'Requires external research services': ['fulltext_search', 'fulltext_search_keywords', 'search_external_references', 'external_search', 'web_search', 'lookup_work', 'find_related_works', 'find_book_chapters', 'pubmed_search', 'openalex_search_by_topic', 'openalex_search_by_keywords', 'openalex_resolve_names', 'trials_search', 'search_trials', 'get_trial'],
+        'No MCP adapter for this search or viewer': ['item_search', 'zotero_search', 'find_duplicates', 'search_in_documents', 'search_in_attachment', 'search_in_attachments', 'find_in_attachments', 'view_pages', 'view_page_images', 'view', 'read_table'],
+        'Requires table or extraction jobs': ['create_table', 'edit_table', 'fill_table', 'extract', 'find_highlight_passages'],
+        'Outside note and annotation creation permissions': ['edit_metadata', 'edit_annotations', 'delete_annotations', 'edit_note', 'organize_items', 'edit_item_tags', 'edit_item_collections', 'create_collection', 'merge_items', 'manage_tags', 'manage_collections', 'create_zotero_item', 'create_items'],
+    };
+    const names = new Set(catalog.map(entry => entry.def.name));
+    expect(names.size).toBe(13);
+    const uncovered = Object.keys(TOOL_BASE_LABELS).filter(name => !names.has(aliases[name] ?? name));
+    expect(uncovered.sort()).toEqual(Object.values(omitted).flat().sort());
+    for (const { def, group } of catalog) expect(def.annotations.readOnlyHint).toBe(group === 'research');
+});
+
+it('preserves the supplied citation ID while removing the excluded library name', async () => {
+    mockMcpWriteToolsEnabled.value = true;
+    mockValidateCreateNoteAction.mockResolvedValueOnce({
+        valid: false, error: 'Cannot cite id="2-ABCD1234": The library "private "name"\n" is excluded from Beaver.',
+    });
+    const result = await callTool(setupMcpEndpoint(), 'create_note', { title: 'title', content: 'body' });
+    expect(result.content[0].text).toBe('Cannot cite id="2-ABCD1234": This library is excluded from Beaver.');
 });
