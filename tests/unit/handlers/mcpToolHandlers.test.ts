@@ -3256,8 +3256,35 @@ describe('MCP read tools', () => {
         expect(denied.error).toMatch(/excluded/);
         expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledTimes(1);
         expect(file.passages[0]).toMatchObject({ page: 2, loc: 's2.1', page_label: 'ii' });
+        expect(file.passages[0]).not.toHaveProperty('truncated');
         const read = await callTool(endpoint, 'read_attachment', { attachment_id, start_page: 2, include_sentence_ids: true });
         expect(JSON.parse(read.content[0].text).pages[0].passages[0].sentence_id).toBe(file.passages[0].loc);
+    });
+
+    it('keeps the strongest matching sentence and marks omitted context', async () => {
+        const sentences = ['Cohort background.', 'Details. '.repeat(150), 'Cohort attrition fell.', 'See appendix.']
+            .map((text, i) => ({ id: 's' + (i + 1), text }));
+        mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'snapshot', sections: [
+            { index: 0, items: [{ kind: 'text', sentences }] },
+        ] } });
+        const search = await callTool(setupMcpEndpoint(), 'find_in_attachments', {
+            attachment_ids: ['ABC23456'], query: 'cohort attrition',
+        });
+        expect(JSON.parse(search.content[0].text).results[0].passages[0]).toMatchObject({
+            text: 'Cohort attrition fell. See appendix.', truncated: true, sentence_ids: ['s3', 's4'], loc: 's3-s4',
+        });
+    });
+
+    it('reports just the lines shown when the best line is longer than the snippet', async () => {
+        const lines = ['Cohort', 'Background '.repeat(140) + 'cohort attrition', 'Appendix']
+            .map((text, i) => ({ line: i + 1, text }));
+        mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'text', document: { lines, lineCount: 3 } } });
+        const search = await callTool(setupMcpEndpoint(), 'find_in_attachments', {
+            attachment_ids: ['ABC23456'], query: 'cohort attrition',
+        });
+        const passage = JSON.parse(search.content[0].text).results[0].passages[0];
+        expect(passage).toMatchObject({ start_line: 2, end_line: 2, truncated: true, text: expect.stringContaining('cohort attrition') });
+        expect(passage.text.length).toBeLessThanOrEqual(1200);
     });
 
     it('rejects unknown, reversed and mismatched sentence anchors without a write', async () => {
@@ -3269,6 +3296,37 @@ describe('MCP read tools', () => {
             items: [{ loc: 's9' }, { loc: 's2-s1' }, { loc: 's1', text: 'Old' }] });
         expect(JSON.parse(result.content[0].text).total_failed).toBe(3);
         expect(mockExecuteHighlights).not.toHaveBeenCalled();
+    });
+
+    it('uses a frontmost reader window and checks access before loading its attachment', async () => {
+        const reader = { itemID: 42, type: 'pdf', _internalReader: { _primaryView: {
+            _iframeWindow: { PDFViewerApplication: { pdfViewer: { currentPageNumber: 7 } } },
+        } } };
+        const main = { ZoteroPane: { getSelectedItems: () => [] } };
+        const detached = { reader };
+        let front: typeof main | typeof detached = detached;
+        vi.stubGlobal('Services', { wm: { getMostRecentWindow: (type: string) =>
+            type === 'navigator:browser' ? main : type === 'zotero:reader' ? detached : front } });
+        zotero.Items.getLibraryAndKeyFromID = () => ({ libraryID: 1, key: 'ABC23456' });
+        zotero.Items.getAsync = vi.fn().mockResolvedValue([{
+            libraryID: 1, key: 'ABC23456', itemType: 'attachment', isNote: () => false,
+            isAttachment: () => true, getDisplayTitle: () => 'Study',
+        }]);
+        zotero.Items.loadDataTypes = vi.fn();
+        try {
+            const endpoint = setupMcpEndpoint();
+            const result = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(result.content[0].text)).toMatchObject({
+                view: 'file_reader', page: 7, attachment: { attachment_id: 'u-ABC23456' },
+            });
+            zotero.Beaver.searchableLibraryIds = [7];
+            const denied = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(denied.content[0].text)).toEqual({ view: 'none' });
+            expect(zotero.Items.getAsync).toHaveBeenCalledTimes(1);
+            front = main;
+            const library = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(library.content[0].text).view).toBe('library');
+        } finally { vi.unstubAllGlobals(); }
     });
 
     it('returns empty context when all main windows have closed', async () => {
@@ -3339,10 +3397,37 @@ it('keeps evidence opt-in and checks library references embedded in table answer
         zotero.Libraries.get.mockImplementation((id: number) => id === 2020 ? false : { libraryType: 'user' });
         spec.rows[0].cells.finding.value.text = 'Registration 2020-12345678';
         expect((await callTool(endpoint, 'read_table', args)).isError).not.toBe(true);
-        spec.rows[0].cells.finding.value.text = '<citation id="2-PRIVATE1"/>';
-        const denied = await callTool(endpoint, 'read_table', args);
-        expect(denied.isError).toBe(true);
-        expect(denied.content[0].text).not.toContain('PRIVATE1');
+        zotero.Groups = { getLibraryIDFromGroupID: (id: number) => id === 123 ? 2 : id === 456 ? 7 : false };
+        zotero.Items.getLibraryAndKeyFromID = (id: number) => id === 42 ? { libraryID: 2, key: 'PRIVATE1' } : false;
+        const answer = spec.rows[0].cells.finding.value;
+        answer.text = '[Allowed](zotero://select/groups/456/items/ABC23456)';
+        expect((await callTool(endpoint, 'read_table', args)).isError).not.toBe(true);
+        answer.text = '[Unknown](zotero://select/groups/999/items/ABC23456)';
+        expect((await callTool(endpoint, 'read_table', args)).content[0].text).toBe('Library unavailable.');
+        for (const text of [
+            '<citation id="2-PRIVATE1"/>',
+            '[Private title](zotero://select/groups/123/items/PRIVATE1)',
+            'zotero://select/groups/123/items?itemKey=PRIVATE1,PRIVATE2',
+            'zotero://select/groups/123/searches/SEARCH01/items/PRIVATE1',
+            'zotero://attachment/groups/123/items/PRIVATE1',
+            'zotero://open/groups/123/items/PRIVATE1?page=4',
+            'zotero://open-pdf/groups/123/items/PRIVATE1?annotation=ABC23456',
+            'zotero://select/items/2_PRIVATE1',
+            '_zotero://select/items/2_PRIVATE1_',
+            '[Private](zotero://open-pdf/2\\_PRIVATE1/4)',
+            'zotero://report/items/2_PRIVATE1/html/report.html',
+            'zotero://open-pdf/2_PRIVATE1/4',
+            'zotero://select/items/42',
+        ]) {
+            answer.text = text;
+            const denied = await callTool(endpoint, 'read_table', args);
+            expect(denied.isError).toBe(true);
+            expect(denied.content[0].text).toBe('Table unavailable.');
+        }
+        answer.text = '[Personal](zotero://select/library/items/ABC23456)';
+        zotero.Beaver.searchableLibraryIds = [7];
+        const personal = await callTool(endpoint, 'read_table', { item_id: 'g456-TABLE123' });
+        expect(personal.content[0].text).toBe('Table unavailable.');
     } finally { read.mockRestore(); }
 });
 

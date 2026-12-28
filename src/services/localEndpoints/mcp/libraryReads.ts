@@ -83,12 +83,15 @@ async function contextItems(ids: number[]) {
 }
 
 export async function handleGetContext() {
-    // getMainWindow can prefer an older window with a library pane.
-    const win = Services.wm.getMostRecentWindow('navigator:browser') as Window | null;
+    // Detached readers have their own window and no selected tab. Ignore
+    // background readers when the user has switched back to the library.
+    const recent = Services.wm.getMostRecentWindow('') as (Window & { reader?: _ZoteroTypes.ReaderInstance }) | null;
+    const detached = recent?.closed ? undefined : recent?.reader;
+    const win = detached ? recent : Services.wm.getMostRecentWindow('navigator:browser') as Window | null;
     if (!win || win.closed) return { view: 'none' };
     const tabs = win.Zotero_Tabs;
     const tab = tabs?._tabs?.find((t: { id: string }) => t.id === tabs.selectedID);
-    const reader = tab && Zotero.Reader.getByTabID(tab.id);
+    const reader = detached ?? (tab && Zotero.Reader.getByTabID(tab.id));
     const table = selectedTableTabItemID(win);
     const id = table ?? reader?.itemID ?? tab?.data?.itemID;
     if (id) {

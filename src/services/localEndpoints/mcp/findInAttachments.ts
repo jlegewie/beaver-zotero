@@ -27,28 +27,54 @@ function* searchUnits(result: Extracted) {
     for (const unit of headings) yield { unit, lead: '' };
 }
 
-function snippet({ parts, page, section, page_label, start_line, end_line }: Passage, terms: Set<string>) {
-    const index = Math.max(0, parts.findIndex(p => tokens(p.text).some(word => terms.has(word))));
-    let first = index, last = index, size = parts[index].text.length;
-    while (first && size + parts[first - 1].text.length < 600) size += parts[--first].text.length + 1;
-    while (last + 1 < parts.length && size + parts[last + 1].text.length < 1200) size += parts[++last].text.length + 1;
+const SNIPPET_CHARS = 1200;
+
+function bestPartIndex(parts: Passage['parts'], terms: Set<string>) {
+    if (parts.length === 1) return 0;
+    let best = 0, bestHits = 0;
+    for (const [index, part] of parts.entries()) {
+        let hits = 0;
+        for (const word of tokens(part.text)) if (terms.has(word)) hits++;
+        if (hits > bestHits) {
+            best = index;
+            bestHits = hits;
+        }
+    }
+    return best;
+}
+
+function snippet({ parts, page, section, page_label, start_line }: Passage, terms: Set<string>) {
+    // Expand around the strongest match, keeping whole sentences or lines
+    // unless the match alone exceeds the budget.
+    const best = bestPartIndex(parts, terms);
+    let first = best, last = best, size = parts[best].text.length;
+    while (true) {
+        const previousSize = size;
+        if (last + 1 < parts.length && size + 1 + parts[last + 1].text.length <= SNIPPET_CHARS) {
+            size += 1 + parts[++last].text.length;
+        }
+        if (first > 0 && size + 1 + parts[first - 1].text.length <= SNIPPET_CHARS) {
+            size += 1 + parts[--first].text.length;
+        }
+        if (size === previousSize) break;
+    }
     const selected = parts.slice(first, last + 1);
     const text = selected.map(part => part.text).join(' ');
     const ids = selected.flatMap(p => p.id ? [p.id] : []);
     let start = 0;
-    if (text.length > 1200) {
+    if (text.length > SNIPPET_CHARS) {
         for (const match of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
-            if (terms.has(match[0].normalize('NFKC').toLowerCase())) {
-                start = Math.max(0, match.index! - 400);
+            if (tokens(match[0]).some(word => terms.has(word))) {
+                start = Math.max(0, Math.min(match.index! - SNIPPET_CHARS / 2, text.length - SNIPPET_CHARS));
                 break;
             }
         }
     }
     return {
         page, section, page_label,
-        ...(start_line && { start_line: start_line + first, end_line: end_line! - (parts.length - last - 1) }),
-        text: text.slice(start, start + 1200),
-        ...(text.length > 1200 && { truncated: true }),
+        ...(start_line && { start_line: start_line + first, end_line: start_line + last }),
+        text: text.slice(start, start + SNIPPET_CHARS),
+        ...((first > 0 || last < parts.length - 1 || text.length > SNIPPET_CHARS) && { truncated: true }),
         ...(ids.length && { sentence_ids: ids, loc: ids.length === 1 ? ids[0] : ids[0] + '-' + ids[ids.length - 1] }),
     };
 }

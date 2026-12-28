@@ -6,7 +6,7 @@ Beaver exposes an [MCP (Model Context Protocol)](https://modelcontextprotocol.io
 
 In Beaver Settings → Advanced, turn on **Enable MCP Server**. Copy the HTTP configuration for clients that can connect directly, or the stdio configuration for clients that launch a command. Sign in to Beaver in Zotero before calling a tool. Discovery needs no sign-in. Only enable MCP for trusted local apps. Local processes with access to the endpoint can use the tools you enable.
 
-The default ten tools are read-only. **Enable Write Tools** adds note creation, highlights and sticky notes. Configure approval in the MCP app. Some apps can run tools automatically. Beaver’s chat approval preferences do not apply. Refresh the client’s tool list after changing this switch. The server checks the switch on every new call.
+The 16 default tools are read-only. **Enable Write Tools** adds note creation, highlights and sticky notes. Configure approval in the MCP app. Some apps can run tools automatically. Beaver’s chat approval preferences do not apply. Refresh the client’s tool list after changing this switch. The server checks the switch on every new call.
 
 Excluded libraries stay out of results. If access changes while a write completes, Beaver returns counts and a warning and withholds the details. Check Zotero before retrying. Duplicate requests can create duplicate notes and annotations.
 
@@ -187,7 +187,7 @@ Use one `join_mode` (`all` or `any`) for all conditions. The category restricts 
 
 ### `find_in_attachments`
 
-Pass `query` and one to five `attachment_ids`. For each file the tool returns up to `limit` keyword matches (default 5, maximum 20) ranked by BM25, or a file-specific error. Use the page, printed label, section and sentence IDs where available to check the surrounding text. Text files return line ranges. A truncated snippet can represent a longer sentence. Use its `loc` for the complete passage.
+Pass `query` and one to five `attachment_ids`. For each file the tool returns up to `limit` keyword matches (default 5, maximum 20) ranked by BM25, or a file-specific error. Snippets center on the sentence or line with the most matching words. `truncated: true` means the snippet omits surrounding text or cuts a long sentence or line. The `loc` range covers the sentences represented in the snippet. Text files return line ranges. Use `read_attachment` to check the surrounding page or lines.
 
 ### `view_attachment`
 
@@ -197,7 +197,7 @@ Pass `attachment_id` to see an image file or one PDF page, including scans. For 
 
 The selection contains up to 100 accessible items. `total_selected` gives the accessible count for a nonempty selection.
 
-Takes no arguments. Returns the most recently active Zotero view and accessible selected items and collections or the open file, note or table. Reader pages are one-based where available. With no main window the view is `none`.
+Takes no arguments. If a separate reader is the frontmost Zotero window, the tool returns its attachment and one-based page when available. Otherwise it uses the most recent main window, reporting the selected items and collections or the open file, note tab or table. The view is `none` if neither window is available or the open item is inaccessible.
 
 ### `find_duplicates`
 
