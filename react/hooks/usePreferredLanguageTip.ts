@@ -16,9 +16,8 @@ import React, { useEffect } from 'react';
 import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { isRunActive, isRunFinished } from '@beaver/agent-core/agents/types';
 import { activeRunAtom, isStreamingAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import { popupMessagesAtom } from '../atoms/ui';
+import { panelPopupMessagesAtom, visibleFloatingPopupMessagesAtom } from '../atoms/ui';
 import { isWSChatPendingAtom } from '../atoms/agentRunAtoms';
-import { floatingPopupMessagesAtom } from '../atoms/floatingPopup';
 import { earnedFeatureCreditsAtom } from '../atoms/featureCreditRuns';
 import { showFeatureTipAtom } from '../atoms/featureTips';
 import { getPref } from '../../src/utils/prefs';
@@ -52,7 +51,7 @@ export function usePreferredLanguageTip(): void {
     const isSendPending = useAtomValue(isWSChatPendingAtom);
     const isBusy = isStreaming || isSendPending;
     // Another popup or a reward card holds the tip back; ask again once it is gone.
-    const hasOtherPopup = useAtomValue(popupMessagesAtom).length + useAtomValue(floatingPopupMessagesAtom).length > 0;
+    const hasOtherPopup = useAtomValue(panelPopupMessagesAtom).length + useAtomValue(visibleFloatingPopupMessagesAtom).length > 0;
     const hasRewardCard = useAtomValue(earnedFeatureCreditsAtom).size > 0;
     const showFeatureTip = useSetAtom(showFeatureTipAtom);
 

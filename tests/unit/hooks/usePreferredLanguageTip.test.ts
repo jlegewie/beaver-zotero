@@ -15,11 +15,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/prefs', () => ({ getPref: (key: string) => mocks.prefs[key] }));
 vi.mock('../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
-    return { popupMessagesAtom: atom([]) };
-});
-vi.mock('../../../react/atoms/floatingPopup', async () => {
-    const { atom } = await import('jotai');
-    return { floatingPopupMessagesAtom: atom([]) };
+    return { panelPopupMessagesAtom: atom([]), visibleFloatingPopupMessagesAtom: atom([]) };
 });
 vi.mock('../../../react/atoms/agentRunAtoms', async () => {
     const { atom } = await import('jotai');
@@ -35,7 +31,7 @@ vi.mock('../../../react/atoms/featureTips', async () => {
 });
 
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { panelPopupMessagesAtom } from '../../../react/atoms/ui';
 import { earnedFeatureCreditsAtom } from '../../../react/atoms/featureCreditRuns';
 import { usePreferredLanguageTip } from '../../../react/hooks/usePreferredLanguageTip';
 
@@ -153,13 +149,13 @@ describe('usePreferredLanguageTip', () => {
     });
 
     it('waits for another popup', () => {
-        store.set(popupMessagesAtom as any, [{ id: 'other' }]);
+        store.set(panelPopupMessagesAtom as any, [{ id: 'other' }]);
         mount();
         runHere('run-1');
         wait();
         expect(mocks.show).not.toHaveBeenCalled();
 
-        set(popupMessagesAtom, []);
+        set(panelPopupMessagesAtom, []);
         wait();
         expect(mocks.show).toHaveBeenCalledExactlyOnceWith('preferred-language');
     });

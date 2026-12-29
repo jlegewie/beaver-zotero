@@ -2,8 +2,8 @@ import { getContextWindow, tryGetWindowRuntime } from '../runtime/windowRuntime'
 import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { getPref, setPref } from '../../src/utils/prefs';
-import { isBeaverUIVisibleAtom, isLibraryTabAtom } from '../atoms/ui';
-import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
+import { isBeaverUIVisibleAtom, isLibraryTabAtom, visibleFloatingPopupMessagesAtom } from '../atoms/ui';
+import { addFloatingPopupMessageAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { currentNoteItemAtom } from '../atoms/zoteroContext';
 import { getCurrentReader } from '../utils/readerUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -28,7 +28,7 @@ export function useOnboardingPopups() {
     const isBeaverUIVisible = useAtomValue(isBeaverUIVisibleAtom);
     const isLibraryTab = useAtomValue(isLibraryTabAtom);
     const noteItem = useAtomValue(currentNoteItemAtom);
-    const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
+    const floatingPopupMessages = useAtomValue(visibleFloatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
     const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
 

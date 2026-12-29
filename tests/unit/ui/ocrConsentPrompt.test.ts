@@ -16,7 +16,7 @@ vi.mock('../../../react/atoms/profile', async () => {
 
 import { ocrConsentAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
-import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../../../react/atoms/ui';
+import { homePageMountedAtom, isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { useOcrConsentPrompt } from '../../../react/hooks/useOcrConsentPrompt';
 import { ocrConsentRequestedAtom } from '../../../react/atoms/scanOcrNotice';
 import OcrConsentContent from '../../../react/components/ui/popup/OcrConsentContent';
@@ -99,6 +99,7 @@ it('waits while a release note is showing, then asks', async () => {
     const store = createStore();
     store.set(isSidebarVisibleAtom, true);
     const releaseNote = { id: 'release', type: 'version_update' as const, expire: false };
+    store.set(homePageMountedAtom, true);
     store.set(floatingPopupMessagesAtom, [releaseNote]);
     await mount(store, React.createElement(Consumer), async () => {
         expect(panelIds(store)).toEqual([]);
@@ -108,9 +109,12 @@ it('waits while a release note is showing, then asks', async () => {
 
     const inPanel = createStore();
     inPanel.set(isSidebarVisibleAtom, true);
+    inPanel.set(homePageMountedAtom, true);
     inPanel.set(popupMessagesAtom, [releaseNote]);
     await mount(inPanel, React.createElement(Consumer), async () => {
         expect(panelIds(inPanel)).toEqual(['release']);
+        await act(async () => inPanel.set(homePageMountedAtom, false));
+        expect(panelIds(inPanel)).toEqual(['ocr-upload-consent', 'release']);
     });
 });
 

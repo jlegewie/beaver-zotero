@@ -199,11 +199,26 @@ export const isAtBottomAtom = atom(true);
 // Popup Messages
 export const popupMessagesAtom = atom<PopupMessage[]>([]);
 
+// Both popup queues outlive the page. Leave release notes queued until home
+// is visible, even when a different screen uses the same popup container.
+export const homePageMountedAtom = atom(false);
+
+function messagesForPage(messages: PopupMessage[], onHome: boolean) {
+    if (onHome || !messages.some(message => message.type === 'version_update')) return messages;
+    return messages.filter(message => message.type !== 'version_update');
+}
+
+const onHomeAtom = atom(get => get(homePageMountedAtom) && !get(isThreadListViewAtom));
+
+export const visibleFloatingPopupMessagesAtom = atom(get =>
+    messagesForPage(get(floatingPopupMessagesAtom), get(onHomeAtom)),
+);
+
 const isAlert = (message: PopupMessage) => message.type === 'warning' || message.type === 'error';
 
 /** Keep the one-time draft hint queued while a warning or error needs attention. */
 export const panelPopupMessagesAtom = atom(get => {
-    const messages = get(popupMessagesAtom);
+    const messages = messagesForPage(get(popupMessagesAtom), get(onHomeAtom));
     if (!messages.some(isAlert) && !get(floatingPopupMessagesAtom).some(isAlert)) return messages;
     return messages.filter(message => message.tipId !== 'chat-drafts');
 });

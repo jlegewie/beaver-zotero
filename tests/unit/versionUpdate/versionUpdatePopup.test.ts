@@ -2,6 +2,12 @@
  * A release note as a popup message, and the visual it can carry.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createStore } from 'jotai';
+import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
+import {
+    hasPopupMessagesAtom, homePageMountedAtom, isThreadListViewAtom, panelPopupMessagesAtom,
+    popupMessagesAtom, visibleFloatingPopupMessagesAtom,
+} from '../../../react/atoms/ui';
 
 const mocks = vi.hoisted(() => ({ prefs: {} as Record<string, unknown> }));
 vi.mock('../../../src/utils/prefs', () => ({
@@ -20,6 +26,31 @@ afterEach(() => {
 import { versionUpdatePopupMessage } from '../../../react/utils/versionUpdatePopup';
 import { getAllVersionUpdateMessageVersions, getVersionUpdateMessageConfig, type VersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
 import { getVersionShowcase } from '../../../react/constants/versionShowcases';
+
+describe('release notes on the home screen', () => {
+    it.each(['panel', 'floating'])('keeps a %s note queued outside home without hiding alerts', mode => {
+        const store = createStore();
+        const queue = mode === 'panel' ? popupMessagesAtom : floatingPopupMessagesAtom;
+        const visible = mode === 'panel' ? panelPopupMessagesAtom : visibleFloatingPopupMessagesAtom;
+        const note = { id: 'release', ...versionUpdatePopupMessage(getVersionUpdateMessageConfig('0.34.0')!) };
+        const warning = { id: 'warning', type: 'warning' as const };
+        store.set(queue, [note]);
+        expect(store.get(visible)).toEqual([]);
+        expect(store.get(hasPopupMessagesAtom)).toBe(false);
+        store.set(queue, [note, warning]);
+        expect(store.get(visible)).toEqual([warning]);
+
+        store.set(homePageMountedAtom, true);
+        expect(store.get(visible)).toEqual([note, warning]);
+        store.set(isThreadListViewAtom, true);
+        expect(store.get(visible)).toEqual([warning]);
+        store.set(isThreadListViewAtom, false);
+        store.set(homePageMountedAtom, false);
+        expect(store.get(visible)).toEqual([warning]);
+        store.set(homePageMountedAtom, true);
+        expect(store.get(visible)).toEqual([note, warning]);
+    });
+});
 
 describe('versionUpdatePopupMessage', () => {
     it('carries every part of the note, including its showcase, and never expires', () => {

@@ -1,5 +1,6 @@
 import React from "react";
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { homePageMountedAtom } from '../../atoms/ui';
 import { allLibrariesExcludedAtom } from "../../atoms/profile";
 import RecentChats from "../RecentChats";
 import HomeLauncher from "../HomeLauncher";
@@ -43,6 +44,12 @@ const AllLibrariesExcludedMessage = () => (
 );
 
 const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
+    const setHomeMounted = useSetAtom(homePageMountedAtom);
+    React.useLayoutEffect(() => {
+        setHomeMounted(true);
+        return () => setHomeMounted(false);
+    }, [setHomeMounted]);
+
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
     const showActionsTray = useAtomValue(showActionsTrayAtom);
     const activeFeatureTask = useAtomValue(activeFeatureTaskAtom);

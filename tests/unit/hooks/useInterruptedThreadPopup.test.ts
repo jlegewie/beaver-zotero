@@ -45,6 +45,7 @@ vi.mock('../../../src/beaver-extract', () => ({ prewarmMuPDFWorker: vi.fn() }));
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import type { InterruptedThread } from '../../../src/utils/interruptedThreadPrefs';
 import { store } from '../../../react/store';
+import { homePageMountedAtom } from '../../../react/atoms/ui';
 import { sessionAtom } from '../../../react/atoms/auth';
 import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import type { PopupMessage } from '../../../react/types/popupMessage';
@@ -102,6 +103,7 @@ beforeEach(() => {
     record = { ...INTERRUPTED };
     getInterruptedThreadMock.mockImplementation(() => record);
     clearInterruptedThreadMock.mockImplementation(() => { record = null; });
+    store.set(homePageMountedAtom, false);
     store.set(floatingPopupMessagesAtom, []);
     store.set(currentThreadIdAtom, null);
     store.set(sessionAtom, null);
@@ -228,6 +230,7 @@ describe('offering to reopen an interrupted chat', () => {
     });
 
     it('waits out a version-update popup added in the same commit', () => {
+        store.set(homePageMountedAtom, true);
         // The upgrade hook is mounted first and adds its tour from an effect,
         // so this hook's render-time snapshot of the list is still empty.
         const Upgrade: React.FC = () => {
@@ -262,7 +265,15 @@ describe('offering to reopen an interrupted chat', () => {
         expect(clearInterruptedThreadMock).not.toHaveBeenCalled();
     });
 
+    it('offers an interrupted chat while release notes are queued for home', () => {
+        store.set(floatingPopupMessagesAtom, [{ id: 'version-popup', type: 'version_update', expire: false }]);
+        signIn();
+        mount();
+        expect(popup()).toBeDefined();
+    });
+
     it('waits out a version-update popup instead of stacking on it', () => {
+        store.set(homePageMountedAtom, true);
         store.set(floatingPopupMessagesAtom, [
             { id: 'version-popup', type: 'version_update', expire: false } as PopupMessage,
         ]);

@@ -1,8 +1,7 @@
 import React, { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { creditPlanAtom, ocrConsentAtom, ocrMaxPagesAtom, ocrOnReadStateAtom } from '../atoms/profile';
-import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../atoms/ui';
-import { floatingPopupMessagesAtom } from '../atoms/floatingPopup';
+import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, panelPopupMessagesAtom, visibleFloatingPopupMessagesAtom } from '../atoms/ui';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import OcrConsentContent from '../components/ui/popup/OcrConsentContent';
 import { ocrConsentRequestedAtom } from '../atoms/scanOcrNotice';
@@ -33,8 +32,8 @@ export function useOcrConsentPrompt(): void {
     const requested = useAtomValue(ocrConsentRequestedAtom);
     const setRequested = useSetAtom(ocrConsentRequestedAtom);
     const creditPlan = useAtomValue(creditPlanAtom).plan;
-    const panelMessages = useAtomValue(popupMessagesAtom);
-    const floatingMessages = useAtomValue(floatingPopupMessagesAtom);
+    const panelMessages = useAtomValue(panelPopupMessagesAtom);
+    const floatingMessages = useAtomValue(visibleFloatingPopupMessagesAtom);
     const addPopup = useSetAtom(addPopupMessageAtom);
     const removePopup = useSetAtom(removePopupMessageAtom);
 

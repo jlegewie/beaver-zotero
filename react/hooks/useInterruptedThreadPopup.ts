@@ -12,7 +12,8 @@ import { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { isAuthenticatedAtom, userIdAtom } from '../atoms/auth';
 import { currentThreadIdAtom } from '../atoms/threads';
-import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
+import { visibleFloatingPopupMessagesAtom } from '../atoms/ui';
+import { addFloatingPopupMessageAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { eventManager } from '../events/eventManager';
 import { ArrowRightIcon } from '../components/icons/icons';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -27,7 +28,7 @@ export function useInterruptedThreadPopup() {
     const isAuthenticated = useAtomValue(isAuthenticatedAtom);
     const userId = useAtomValue(userIdAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
-    const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
+    const floatingPopupMessages = useAtomValue(visibleFloatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
     const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
     const jotaiStore = useStore();
@@ -44,7 +45,7 @@ export function useInterruptedThreadPopup() {
     }, [userId, removeFloatingPopupMessage]);
 
     useEffect(() => {
-        if (jotaiStore.get(floatingPopupMessagesAtom).some(msg => msg.id === INTERRUPTED_THREAD_POPUP_ID)) return;
+        if (jotaiStore.get(visibleFloatingPopupMessagesAtom).some(msg => msg.id === INTERRUPTED_THREAD_POPUP_ID)) return;
 
         // Reopening a thread needs an account; auth is restored asynchronously
         // at start, so wait for it rather than dropping the record.
@@ -64,7 +65,7 @@ export function useInterruptedThreadPopup() {
         // the upgrade hook adds its popup from an effect in the same commit,
         // which the render-time snapshot would not show yet. Consuming the
         // record is irreversible, so this guard must see the newest list.
-        if (jotaiStore.get(floatingPopupMessagesAtom).some((msg) => msg.type === 'version_update')) {
+        if (jotaiStore.get(visibleFloatingPopupMessagesAtom).some((msg) => msg.type === 'version_update')) {
             logger('useInterruptedThreadPopup: Deferring (version update popup is showing)');
             return;
         }
