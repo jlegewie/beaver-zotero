@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createStore, Provider } from 'jotai';
+import { createStore, Provider, useAtomValue } from 'jotai';
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../../react/atoms/profile', async () => {
@@ -16,7 +16,10 @@ vi.mock('../../../react/atoms/profile', async () => {
 
 import { ocrConsentAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
-import { homePageMountedAtom, isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../../../react/atoms/ui';
+import {
+    homePageMountedAtom, isBeaverWindowOpenAtom, isSidebarVisibleAtom,
+    panelPopupMessagesAtom, popupMessagesAtom, visibleFloatingPopupMessagesAtom,
+} from '../../../react/atoms/ui';
 import { useOcrConsentPrompt } from '../../../react/hooks/useOcrConsentPrompt';
 import { ocrConsentRequestedAtom } from '../../../react/atoms/scanOcrNotice';
 import OcrConsentContent from '../../../react/components/ui/popup/OcrConsentContent';
@@ -116,6 +119,53 @@ it('waits while a release note is showing, then asks', async () => {
         await act(async () => inPanel.set(homePageMountedAtom, false));
         expect(panelIds(inPanel)).toEqual(['ocr-upload-consent', 'release']);
     });
+});
+
+it.each(['panel', 'floating'])('shows the %s release note before OCR when the sidebar opens on home', async mode => {
+    const claimNotification = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    (Zotero as any).Beaver = { background: { claimNotification } };
+    const store = createStore();
+    const queue = mode === 'panel' ? popupMessagesAtom : floatingPopupMessagesAtom;
+    store.set(queue, [{ id: 'release', type: 'version_update', expire: false }]);
+    const visible = () => [
+        ...store.get(panelPopupMessagesAtom), ...store.get(visibleFloatingPopupMessagesAtom),
+    ].map(message => message.id);
+
+    // The global consent hook and the sidebar live in separate React roots.
+    function Home() {
+        React.useLayoutEffect(() => {
+            store.set(homePageMountedAtom, true);
+            return () => store.set(homePageMountedAtom, false);
+        }, []);
+        return null;
+    }
+    function Sidebar() {
+        return useAtomValue(isSidebarVisibleAtom) ? React.createElement(Home) : null;
+    }
+    await mount(store, React.createElement(Consumer), async () => {
+        await mount(store, React.createElement(Sidebar), async () => {
+            await act(async () => store.set(isSidebarVisibleAtom, true));
+            expect(visible()).toEqual(['release']);
+            await act(async () => store.set(queue, messages => messages.filter(message => message.id !== 'release')));
+            expect(visible()).toEqual(['ocr-upload-consent']);
+            expect(claimNotification).toHaveBeenCalledTimes(1);
+        });
+    });
+});
+
+it('keeps the same OCR request available outside home and leaves other consent cards alone', async () => {
+    const store = createStore();
+    store.set(popupMessagesAtom, [
+        { id: 'ocr-upload-consent', type: 'cloud_consent' },
+        { id: 'other', type: 'cloud_consent' },
+        { id: 'release', type: 'version_update' },
+    ]);
+    const visible = () => store.get(panelPopupMessagesAtom).map(message => message.id);
+    expect(visible()).toEqual(['ocr-upload-consent', 'other']);
+    store.set(homePageMountedAtom, true);
+    expect(visible()).toEqual(['other', 'release']);
+    store.set(homePageMountedAtom, false);
+    expect(visible()).toEqual(['ocr-upload-consent', 'other']);
 });
 
 it('asks in the Beaver window once it shows its chat', async () => {
