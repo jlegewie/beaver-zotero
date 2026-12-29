@@ -145,19 +145,17 @@ export function notifyTableOpenFailed(message: string): void {
     }
 }
 
-/** Say that the chat that made a table no longer exists. */
-export function notifyTableChatUnavailable(reason: 'deleted' | 'load' = 'deleted'): void {
+/** Say that the chat that made a table could not be opened. */
+export function notifyTableChatLoadFailed(): void {
     try {
         store.set(addPopupMessageAtom, {
             id: 'table-chat-unavailable',
             type: 'warning',
             title: 'Chat Not Available',
-            text: reason === 'load'
-                ? 'Could not open the original chat. Please try again.'
-                : 'The chat that made this table no longer exists. It may have been deleted.',
+            text: 'Could not open the original chat. Please try again.',
         });
     } catch (e) {
-        logger(`notifyTableChatUnavailable: failed to surface popup: ${e}`, 2);
+        logger(`notifyTableChatLoadFailed: failed to surface popup: ${e}`, 2);
     }
 }
 
