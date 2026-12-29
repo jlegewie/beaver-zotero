@@ -38,7 +38,7 @@ import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
 import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom } from '@beaver/agent-core/run-state/atoms';
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
-import { isRunFinished } from '@beaver/agent-core/agents/types';
+import { getFirstRunGuidance } from '../../types/firstRunFollowups';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
 import { longThreadTipAtom } from '../../atoms/longThreadTip';
@@ -291,12 +291,10 @@ const InputArea: React.FC<InputAreaProps> = ({
         ? streamingDoneRunIds.has(continuation.runId)
         : false;
 
-    // A launcher answer offers follow-ups. Its guided reply keeps just the
-    // home hint. Neither should compete with a decision on a parked run.
-    const origin = lastRun?.origin;
-    const canShowNextSteps = lastRun && isRunFinished(lastRun) && !isParked &&
-        !nextStepsDismissedRunIds.has(lastRun.id) &&
-        (origin?.kind === 'where_to_start' || (origin?.kind === 'first_run_followup' && hasWhereToStartRun));
+    // Guidance should not compete with a decision on a parked run.
+    const firstRunGuidance = lastRun && !isParked && !nextStepsDismissedRunIds.has(lastRun.id)
+        ? getFirstRunGuidance(lastRun, hasWhereToStartRun)
+        : null;
 
     // Counted labels, so the destructive verdict states its blast radius where
     // the decision is actually taken rather than only in the bar above.
@@ -331,7 +329,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                             ? 'table-plus-tools'
                             : showScanOcrNotice
                                 ? 'scan-ocr'
-                                : canShowNextSteps
+                                : firstRunGuidance
                                     ? 'next-steps'
                                     : warningThreadId
                                         ? 'high-token'
@@ -726,7 +724,7 @@ const InputArea: React.FC<InputAreaProps> = ({
             {composerBand === 'next-steps' && lastRun && (
                 <NextStepsPanel
                     key={lastRun.id}
-                    origin={origin?.kind === 'where_to_start' ? origin : undefined}
+                    origin={firstRunGuidance === 'follow-ups' && lastRun.origin?.kind === 'where_to_start' ? lastRun.origin : undefined}
                     isWindow={isWindow}
                     onDismiss={handleDismissNextSteps}
                 />

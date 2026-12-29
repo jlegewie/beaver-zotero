@@ -12,7 +12,7 @@ import { textWithTrailingNoWrap } from '../../../utils/textWithTrailingNoWrap';
 import { ArrowRightIcon, Icon, CancelIcon, PlusSignIcon } from '../../icons/icons';
 
 interface NextStepsPanelProps {
-    /** After a guided follow-up, only the home hint remains. */
+    /** Left out when only the home hint should show (see `getFirstRunGuidance`). */
     origin?: Extract<PromptOrigin, { kind: 'where_to_start' }>;
     isWindow: boolean;
     onDismiss: () => void;

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
-import { getFollowupsForWhereToStart, getWhereToStartCardKind } from '../../../react/types/firstRunFollowups';
+import { getFirstRunGuidance, getFollowupsForWhereToStart, getWhereToStartCardKind } from '../../../react/types/firstRunFollowups';
 
 describe('guided next steps', () => {
     it.each([
@@ -27,5 +27,29 @@ describe('guided next steps', () => {
         expect(getFollowupsForWhereToStart('builtin-whats-new')).toEqual(getFollowupsForWhereToStart('builtin-find-papers'));
         expect(getWhereToStartCardKind('builtin-whats-new')).toBe('discover_research');
         expect(getFollowupsForWhereToStart('unknown')).toEqual([]);
+    });
+});
+
+describe('first-run guidance under an answer', () => {
+    const started = { kind: 'where_to_start', action_id: 'builtin-tidy-up' } as const;
+    const followup = { kind: 'first_run_followup', card_kind: 'organize_library', followup_id: 'x' } as const;
+    const typed = { kind: 'home_action', action_id: 'builtin-tidy-up' } as const;
+
+    it.each([
+        ['a finished task', 'completed', started, false, 'follow-ups'],
+        ['a stopped task', 'canceled', started, false, 'home-hint'],
+        ['a failed task', 'error', started, false, null],
+        ['a running task', 'in_progress', started, false, null],
+        ['a finished follow-up', 'completed', followup, true, 'home-hint'],
+        ['a stopped follow-up', 'canceled', followup, true, 'home-hint'],
+        ['a follow-up outside a launcher chat', 'completed', followup, false, null],
+        ['a home-screen run', 'canceled', typed, true, null],
+        ['a typed message', 'canceled', undefined, true, null],
+    ] as const)('%s', (_name, status, origin, inLauncherChat, expected) => {
+        expect(getFirstRunGuidance({ status, origin }, inLauncherChat)).toBe(expected);
+    });
+
+    it('shows nothing in an empty chat', () => {
+        expect(getFirstRunGuidance(null, false)).toBeNull();
     });
 });

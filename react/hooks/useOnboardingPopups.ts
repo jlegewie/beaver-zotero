@@ -12,6 +12,8 @@ import { INTERRUPTED_THREAD_POPUP_ID } from './useInterruptedThreadPopup';
 const WELCOME_POPUP_ID = 'onboarding-welcome';
 const READER_TIP_POPUP_ID = 'onboarding-reader-tip';
 const NOTE_TIP_POPUP_ID = 'onboarding-note-tip';
+/** Tips that point the user to Beaver, so they close once it opens. */
+const CLOSE_WHEN_OPENED = [WELCOME_POPUP_ID, READER_TIP_POPUP_ID];
 const BEAVER_OPENED_EVENT = 'onboarding:beaver-opened';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const READER_TIP_DELAY_MS = 500;
@@ -32,19 +34,19 @@ export function useOnboardingPopups() {
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
     const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
 
-    // === Popup 1: Welcome popup on first install ===
-    // Each window has its own store. Only the window with the welcome popup
+    // Each window has its own store. Only a window showing one of these tips
     // needs to listen for Beaver opening here or in another window.
-    const hasWelcomePopup = floatingPopupMessages.some(msg => msg.id === WELCOME_POPUP_ID);
+    const hasTipToClose = floatingPopupMessages.some(msg => CLOSE_WHEN_OPENED.includes(msg.id));
     useEffect(() => {
-        if (!hasWelcomePopup) return;
+        if (!hasTipToClose) return;
         const runtime = tryGetWindowRuntime();
         if (!runtime) return;
         return Zotero.Beaver.runtime.subscribeWindow(runtime, BEAVER_OPENED_EVENT, () => {
-            removeFloatingPopupMessage(WELCOME_POPUP_ID);
+            CLOSE_WHEN_OPENED.forEach(id => removeFloatingPopupMessage(id));
         });
-    }, [hasWelcomePopup, removeFloatingPopupMessage]);
+    }, [hasTipToClose, removeFloatingPopupMessage]);
 
+    // === Popup 1: Welcome popup on first install ===
     useEffect(() => {
         if (isBeaverUIVisible) {
             Zotero.Beaver.runtime.publish(BEAVER_OPENED_EVENT, undefined);

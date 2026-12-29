@@ -1,4 +1,5 @@
 import type { CardKind } from '@beaver/agent-core/types/librarySuggestions';
+import { isRunFinished, type AgentRunStatus, type PromptOrigin } from '@beaver/agent-core/agents/types';
 
 export interface FirstRunFollowup {
     id: string;
@@ -79,6 +80,24 @@ const FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
 
 export function getFollowupsForWhereToStart(actionId: string): FirstRunFollowup[] {
     return FOLLOWUPS[actionId] ?? [];
+}
+
+/**
+ * What to show under the last answer of a chat started from the first-run page.
+ * A finished task offers follow-ups with the home-screen hint. A follow-up, or
+ * a run that was stopped, has nothing to build on and keeps just the hint. A
+ * failed run has its own error card.
+ */
+export function getFirstRunGuidance(
+    lastRun: { status: AgentRunStatus; origin?: PromptOrigin } | null,
+    hasWhereToStartRun: boolean,
+): 'follow-ups' | 'home-hint' | null {
+    const kind = lastRun?.origin?.kind;
+    const isGuided = kind === 'where_to_start' || (kind === 'first_run_followup' && hasWhereToStartRun);
+    if (!lastRun || !isGuided) return null;
+    if (lastRun.status === 'canceled') return 'home-hint';
+    if (!isRunFinished(lastRun)) return null;
+    return kind === 'where_to_start' ? 'follow-ups' : 'home-hint';
 }
 
 const CARD_KIND: Record<string, CardKind> = {
