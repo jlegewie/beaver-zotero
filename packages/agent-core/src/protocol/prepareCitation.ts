@@ -4,12 +4,16 @@ import { citationText } from './citationText';
 
 export const PREPARE_CITATION_FEATURE = 'prepare_citation_v1';
 
-/** The styles a document may use, with the style class Zotero must report. */
-export const CITATION_STYLES: Record<string, 'in-text' | 'note'> = {
-    'http://www.zotero.org/styles/apa': 'in-text',
-    'http://www.zotero.org/styles/ieee': 'in-text',
-    'http://www.zotero.org/styles/chicago-notes-bibliography': 'note',
-};
+/** An identifier only. The provider checks the installed style, never fetches the URL. */
+export function isCitationStyleId(value: unknown): value is string {
+    return matches(value, /^https?:\/\/www\.zotero\.org\/styles\/(?!\.{1,2}$)[a-zA-Z0-9._-]{1,200}$/);
+}
+
+/** An empty preference lets Zotero choose the language, as it does on Refresh. */
+export function isCitationLocale(value: unknown): value is string {
+    return value === '' || matches(value, /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-[A-Z]{2})?$/);
+}
+
 /** A long document's citations and those that one request can add. */
 export const PREPARE_CITATION_LIMITS = { clusters: 1_200, items: 128, targets: 128, bytes: 640_000 } as const;
 
@@ -47,7 +51,7 @@ export interface PrepareCitationParams {
     /** Installation recorded with the sources. Never infer this from the current provider. */
     local_user_key: string;
     style_id: string;
-    locale: 'en-US';
+    locale: string;
     abbreviate: boolean;
     works: (LibraryWork | EmbeddedWork)[];
     /** All citations of the document in order. A label depends on the ones before it. */
@@ -56,10 +60,11 @@ export interface PrepareCitationParams {
     targets: number[];
 }
 
-export interface LabelSegment { text: string; formats: ('b' | 'i' | 'sup' | 'sub')[] }
+const labelFormats = ['b', 'i', 'sup', 'sub', 'smallCaps'] as const;
+export interface LabelSegment { text: string; formats: (typeof labelFormats)[number][] }
 export interface PreparedCitation {
     style_id: string;
-    locale: 'en-US';
+    locale: string;
     style_class: 'in-text' | 'note';
     citations: { target: number; plain: string; rtf: string; segments: LabelSegment[] }[];
     /** Address and description of every library work, in request order. */
@@ -75,7 +80,8 @@ export interface WSPrepareCitationRequest {
 
 export type WSPrepareCitationResponse = { type: 'prepare_citation'; request_id: string } & (
     | { data: PreparedCitation }
-    | { error: string; error_code: 'invalid_params' | 'access_denied' | 'work_not_found' | 'style_unavailable' | 'citation_unavailable' }
+    | { error: string; error_code: 'invalid_params' | 'access_denied' | 'work_not_found' | 'style_unavailable'
+        | 'locale_unavailable' | 'unsupported_format' | 'citation_unavailable' }
 );
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -119,6 +125,11 @@ const nameFields = [
 ];
 const dateFields = ['accessed', 'available-date', 'event-date', 'issued', 'original-date', 'submitted'];
 const nameParts = ['family', 'given', 'literal', 'suffix', 'non-dropping-particle', 'dropping-particle'];
+
+/** Bibliographic fields available to citation styles on both live and embedded works. */
+export function isCitationItemField(name: string): boolean {
+    return textFields.includes(name) || nameFields.includes(name) || dateFields.includes(name);
+}
 
 function isName(value: unknown): boolean {
     return keys(value, [], nameParts) && Object.keys(value).length > 0
@@ -219,9 +230,8 @@ export function isLibraryWork(work: LibraryWork | EmbeddedWork): work is Library
 
 export function isPrepareCitationParams(value: unknown): value is PrepareCitationParams {
     if (!keys(value, ['local_user_key', 'style_id', 'locale', 'abbreviate', 'works', 'clusters', 'targets'])
-        || !matches(value.local_user_key, LOCAL_KEY) || typeof value.style_id !== 'string'
-        || !Object.prototype.hasOwnProperty.call(CITATION_STYLES, value.style_id)
-        || value.locale !== 'en-US' || typeof value.abbreviate !== 'boolean') return false;
+        || !matches(value.local_user_key, LOCAL_KEY) || !isCitationStyleId(value.style_id)
+        || !isCitationLocale(value.locale) || typeof value.abbreviate !== 'boolean') return false;
     const { clusters: maxClusters, items, targets, bytes } = PREPARE_CITATION_LIMITS;
     const { works, clusters } = value;
     if (!list(works, maxClusters * 4, isWork)) return false;
@@ -245,7 +255,7 @@ function matchesUri(uri: unknown, work: LibraryWork, localKey: string): boolean 
 
 /** Text formats a label can have. A run cannot be raised and lowered at once. */
 export function isLabelFormats(value: unknown): value is LabelSegment['formats'] {
-    return list(value, 4, format => ['b', 'i', 'sup', 'sub'].includes(format as string), 0)
+    return list(value, 4, format => labelFormats.some(name => name === format), 0)
         && new Set(value).size === value.length && !(value.includes('sup') && value.includes('sub'));
 }
 
@@ -260,7 +270,7 @@ export function isCitationLabel(value: Record<string, unknown>): boolean {
 export function isPreparedCitation(value: unknown, params: PrepareCitationParams): value is PreparedCitation {
     if (!isPrepareCitationParams(params) || !keys(value, ['style_id', 'locale', 'style_class', 'citations', 'works'])
         || value.style_id !== params.style_id || value.locale !== params.locale
-        || value.style_class !== CITATION_STYLES[params.style_id]) return false;
+        || (value.style_class !== 'note' && value.style_class !== 'in-text')) return false;
     const library = params.works.flatMap((work, i) => isLibraryWork(work) ? [{ work, i }] : []);
     return list(value.citations, params.targets.length, (citation, i) =>
         keys(citation, ['target', 'plain', 'rtf', 'segments']) && citation.target === params.targets[i]

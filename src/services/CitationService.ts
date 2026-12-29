@@ -242,7 +242,8 @@ export class CitationService {
             this.ztoolkit.log(`CitationService: style ${requestedStyle} not found, using ${DEFAULT_STYLE_ID}`);
             style = Zotero.Styles.get(DEFAULT_STYLE_ID);
         }
-        return { style, locale: locale || getPref("citationLocale") || "en-US" };
+        // An explicit empty document locale delegates to Zotero, never to the export preference.
+        return { style, locale: locale ?? (getPref("citationLocale") || "en-US") };
     }
 
     /**
@@ -297,6 +298,10 @@ export class CitationService {
 
         const htmlEngine = createEngine("html");
         const rtfEngine = createEngine("rtf");
+        if (htmlEngine.opt.class !== rtfEngine.opt.class
+            || (htmlEngine.opt.class !== "note" && htmlEngine.opt.class !== "in-text")) {
+            throw new Error("Invalid citation style class");
+        }
         const byCitationID = (rows: Array<[string, number, string]>) => new Map(rows.map(row => [row[0], row[2]]));
         const html = byCitationID(citations.length ? htmlEngine.rebuildProcessorState(citations, "html", []) : []);
         const rtf = byCitationID(citations.length ? rtfEngine.rebuildProcessorState(citations, "rtf", []) : []);
@@ -328,7 +333,7 @@ export class CitationService {
         return {
             styleId: style.styleID,
             locale,
-            styleClass: htmlEngine.opt.class === "note" ? "note" : "in-text",
+            styleClass: htmlEngine.opt.class,
             citationFormat: typeof style.categories === "string" && style.categories ? style.categories : null,
             hasBibliography,
             clusters,

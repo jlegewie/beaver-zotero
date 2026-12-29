@@ -60,6 +60,24 @@ describe('CitationService.formatCitationSequence', () => {
         expect(result.bibliography?.layout.indent).toBe(720);
     });
 
+    it('passes an explicit empty locale to both engines without substituting an export preference', () => {
+        const result = new CitationService({ log: vi.fn() }).formatCitationSequence({
+            styleId: style.styleID, locale: '', clusters: [], embeddedItems: {},
+        });
+        expect(style.getCiteProc.mock.calls.map(call => call[0])).toEqual(['', '']);
+        expect(result.locale).toBe('');
+    });
+
+    it('refuses invalid or conflicting engine classes', () => {
+        const request = { styleId: style.styleID, clusters: [], embeddedItems: {} };
+        for (const classes of [['unknown', 'unknown'], ['note', 'in-text']]) {
+            for (const value of classes) {
+                style.getCiteProc.mockReturnValueOnce({ ...stubEngine('html', calls), opt: { class: value } });
+            }
+            expect(() => new CitationService({ log: vi.fn() }).formatCitationSequence(request)).toThrow('style class');
+        }
+    });
+
     it('leaves nothing in the engines that Zotero 7 keeps', () => {
         const cachedStyle = { ...style, _cachedEngines: new Map(), getCiteProc: vi.fn(function (this: any, _locale: string, format: string, _abbreviate: unknown) {
             if (!this._cachedEngines.has(format)) this._cachedEngines.set(format, stubEngine(format, calls));
