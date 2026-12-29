@@ -1,4 +1,7 @@
 import { useRef, useCallback, useEffect, useState, ForwardedRef, RefObject } from 'react';
+import { isRunActive } from '@beaver/agent-core/agents/types';
+import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
+import { FIGURE_SHOWN_EVENT } from '@beaver/agent-ui/chat/FigureLink';
 import { store } from '../store';
 import { AT_BOTTOM_EPSILON, BOTTOM_THRESHOLD, scrollAtoms, publishDistanceFromBottom, resumeFollowing, wasProgrammaticScroll } from '../utils/scrollPosition';
 import { captureScrollAnchor } from '../utils/scrollAnchor';
@@ -10,6 +13,12 @@ const SCROLL_POSITION_UPDATE_THRESHOLD = 10; // pixels - minimum movement before
  * Below it are the fractional offsets a scaled display reports, not a gesture.
  */
 const SCROLL_BACK_EPSILON = 1; // pixels
+
+/**
+ * How far above its bottom a followed link to a figure leaves the container:
+ * just outside the band in which following resumes.
+ */
+const FIGURE_SHOWN_DISTANCE = AT_BOTTOM_EPSILON + 4; // pixels
 
 interface UseAutoScrollOptions {
     /**
@@ -39,6 +48,10 @@ interface UseAutoScrollReturn {
  * Dragging the scrollbar thumb produces none of those events, only a scroll,
  * so it is caught in the scroll handler instead — see there for how a drag is
  * told apart from auto-scroll's own writes.
+ *
+ * Following a link to a figure in the thread counts as scrolling back a little
+ * while a response runs: the reader wants to look at the figure, and following
+ * would carry it away.
  *
  * Three separate facts are written from here, and they answer different
  * questions — see react/utils/scrollPosition.ts:
@@ -224,6 +237,22 @@ export function useAutoScroll(
             lastTouchYRef.current = null;
         };
 
+        const handleFigureShown = () => {
+            // Without a running response nothing moves the figure away, and
+            // detaching would leave the answer to the next message unfollowed.
+            if (scrollContainer.clientHeight === 0 || !isRunActive(store.get(activeRunAtom))) {
+                return;
+            }
+            // At the bottom, a scroll event still on its way from the last
+            // follow, or a small resize, would resume following at once.
+            const { scrollHeight, clientHeight } = scrollContainer;
+            const highest = Math.max(scrollHeight - clientHeight - FIGURE_SHOWN_DISTANCE, 0);
+            if (scrollContainer.scrollTop > highest) {
+                scrollContainer.scrollTop = highest;
+            }
+            detachFromBottom(true);
+        };
+
         // Passive: none of these handlers calls preventDefault, and saying so
         // keeps them off the scrolling critical path.
         scrollContainer.addEventListener('wheel', handleWheel, { passive: true });
@@ -231,6 +260,7 @@ export function useAutoScroll(
         scrollContainer.addEventListener('touchmove', handleTouchMove, { passive: true });
         scrollContainer.addEventListener('touchend', handleTouchEnd, { passive: true });
         scrollContainer.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+        scrollContainer.addEventListener(FIGURE_SHOWN_EVENT, handleFigureShown);
 
         return () => {
             scrollContainer.removeEventListener('wheel', handleWheel);
@@ -238,6 +268,7 @@ export function useAutoScroll(
             scrollContainer.removeEventListener('touchmove', handleTouchMove);
             scrollContainer.removeEventListener('touchend', handleTouchEnd);
             scrollContainer.removeEventListener('touchcancel', handleTouchEnd);
+            scrollContainer.removeEventListener(FIGURE_SHOWN_EVENT, handleFigureShown);
             lastTouchYRef.current = null;
         };
     }, [scrollContainer, detachFromBottom, gestureMovesThisContainer, scrolledAtom]);

@@ -451,6 +451,7 @@ export const ActionPreview: React.FC<{
         return (
             <CreateNotePreview
                 content={noteContent}
+                figures={previewData.actionData.figures}
                 resultData={previewData.resultData}
                 status={status}
                 isStreaming={isStreaming}

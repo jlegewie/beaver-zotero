@@ -142,12 +142,12 @@ function subscribe(doc: Document, notify: Subscriber): () => void {
     };
 }
 
-/** What {@link useAlternateActivation} hands back to a citation. */
-export interface AlternateActivation {
+/** What {@link useAlternateActivation} hands back to a citation or link. */
+export interface AlternateActivation<T extends HTMLElement = HTMLSpanElement> {
     /** Whether the modifier is currently held. */
     isAlternate: boolean;
     /** Attach to the rendered element, so the hook can find its document. */
-    ref: MutableRefObject<HTMLSpanElement | null>;
+    ref: MutableRefObject<T | null>;
 }
 
 /**
@@ -164,8 +164,8 @@ export interface AlternateActivation {
  * document and torn down with the last one, and each citation tracks the
  * document it actually renders in, so a second window follows its own keyboard.
  */
-export function useAlternateActivation(): AlternateActivation {
-    const ref = useRef<HTMLSpanElement | null>(null);
+export function useAlternateActivation<T extends HTMLElement = HTMLSpanElement>(): AlternateActivation<T> {
+    const ref = useRef<T | null>(null);
     const [isAlternate, setIsAlternate] = useState(false);
 
     useEffect(() => {

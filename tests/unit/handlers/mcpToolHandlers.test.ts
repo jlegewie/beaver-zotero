@@ -3188,7 +3188,7 @@ it('accounts for every named agent tool with an MCP equivalent or an omission re
         'Chat interaction and orchestration': ['load_capability', 'search_tools', 'return_suggestions', 'ask_user_question', 'load_tool_results', 'batch_start', 'batch_resolve', 'batch_digest', 'batch_results'],
         'Internal files and help': ['read_documentation', 'read_file'],
         'Requires external research services': ['fulltext_search', 'fulltext_search_keywords', 'search_external_references', 'external_search', 'web_search', 'lookup_work', 'find_related_works', 'find_book_chapters', 'pubmed_search', 'openalex_search_by_topic', 'openalex_search_by_keywords', 'openalex_resolve_names', 'trials_search', 'search_trials', 'get_trial'],
-        'No MCP adapter for this search or viewer': ['item_search', 'zotero_search', 'find_duplicates', 'search_in_documents', 'search_in_attachment', 'search_in_attachments', 'find_in_attachments', 'view_pages', 'view_page_images', 'view', 'read_table'],
+        'No MCP adapter for this search or viewer': ['item_search', 'zotero_search', 'find_duplicates', 'search_in_documents', 'search_in_attachment', 'search_in_attachments', 'find_in_attachments', 'view_pages', 'view_page_images', 'view', 'capture_figure', 'read_table'],
         'Requires table or extraction jobs': ['create_table', 'edit_table', 'fill_table', 'extract', 'find_highlight_passages'],
         'Outside note and annotation creation permissions': ['edit_metadata', 'edit_annotations', 'delete_annotations', 'edit_note', 'organize_items', 'edit_item_tags', 'edit_item_collections', 'create_collection', 'merge_items', 'manage_tags', 'manage_collections', 'create_zotero_item', 'create_items'],
     };
