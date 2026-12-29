@@ -17,6 +17,7 @@ import {
 import { libraryItemCountAtom } from '../../atoms/zoteroContext';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
 import { OnboardingFooter } from './onboarding';
+import PopupOverlayContainer from '../PopupOverlayContainer';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
@@ -56,6 +57,14 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
         if (showTopicInput) textareaRef.current?.focus();
     }, [showTopicInput]);
 
+    // A topic can already be filled in when the sidebar reopens.
+    useEffect(() => {
+        const input = textareaRef.current;
+        if (!input) return;
+        input.style.height = 'auto';
+        input.style.height = `${input.scrollHeight}px`;
+    }, [showTopicInput, topic]);
+
     const handleRowKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
         // Keys typed in the topic field bubble up here; it needs its own spaces and Enter.
         if (e.target !== e.currentTarget) return;
@@ -75,12 +84,6 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
             e.preventDefault();
             onStart();
         }
-    };
-
-    const handleTopicChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        onTopicChange(e.target.value);
-        e.target.style.height = 'auto';
-        e.target.style.height = `${e.target.scrollHeight}px`;
     };
 
     return (
@@ -105,7 +108,7 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
                         <textarea
                             ref={textareaRef}
                             value={topic}
-                            onChange={handleTopicChange}
+                            onChange={(event) => onTopicChange(event.target.value)}
                             onKeyDown={handleTopicKeyDown}
                             placeholder={option.argumentHintPlaceholder}
                             className="chat-input"
@@ -144,7 +147,8 @@ const WhereToStartPage: React.FC = () => {
         void load();
     }, [load, libraryItemCount, searchableLibraryIds]);
 
-    const showLoading = isLoading || options === null;
+    // Keep the focused topic field mounted while Zotero refreshes library signals.
+    const showLoading = options === null || (isLoading && !selectedActionId);
 
     const handleStart = async () => {
         setFooterError(null);
@@ -255,8 +259,8 @@ const WhereToStartPage: React.FC = () => {
                     
                     {/* Heading */}
                     <div className="first-run-heading">
-                        <div className="first-run-title">Let's dig into your library</div>
-                        <div className="first-run-subtitle">Here are a few good places to start.</div>
+                        <div className="first-run-title">Where should we start?</div>
+                        <div className="first-run-subtitle">Choose a task to try or skip to chat.</div>
                     </div>
 
                     {/* Options */}
@@ -292,6 +296,9 @@ const WhereToStartPage: React.FC = () => {
                 </div>
             </div>
 
+            <div className="relative">
+                <PopupOverlayContainer />
+            </div>
             <OnboardingFooter
                 message={footerError ?? undefined}
                 buttonLabel="Start"

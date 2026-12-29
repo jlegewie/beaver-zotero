@@ -50,6 +50,8 @@ export type SerializedSlashCommandNode = Spread<
 export class SlashCommandNode extends TextNode {
     __commandName: string;
     __actionId: string;
+    // Only the staged command carries attribution. Clipboard copies do not.
+    __fromHome?: boolean;
     __targetType?: ActionTargetType;
     // Human-readable action title, surfaced in the pill's hover card
     // (SlashCommandHoverCardPlugin) via the data-title attribute.
@@ -80,6 +82,7 @@ export class SlashCommandNode extends TextNode {
             node.__persisted,
             node.__text,
             node.__key,
+            node.__fromHome,
         );
     }
 
@@ -93,6 +96,7 @@ export class SlashCommandNode extends TextNode {
         persisted?: boolean,
         text?: string,
         key?: NodeKey,
+        fromHome?: boolean,
     ) {
         // The stored text is the "/name" literal (source of truth for copy/paste
         // and the wire format); the screen-reader name is set separately in
@@ -100,6 +104,7 @@ export class SlashCommandNode extends TextNode {
         super(text ?? `/${commandName}`, key);
         this.__commandName = commandName;
         this.__actionId = actionId;
+        this.__fromHome = fromHome;
         this.__targetType = targetType;
         this.__title = title;
         this.__argumentHint = argumentHint;
@@ -251,8 +256,9 @@ export function $createSlashCommandNode(
     argumentHint?: string,
     missing?: boolean,
     persisted?: boolean,
+    fromHome?: boolean,
 ): SlashCommandNode {
-    const node = new SlashCommandNode(commandName, actionId, targetType, title, argumentHint, missing, persisted);
+    const node = new SlashCommandNode(commandName, actionId, targetType, title, argumentHint, missing, persisted, undefined, undefined, fromHome);
     // Atomic editing: delete removes the whole pill, typing inside replaces it.
     node.setMode('token');
     return $applyNodeReplacement(node);

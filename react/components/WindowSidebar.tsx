@@ -8,7 +8,6 @@ import { useBeaverWindowContext } from '../hooks/useBeaverWindowContext';
 import { windowNavCollapsedAtom } from '../atoms/windowLayout';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
-import { whereToStartVisibleAtom } from '../atoms/whereToStart';
 import { useReportBeaverUIVisibility } from '../hooks/useProfileSync';
 import { NoteExportTipTrigger } from '../hooks/useNoteExportTip';
 import { useFeatureCreditCompletions } from '../hooks/useFeatureCreditCompletions';
@@ -37,14 +36,13 @@ const WindowSidebar = () => {
     const collapsed = useAtomValue(windowNavCollapsedAtom);
     const chatAccessGate = useAtomValue(chatAccessGateAtom);
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
-    const isWhereToStartVisible = useAtomValue(whereToStartVisibleAtom);
 
     // The history sidebar only exists once there is a chat to stand beside:
     // not on the sign-in, onboarding and first-run pages. A chat being opened
     // from the sidebar reports `loading`, so that gate keeps it — collapsing
     // and re-expanding on every click would be the alternative.
     const hasHistory = (chatAccessGate === null || chatAccessGate === 'loading')
-        && !isFirstRunVisible && !isWhereToStartVisible;
+        && !isFirstRunVisible;
     const navCollapsed = collapsed || !hasHistory;
 
     // The main windows' tip triggers live in GlobalContextInitializer; this

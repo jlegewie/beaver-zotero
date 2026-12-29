@@ -585,10 +585,13 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         const attachments = mergeMessageAttachments(editedAttachments, result.addedAttachments);
 
         // Rewritten text is the user's own, so it loses a client-authored origin.
-        const keepsOrigin = !CLIENT_AUTHORED_ORIGIN_KINDS.has(userPrompt.origin?.kind ?? '') || content === userPrompt.content;
+        const { origin } = userPrompt;
+        const keepsOrigin = origin?.kind === 'home_action'
+            ? result.actions?.some(action => action.action_id === origin.action_id)
+            : !CLIENT_AUTHORED_ORIGIN_KINDS.has(origin?.kind ?? '') || content === userPrompt.content;
         const editedPrompt: BeaverAgentPrompt = {
             ...userPrompt,
-            origin: keepsOrigin ? userPrompt.origin : undefined,
+            origin: keepsOrigin ? origin : undefined,
             content,
             actions: result.actions,
             has_user_text: result.actions?.length ? hasUserText : undefined,

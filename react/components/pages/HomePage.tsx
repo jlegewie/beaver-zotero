@@ -6,7 +6,6 @@ import HomeLauncher from "../HomeLauncher";
 import HomeActionsTray from "../HomeActionsTray";
 import { showActionsTrayAtom } from "../../atoms/actions";
 import FeatureCreditsCard from "../featureCredits/FeatureCreditsCard";
-import { isCreditsFirstRunAtom } from "../../atoms/firstRun";
 import { activeFeatureTaskAtom } from "../../atoms/featureCreditRuns";
 import InputArea from "../input/InputArea";
 import PaymentPastDueBanner from "../billing/PaymentPastDueBanner";
@@ -47,7 +46,6 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
     const showActionsTray = useAtomValue(showActionsTrayAtom);
     const activeFeatureTask = useAtomValue(activeFeatureTaskAtom);
-    const isCreditsFirstRun = useAtomValue(isCreditsFirstRunAtom);
     // An attached research table Beaver can only read takes the tray under
     // the input. Not from a feature-credit setup card, which says itself which
     // model its task needs.
@@ -75,10 +73,8 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                         greeting lower, where the eye lands first. */}
                     <div className="flex-1" style={{ minHeight: '2vh', maxHeight: isWindow ? '18vh' : '4vh' }} />
 
-                    {/* Greeting. A feature-credits first run welcomes the new
-                        user to the action buttons and their rewards. */}
                     <div className="text-2xl font-semibold text-center p-2">
-                        {isCreditsFirstRun ? 'Welcome! Where should we start?' : 'How can I help you?'}
+                        How can I help you?
                     </div>
 
                     {/* Keep project selection visible even while a notice replaces actions. */}

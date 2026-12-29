@@ -36,10 +36,9 @@ import { scanOcrNoticeAtom } from '../../atoms/scanOcrNotice';
 import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
-import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
 import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom } from '@beaver/agent-core/run-state/atoms';
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
-import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
+import { isRunFinished } from '@beaver/agent-core/agents/types';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
 import { longThreadTipAtom } from '../../atoms/longThreadTip';
@@ -62,6 +61,7 @@ interface InputAreaProps {
     // Kept for backward-compat with callers that only need `.focus()`.
     // The underlying element is now a contenteditable div managed by Lexical.
     inputRef: React.RefObject<HTMLElement | null>;
+    isWindow?: boolean;
     verticalPosition?: 'above' | 'below';
     placeholder?: string;
     hideModelSelector?: boolean;
@@ -80,6 +80,7 @@ interface InputAreaProps {
 
 const InputArea: React.FC<InputAreaProps> = ({
     inputRef,
+    isWindow = false,
     verticalPosition = 'above',
     placeholder,
     hideModelSelector = false,
@@ -290,26 +291,12 @@ const InputArea: React.FC<InputAreaProps> = ({
         ? streamingDoneRunIds.has(continuation.runId)
         : false;
 
-    // Guided next steps surface after a "Where should we start?" launcher run,
-    // which carries the context NextStepsPanel needs. Not while that run waits
-    // on its cards: it has not finished yet.
-    const lastRunOriginKind = lastRun?.origin?.kind;
-    const canShowNextSteps = Boolean(
-        lastRun &&
-        lastRunOriginKind === 'where_to_start' &&
-        isRunFinished(lastRun) &&
-        !isParked &&
-        !nextStepsDismissedRunIds.has(lastRun.id)
-    );
-    // After a launcher follow-up, the way back to the launcher.
-    const canShowBackToSuggestions = Boolean(
-        lastRun &&
-        lastRunOriginKind === 'first_run_followup' &&
-        hasWhereToStartRun &&
-        isRunFinished(lastRun) &&
-        !isParked &&
-        !nextStepsDismissedRunIds.has(lastRun.id)
-    );
+    // A launcher answer offers follow-ups. Its guided reply keeps just the
+    // home hint. Neither should compete with a decision on a parked run.
+    const origin = lastRun?.origin;
+    const canShowNextSteps = lastRun && isRunFinished(lastRun) && !isParked &&
+        !nextStepsDismissedRunIds.has(lastRun.id) &&
+        (origin?.kind === 'where_to_start' || (origin?.kind === 'first_run_followup' && hasWhereToStartRun));
 
     // Counted labels, so the destructive verdict states its blast radius where
     // the decision is actually taken rather than only in the bar above.
@@ -329,7 +316,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
     const atCapacity = !!sendAtCapacity && !isPending && !isAwaitingApproval;
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const composerBand: 'high-token' | 'next-steps' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -346,11 +333,9 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 ? 'scan-ocr'
                                 : canShowNextSteps
                                     ? 'next-steps'
-                                    : canShowBackToSuggestions
-                                        ? 'back-to-suggestions'
-                                        : warningThreadId
-                                            ? 'high-token'
-                                            : null;
+                                    : warningThreadId
+                                        ? 'high-token'
+                                        : null;
 
     const {
         isSlashMenuOpen,
@@ -740,16 +725,11 @@ const InputArea: React.FC<InputAreaProps> = ({
                 from the launcher. Auto-dismisses on type. */}
             {composerBand === 'next-steps' && lastRun && (
                 <NextStepsPanel
-                    origin={lastRun.origin as Extract<PromptOrigin, { kind: 'where_to_start' }>}
+                    key={lastRun.id}
+                    origin={origin?.kind === 'where_to_start' ? origin : undefined}
+                    isWindow={isWindow}
                     onDismiss={handleDismissNextSteps}
                 />
-            )}
-
-            {/* After a launcher follow-up run, offer a path back to the launcher. */}
-            {composerBand === 'back-to-suggestions' && (
-                <div className="composer-docked-bar next-steps-panel px-3 py-2">
-                    <BackToSuggestions onDismiss={handleDismissNextSteps} />
-                </div>
             )}
 
             {/* A scanned PDF OCR didn't read: turn OCR on, or see the plans. */}

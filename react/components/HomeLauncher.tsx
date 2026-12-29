@@ -3,7 +3,6 @@ import { useAtomValue, useSetAtom } from "jotai";
 import { HomeActionButtons, type HomeButton } from "@beaver/agent-ui/chat/HomeActionButtons";
 import { actionGroupsAtom, actionsAtom, homeActionsAtom } from "../atoms/actions";
 import { featureCreditRewardsAtom, startFeatureTaskAtom } from "../atoms/featureCredits";
-import { completeCreditsFirstRunAtom } from "../atoms/firstRun";
 import FeatureCreditBadge from "./featureCredits/FeatureCreditBadge";
 import FeatureCreditsCaption from "./featureCredits/FeatureCreditsCaption";
 import { SMALL_LIBRARY_THRESHOLD } from "../atoms/zoteroContext";
@@ -21,7 +20,6 @@ const HomeLauncher: React.FC = () => {
     const allActions = useAtomValue(actionsAtom);
     const rewards = useAtomValue(featureCreditRewardsAtom);
     const startFeatureTask = useSetAtom(startFeatureTaskAtom);
-    const completeCreditsFirstRun = useSetAtom(completeCreditsFirstRunAtom);
     const actions = useMemo(() => {
         const shown = new Set(homeActions.map(action => action.id));
         const missing = allActions.filter(action => rewards.get(action.id)?.locked === false && !shown.has(action.id));
@@ -29,7 +27,7 @@ const HomeLauncher: React.FC = () => {
     }, [homeActions, allActions, rewards]);
     const groups = useAtomValue(actionGroupsAtom);
     const plusToolsAccess = useAtomValue(plusToolsAccessAtom);
-    const { runAction, isBusy } = useActionRunner({ replaceStaged: true });
+    const { runAction, isBusy } = useActionRunner({ replaceStaged: true, fromHome: true });
     const surfaceWindow = useSurfaceWindow();
 
     const buttons = actions.map((action): HomeButton => {
@@ -51,9 +49,7 @@ const HomeLauncher: React.FC = () => {
                 const binding = bindingForAction(action, groups);
                 if (reward) {
                     if (isBusy) return;
-                    if (startFeatureTask({ key: reward.definition.key, targetWindow: win ?? undefined, binding })) {
-                        void completeCreditsFirstRun(reward.definition.key);
-                    }
+                    startFeatureTask({ key: reward.definition.key, targetWindow: win ?? undefined, binding, fromHome: true });
                     return;
                 }
                 runAction(action, binding, win);

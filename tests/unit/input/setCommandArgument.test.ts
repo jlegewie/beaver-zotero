@@ -85,6 +85,17 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
         return mount(draft);
     };
 
+    it('keeps the home source through argument edits and reopening, but not a new slash pick', async () => {
+        const { handle } = await mount();
+        await act(async () => handle.current!.insertSlashCommand({ ...annotate, fromHome: true }, null));
+        await act(async () => { handle.current!.setCommandArgument(annotate.actionId, 'methods'); });
+        const reopened = (await reopen()).handle.current!;
+        expect(reopened.getSlashCommands()[0].fromHome).toBe(true);
+        await act(async () => { reopened.removeCommandsWithArguments(annotate.actionId); });
+        await act(async () => reopened.insertSlashCommand(annotate, null));
+        expect(reopened.getSlashCommands()[0].fromHome).toBeUndefined();
+    });
+
     it.each([
         { count: 1, literal: true },
         { count: 2, literal: false },
