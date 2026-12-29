@@ -9,6 +9,7 @@ import { draftProjectIdAtom, canLeaveComposer, composerDraftAtom, hasComposerDra
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
+    isThreadListViewAtom,
     isWebSearchEnabledAtom,
     removePopupMessagesByTypeAtom,
     userScrolledAtom,
@@ -19,6 +20,7 @@ import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, historyReadSupe
 import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
+import { addPopupMessageAtom } from "../utils/popupMessageUtils";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
 import { getSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
@@ -252,6 +254,17 @@ async function confirmChatExists(threadId: string): Promise<void> {
     await Zotero.Beaver.threads.getThread(threadId);
 }
 
+/** Say that a chat the user tried to open is gone. Closes the chat list, which covers notices. */
+const notifyChatGoneAtom = atom(null, (_get, set) => {
+    set(isThreadListViewAtom, false);
+    set(addPopupMessageAtom, {
+        id: 'chat-gone',
+        type: 'warning',
+        title: 'Chat Not Available',
+        text: 'This chat no longer exists. It may have been deleted.',
+    });
+});
+
 /**
  * Atom to create a new thread
  */
@@ -408,7 +421,8 @@ async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Se
 }
 
 /**
- * Atom to load a thread
+ * Atom to load a thread. Opening a chat that turns out to be deleted returns
+ * false and tells the user, so callers need no notice of their own.
  */
 export const loadThreadAtom = atom(
     null,
@@ -458,6 +472,8 @@ export const loadThreadAtom = atom(
                 window.alert("Couldn't open that chat. Your draft is safe. Please try again.");
             }
         };
+        /** The instance knows the chat is deleted; a 404 during this load records it. */
+        const chatGone = () => !!Zotero.Beaver?.presence?.isDeleted(threadId);
         const draft = leaving && !externalGuard && hasDraft() ? get(composerDraftAtom) : null;
         const canCommit = externalGuard ?? (draft && (() => get(composerDraftAtom) === draft));
 
@@ -547,7 +563,7 @@ export const loadThreadAtom = atom(
                 // "matching": without it we cannot decide whether applied
                 // actions are safe to validate against this library.
                 if (onIdentityError) onIdentityError();
-                else reportSwitchFailure();
+                else if (!chatGone()) reportSwitchFailure();
                 logger(`loadThreadAtom: Failed to fetch thread ${threadId}: ${error}`, 1);
                 liveSet(pendingScrollToRunAtom, null);
                 return false;
@@ -947,9 +963,9 @@ export const loadThreadAtom = atom(
         if (canCommit) {
             // A chat deleted during the load is not opened; the window still
             // shows its previous chat.
-            if (!loaded || !canCommit() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
-            if (leaving && !preserveDraft && !await parkComposer(get, liveSet, window, () => isCurrent() && !Zotero.Beaver?.presence?.isDeleted(threadId))) return false;
-            if (!isCurrent() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
+            if (!loaded || !canCommit() || chatGone()) return false;
+            if (leaving && !preserveDraft && !await parkComposer(get, liveSet, window, () => isCurrent() && !chatGone())) return false;
+            if (!isCurrent() || chatGone()) return false;
             committed = true;
             liveSet(threadNavigationSeqAtom, navigation);
             pending?.show();
@@ -990,8 +1006,18 @@ export const loadThreadAtom = atom(
         if (observing || port.isBusy()) void followSessionRuns(loadedToolReturns, guardedSet);
         return loaded;
         };
+        /**
+         * The user has not moved on to another chat. A deletion found once the
+         * window shows the chat moves it to a new chat, which supersedes this
+         * load too but is not the user's navigation.
+         */
+        const stillWanted = () => get(threadLoadRequestSeqAtom) === request ||
+            (get(threadNavigationSeqAtom) !== previousNavigation &&
+                [threadId, null].includes(get(currentThreadIdAtom)));
         try {
-            return await load();
+            const opened = await load();
+            if (!opened && leaving && windowLive() && chatGone() && stillWanted()) liveSet(notifyChatGoneAtom);
+            return opened;
         } finally {
             // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
