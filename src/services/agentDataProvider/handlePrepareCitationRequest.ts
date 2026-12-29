@@ -1,11 +1,12 @@
 import {
-    citationItemData, CITATION_STYLES, isLibraryWork, isPrepareCitationParams, isPreparedCitation,
-    type LabelSegment, type LibraryWork, type PreparedCitation, type WSPrepareCitationRequest, type WSPrepareCitationResponse,
+    citationItemData, isLibraryWork, isPrepareCitationParams, isPreparedCitation,
+    type LibraryWork, type PreparedCitation, type WSPrepareCitationRequest, type WSPrepareCitationResponse,
 } from '@beaver/agent-core/protocol/prepareCitation';
 import type { AgentDataRequestContext } from '@beaver/agent-core/transport/agentDataDispatch';
-import { parseCslHtml } from '@beaver/agent-export/citations/inlineHtml';
 import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { getPref } from '../../utils/prefs';
+import { labelSegments } from './citationLabel';
+import { documentCitationStyle } from './citationStyle';
 import { getLibraryRevocations, isLibrarySearchable } from './utils';
 
 type Failure = Extract<WSPrepareCitationResponse, { error: string }>['error_code'];
@@ -18,19 +19,6 @@ export function citationFailure(
         type: 'prepare_citation', request_id: request.request_id,
         error: 'Citation unavailable.', error_code: code,
     };
-}
-
-/** The label as plain styled text, or nothing if it uses styling a caller could not reproduce. */
-function labelSegments(html: string): LabelSegment[] | undefined {
-    const segments: LabelSegment[] = [];
-    for (const { text, bold, italic, superscript, subscript, ...other } of parseCslHtml(html)) {
-        if (Object.keys(other).length) return;
-        segments.push({ text, formats: [
-            ...(bold ? ['b' as const] : []), ...(italic ? ['i' as const] : []),
-            ...(superscript ? ['sup' as const] : []), ...(subscript ? ['sub' as const] : []),
-        ] });
-    }
-    return segments;
 }
 
 /** A source and the work it stands for, both checked again after every wait. */
@@ -98,14 +86,23 @@ export async function handlePrepareCitationRequest(
         if (!allowed()) return denied();
         found.set(index, lookup);
     }
+    // Refresh waits for the lazy style cache, including any reload in progress.
+    try {
+        await Zotero.Styles.init();
+    } catch {
+        return citationFailure(request, 'style_unavailable');
+    }
+    if (!allowed()) return denied();
     const current = () => [...found.values()].every(stillValid);
     if (!current()) return missing();
 
     const service = Zotero.Beaver.citationService;
-    if (!service || !Zotero.Styles.get(params.style_id)) return citationFailure(request, 'style_unavailable');
+    if (!service) return unavailable();
+    const style = documentCitationStyle(params.style_id, params.locale);
+    if (typeof style === 'string') return citationFailure(request, style);
     // A string never reaches Zotero's lookup by number.
     const embedded = (index: number) => `embedded-${index}`;
-    const sequence = service.formatCitationSequence({
+    const format = () => service.formatCitationSequence({
         styleId: params.style_id, locale: params.locale,
         automaticJournalAbbreviations: params.abbreviate, plainLinks: true, bibliography: false,
         clusters: params.clusters.map(({ items, note_index, unsorted }) => ({
@@ -117,15 +114,22 @@ export async function handlePrepareCitationRequest(
         embeddedItems: Object.fromEntries(params.works.flatMap((work, index) =>
             isLibraryWork(work) ? [] : [[embedded(index), work.itemData]])),
     });
+    let sequence;
+    try {
+        sequence = format();
+    } catch {
+        return unavailable();
+    }
     if (sequence.styleId !== params.style_id) return citationFailure(request, 'style_unavailable');
-    if (sequence.locale !== params.locale || sequence.styleClass !== CITATION_STYLES[params.style_id]) return unavailable();
+    if (sequence.locale !== params.locale || sequence.styleClass !== style.styleClass) return unavailable();
 
     const citations: PreparedCitation['citations'] = [];
     for (const target of params.targets) {
         const formatted = sequence.clusters[target];
-        const segments = formatted && labelSegments(formatted.html);
-        if (!segments?.length) return unavailable();
-        citations.push({ target, plain: segments.map(s => s.text).join(''), rtf: formatted!.rtf, segments });
+        if (!formatted) return unavailable();
+        const segments = labelSegments(formatted.html, formatted.rtf);
+        if (!segments?.length) return citationFailure(request, 'unsupported_format');
+        citations.push({ target, plain: segments.map(s => s.text).join(''), rtf: formatted.rtf, segments });
     }
     const works = [...found].map(([index, { work }]) => ({
         work: index, uri: Zotero.URI.getItemURI(work), itemData: citationItemData(sequence.itemData[work.id] ?? {}),

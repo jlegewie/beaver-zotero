@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    citationItemData, isPrepareCitationParams, isPreparedCitation,
+    citationItemData, isCitationStyleId, isCitationLocale, isPrepareCitationParams, isPreparedCitation,
     type PrepareCitationParams, type WSPrepareCitationRequest,
 } from '@beaver/agent-core/protocol/prepareCitation';
 import { buildZoteroInstanceWire } from '../../../src/services/zoteroInstanceWire';
@@ -49,11 +51,20 @@ function fixture() {
         citationService: { formatCitationSequence: format },
     };
     const user = { key: req.params.local_user_key, id: 0, enabled: true };
+    const style = {
+        styleID: req.params.style_id, class: 'in-text', locale: '', source: '',
+        getXML: () => '<style><citation><layout><text variable="title"/></layout></citation></style>',
+    };
     const host = {
         Beaver: beaver, Libraries: { userLibraryID: 1 },
         Groups: { getLibraryIDFromGroupID: () => 5, getGroupIDFromLibraryID: () => 123 },
         Users: { getLocalUserKey: () => user.key, getCurrentUserID: () => user.id },
-        Prefs: { get: () => user.enabled }, Styles: { get: vi.fn((): unknown => ({})) },
+        Prefs: { get: () => user.enabled }, Styles: {
+            init: vi.fn(async () => {}),
+            get: vi.fn((_id: string): unknown => style),
+            locales: { 'en-US': 'English', 'fr-FR': 'French', 'sr-Cyrl-RS': 'Serbian' },
+            primaryDialects: { fr: 'fr-FR' },
+        },
         Items: { getByLibraryAndKeyAsync: get, getByLibraryAndKey: lookup },
         URI: {
             getCurrentUserURI: () => 'http://zotero.org/users/local/' + user.key,
@@ -61,7 +72,7 @@ function fixture() {
         },
     };
     vi.stubGlobal('Zotero', host);
-    return { req, host, work, pdf, snapshot, user, beaver, get, format, formatted };
+    return { req, host, style, work, pdf, snapshot, user, beaver, get, format, formatted };
 }
 
 let f: ReturnType<typeof fixture>;
@@ -98,6 +109,117 @@ describe('connected library citation preparation', () => {
         });
     });
 
+    it('checks exact wire syntax without normalizing identifiers or locales', () => {
+        const base = 'https://www.zotero.org/styles/';
+        for (const slug of ['x', 'APA_6.0-v2', 'a'.repeat(200)]) expect(isCitationStyleId(base + slug)).toBe(true);
+        for (const slug of ['', '.', '..', 'a?b', 'a/b', ' spaces', 'a#b', 'a%2fb', 'é', 'a'.repeat(201), 'x\n']) {
+            expect(isCitationStyleId(base + slug)).toBe(false);
+        }
+        for (const value of [null, 2, ['fr'], 'http://zotero.org/styles/x', 'https://www.zotero.org.invalid/styles/x']) {
+            expect(isCitationStyleId(value)).toBe(false);
+        }
+        for (const value of ['', 'en', 'fr-FR', 'bal-PK', 'sr-Cyrl-RS', 'sr-Latn']) expect(isCitationLocale(value)).toBe(true);
+        for (const value of [null, ['fr'], 'fr-fr', 'FR', 'fr_FR', 'EN-us', 'abcde', 'sr-cyrl-RS', 'fr\n']) {
+            expect(isCitationLocale(value)).toBe(false);
+        }
+    });
+
+    it.each(['', 'fr', 'fr-FR', 'sr-Cyrl-RS'])('preserves locale %j on a fixed dependent style', async locale => {
+        const styleID = 'https://www.zotero.org/styles/Custom_v2.0';
+        const parent = { ...f.style, class: 'note', locale: 'fr-FR' };
+        f.host.Styles.get.mockImplementation(id => id === styleID ? { styleID, source: parent.styleID, locale: 'en-US' } : parent);
+        Object.assign(f.req.params, { style_id: styleID, locale });
+        Object.assign(f.formatted, { styleId: styleID, styleClass: 'note', locale });
+        expect(await prepare()).toMatchObject({ style_id: styleID, style_class: 'note', locale });
+        expect(f.format).toHaveBeenCalledWith(expect.objectContaining({ styleId: styleID, locale }));
+    });
+
+    it('waits for the style cache on the first request after startup', async () => {
+        let ready = false;
+        f.host.Styles.init.mockImplementationOnce(async () => {
+            await Promise.resolve();
+            ready = true;
+        });
+        f.host.Styles.get.mockImplementation(() => {
+            if (!ready) throw new Error('Styles not yet loaded');
+            return f.style;
+        });
+        await prepare();
+        expect(f.host.Styles.init).toHaveBeenCalledOnce();
+    });
+
+    it('returns a controlled error when loading styles fails', async () => {
+        f.host.Styles.init.mockRejectedValueOnce(new Error('private'));
+        expect(await handlePrepareCitationRequest(f.req)).toEqual({
+            type: 'prepare_citation', request_id: 'req', error: 'Citation unavailable.', error_code: 'style_unavailable',
+        });
+        expect(f.host.Styles.get).not.toHaveBeenCalled();
+        expect(f.format).not.toHaveBeenCalled();
+    });
+
+    it('rechecks access and loaded works after waiting for styles', async () => {
+        f.host.Styles.init.mockImplementationOnce(async () => { f.snapshot.generation++; });
+        expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'access_denied' });
+        f.host.Styles.init.mockImplementationOnce(async () => { f.work.deleted = true; });
+        expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'work_not_found' });
+        expect(f.format).not.toHaveBeenCalled();
+    });
+
+    it('refuses unknown document and fixed languages', async () => {
+        for (const fixed of [true, false]) {
+            f.style.locale = fixed ? 'zz-ZZ' : '';
+            f.req.params.locale = fixed ? '' : 'fr-XX';
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'locale_unavailable' });
+        }
+        expect(f.format).not.toHaveBeenCalled();
+    });
+
+    it('refuses renamed styles, absent or renamed parents, cycles and invalid classes before formatting', async () => {
+        const source = 'http://www.zotero.org/styles/parent';
+        for (const [style, parent] of [
+            [{ ...f.style, styleID: source }, null], [{ ...f.style, source }, false],
+            [{ ...f.style, source }, f.style], [{ ...f.style, source }, { ...f.style, styleID: source, source }],
+            [{ ...f.style, class: 'unknown' }, null],
+        ]) {
+            f.host.Styles.get.mockImplementation(id => id === source ? parent : style);
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'style_unavailable' });
+        }
+        expect(f.format).not.toHaveBeenCalled();
+    });
+
+    it('rejects private fields reached through citation macros but permits unused bibliography text', async () => {
+        const xml = (variable: string) => `<style xmlns="http://purl.org/net/xbiblio/csl">
+            <macro name="one"><text macro="two"/></macro><macro name="two"><if variable="${variable}"/></macro>
+            <citation><layout><text macro="one"/></layout></citation>
+            <bibliography><layout><text variable="note"/></layout></bibliography></style>`;
+        for (const field of ['title abstract', 'note', 'keyword', 'id']) {
+            f.style.getXML = () => xml(field);
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
+        }
+        expect(f.format).not.toHaveBeenCalled();
+        f.style.getXML = () => xml('author title citation-label');
+        await prepare();
+    });
+
+    it('checks bibliography sort keys only when they can affect a citation number or year suffix', async () => {
+        const xml = (field: string, options = '') => `<style>
+            <citation ${options}><layout><text variable="${field}"/></layout></citation>
+            <bibliography><sort><key variable="source"/></sort></bibliography></style>`;
+        f.style.getXML = () => xml('author');
+        await prepare();
+        for (const style of [xml('citation-number'), xml('issued', 'disambiguate-add-year-suffix="true"')]) {
+            f.style.getXML = () => style;
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
+        }
+    });
+
+    it('keeps a formatter failure and its private details out of the response', async () => {
+        f.format.mockImplementationOnce(() => { throw new Error('private'); });
+        expect(await handlePrepareCitationRequest(f.req)).toEqual({
+            type: 'prepare_citation', request_id: 'req', error: 'Citation unavailable.', error_code: 'citation_unavailable',
+        });
+    });
+
     it('never looks up a work that is known only from the document', async () => {
         f.req.params.works = [{ itemData: EMBEDDED }];
         f.req.params.clusters[1].items = [{ work: 0 }];
@@ -107,6 +229,7 @@ describe('connected library citation preparation', () => {
 
     it('keeps the order of an unsorted citation, note numbers and the abbreviation setting of the document', async () => {
         Object.assign(f.req.params, { style_id: 'http://www.zotero.org/styles/chicago-notes-bibliography', abbreviate: true });
+        Object.assign(f.style, { styleID: f.req.params.style_id, class: 'note' });
         Object.assign(f.formatted, { styleId: f.req.params.style_id, styleClass: 'note' });
         Object.assign(f.req.params.clusters[1], { note_index: 4, unsorted: true });
         expect((await prepare()).style_class).toBe('note');
@@ -118,9 +241,52 @@ describe('connected library citation preparation', () => {
     it('accepts astral characters in labels but rejects lone surrogates and styling Word would lose', async () => {
         f.formatted.clusters[1] = { html: '(Rain 🌧)', rtf: '(Rain 🌧)' };
         expect((await prepare()).citations[0].plain).toBe('(Rain 🌧)');
-        for (const html of ['(Rain \ud800)', '<span style="font-variant:small-caps;">Rain</span>', '<a href="x">Rain</a>', 'a<br/>b', '', 'é'.repeat(8001)]) {
+        for (const html of ['<span style="font-variant:small-caps;">Rain</span>', '<a href="x">Rain</a>', 'a<br/>b', '<u>Rain</u>', '',
+            '<span style="color:red;">Rain</span>', '<sc>Rain</sc>', '<div>Rain</div>']) {
             f.formatted.clusters[1] = { html, rtf: 'Rain' };
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
+        }
+        for (const html of ['(Rain \ud800)', 'é'.repeat(8001)]) {
+            f.formatted.clusters[1] = { html, rtf: html };
             expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'citation_unavailable' });
+        }
+    });
+
+    it('keeps small caps on titles only, with original case, nested resets and other emphasis', async () => {
+        const html = '<span style="font-variant:small-caps;">La<span style="font-variant:normal;">ke</span>'
+            + '<b><i><sub>2</sub></i></b></span>, 42';
+        const rtf = '{\\scaps La{\\scaps0{}ke}{\\b{}{\\i{}\\sub 2\\nosupersub{}}}}, 42';
+        f.formatted.clusters[1] = { html, rtf };
+        expect((await prepare()).citations[0]).toEqual({
+            target: 1, plain: 'Lake2, 42', rtf, segments: [
+                { text: 'La', formats: ['smallCaps'] },
+                { text: 'ke', formats: [] },
+                { text: '2', formats: ['b', 'i', 'sub', 'smallCaps'] },
+                { text: ', 42', formats: [] },
+            ],
+        });
+        for (const other of [rtf.replace('scaps0{}', 'scaps '), rtf.replace('scaps ', 'caps '), rtf.replace('La', 'LA')]) {
+            f.formatted.clusters[1] = { html, rtf: other };
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
+        }
+    });
+
+    it('rejects RTF-only small caps and active links even on a small-caps title', async () => {
+        const rtf = '{\\scaps Rain}';
+        for (const html of ['Rain', '<span style="font-variant:small-caps;"><a href="x">Rain</a></span>']) {
+            f.formatted.clusters[1] = { html, rtf };
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
+        }
+    });
+
+    it('checks nested emphasis, superscript, escapes, Unicode and format resets against the RTF', async () => {
+        const html = '<i>A<span style="font-style:normal;">B</span>C</i> <sup>1</sup>é{}';
+        const rtf = '{\\i{}A{\\i0{}B}C} \\super 1\\nosupersub{}\\uc0\\u233{}\\{\\}';
+        f.formatted.clusters[1] = { html, rtf };
+        expect((await prepare()).citations[0].plain).toBe('ABC 1é{}');
+        for (const other of [rtf.replace('super', 'sub'), rtf.replace('B', 'D'), rtf + '}', rtf.slice(1), '{\\ul{}A}', '']) {
+            f.formatted.clusters[1] = { html, rtf: other };
+            expect(await handlePrepareCitationRequest(f.req)).toMatchObject({ error_code: 'unsupported_format' });
         }
     });
 
@@ -168,9 +334,9 @@ describe('connected library citation preparation', () => {
 
     it.each<[string, (p: Mutable) => void]>([
         ['library reference', p => { p.works[1].library_ref = 'g0'; }],
-        ['style', p => { p.style_id = 'http://www.zotero.org/styles/nature'; }],
+        ['style', p => { p.style_id = 'http://www.zotero.org/styles/../nature'; }],
         ['inherited style name', p => { p.style_id = 'constructor'; }],
-        ['locale', p => { p.locale = 'fr-FR'; }],
+        ['locale', p => { p.locale = 'fr_FR'; }],
         ['key', p => { p.works[1].work_key = 'short'; }],
         ['repeated work', p => { p.works.push({ library_ref: 'u', zotero_key: 'FILE2222', work_key: 'WORK2222' }); }],
         ['unknown metadata', p => { p.works[0] = { itemData: { type: 'book', abstract: 'x' } }; }],
@@ -255,12 +421,13 @@ describe('connected library citation preparation', () => {
         for (const edit of [
             (d: any) => { d.field_code = 'ADDIN'; }, (d: any) => { d.citations[0].target = 0; },
             (d: any) => { d.citations = []; }, (d: any) => { d.citations[0].segments.pop(); },
-            (d: any) => { d.citations[0].segments[0].formats = ['smallCaps']; },
+            (d: any) => { d.citations[0].segments[0].formats = ['small-caps']; },
+            (d: any) => { d.citations[0].segments[0].formats = ['smallCaps', 'smallCaps']; },
             (d: any) => { d.citations[0].segments[0].formats = ['sup', 'sub']; },
             (d: any) => { d.works[0].work = 0; }, (d: any) => { d.works = []; },
             (d: any) => { d.works[0].uri += 'X'; }, (d: any) => { d.works[0].uri = 'http://zotero.org/users/local/aBc99999/items/WORK2222'; },
             (d: any) => { d.works[0].itemData.id = 21; }, (d: any) => { d.works[0].itemData.note = 'x'; },
-            (d: any) => { d.style_class = 'note'; }, (d: any) => { d.style_id = 'other'; },
+            (d: any) => { d.style_class = 'numeric'; }, (d: any) => { d.locale = 'fr-FR'; }, (d: any) => { d.style_id = 'other'; },
         ]) expect(change(edit)).toBe(false);
     });
 });
