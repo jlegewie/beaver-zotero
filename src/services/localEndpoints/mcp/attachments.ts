@@ -1,4 +1,4 @@
-import { modelObjectIdFromReference, resolveObjectId, UNRESOLVED_LIBRARY_ID } from '../../../utils/libraryIdentity';
+import { modelObjectIdFromReference, resolveObjectId } from '../../../utils/libraryIdentity';
 import { scanReasonForModel } from '../../ocr/ocrOnRead';
 
 /**
@@ -35,9 +35,6 @@ export function getMcpAttachmentStatus(attachment: any): string {
  * OCR reason, which Beaver chats get from the backend instead.
  */
 export function getMcpAttachmentStatusReason(attachment: any): string | null {
-    // The default table reason names `read_table`, which this MCP server does not expose.
-    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
-
     const fileStatus = attachment.file_status;
     if ((attachment.status_code ?? fileStatus?.status_code) === 'pdf_needs_ocr') {
         return scanReasonForModel(
@@ -47,4 +44,12 @@ export function getMcpAttachmentStatusReason(attachment: any): string | null {
     }
     return attachment.status_reason ?? fileStatus?.status_reason ??
         (getMcpAttachmentStatus(attachment) === 'unavailable' ? 'Attachment is unavailable. Check the file in Zotero.' : null);
+}
+
+export function tableRow(item_id: string | null, title?: string | null) {
+    return { item_id, item_type: 'table', is_table: true, title };
+}
+
+export function tableHint(id: string) {
+    return `This is a Beaver table. Use read_table with item_id "${id}".`;
 }

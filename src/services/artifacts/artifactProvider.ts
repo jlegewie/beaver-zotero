@@ -80,7 +80,7 @@ export function checkTableAccess(
 
 /**
  * Calls `inspectLibrary` with the local library of every Zotero reference in
- * `value`: item ids in text (`u-KEY`, `g<id>-KEY`), legacy citation tags'
+ * `value`: item ids in text (`u-KEY`, `g<id>-KEY`), Zotero links, legacy citation tags'
  * library numbers, and structured `library_ref` / `library_id` fields. Null
  * for a reference to a library this device does not have.
  */
@@ -95,6 +95,25 @@ export function visitLibraryReferences(
             )) {
                 const ref = parseItemReference(match[0]);
                 if (ref) inspectLibrary(resolveLibraryRef(ref));
+            }
+            // The library precedes the item, search, collection or query.
+            for (const match of value.matchAll(
+                /zotero:\/\/[a-z-]+\/(?:library|groups\/(\d+))\//gi,
+            )) {
+                const library_ref = match[1] ? `g${match[1]}` : "u";
+                inspectLibrary(resolveLibraryRef({ library_ref }));
+            }
+            // In legacy libraryID_KEY links, zero denotes My Library and
+            // Markdown can escape the underscore. Select also accepts an item ID.
+            for (const match of value.matchAll(
+                /zotero:\/\/(select\/items|open(?:-pdf)?|report\/(?:items|collection|search))\/(\d+)(\\?_[a-z0-9]+)?/gi,
+            )) {
+                const id = Number(match[2]);
+                if (match[3]) inspectLibrary(id || Zotero.Libraries.userLibraryID);
+                else if (match[1].toLowerCase() === "select/items") {
+                    const ref = Zotero.Items.getLibraryAndKeyFromID(id);
+                    inspectLibrary(ref ? ref.libraryID : null);
+                }
             }
             // Legacy citation tags may still carry this device's library number.
             for (const match of value.matchAll(

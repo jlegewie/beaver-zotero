@@ -248,7 +248,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_search_request: {
-            handle: handleZoteroSearchRequest,
+            handle: event => handleZoteroSearchRequest(event),
             errorResponse: (event, err) => ({
                 type: 'zotero_search',
                 request_id: event.request_id,
@@ -339,7 +339,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         list_tags_request: {
-            handle: handleListTagsRequest,
+            handle: event => handleListTagsRequest(event),
             errorResponse: (event, err) => ({
                 type: 'list_tags',
                 request_id: event.request_id,

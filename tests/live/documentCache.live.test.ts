@@ -18,7 +18,7 @@
  *
  * Run with: `npm run test:live -- documentCache`
  */
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { assert, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import {
@@ -56,7 +56,7 @@ function expectText(result: ReadAttachmentResult): string {
     if (isMcpToolError(result)) {
         throw new Error(`Expected success, got MCP error: ${result.content[0]?.text}`);
     }
-    expect(typeof result).toBe('string');
+    assert.isString(result);
     return result;
 }
 
