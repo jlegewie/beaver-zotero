@@ -97,8 +97,8 @@ interface Props {
 }
 
 /**
- * The card under a run started from a feature-credit setup card, once the run
- * ends. Every task has the same parts: the reward; one tip on what to do with
+ * The card under a run that earned feature credits, once the run
+ * ends. Onboarding shows just the reward. Home tasks show the reward; one tip on what to do with
  * the answer or what else the skill can do (ending in one link: a starter
  * action of the user's own, or the docs; or, pointing at what the run made,
  * the table to open or the export of the note's card); how to run the action
@@ -106,7 +106,7 @@ interface Props {
  * offer to add the rest instead); and a way back to the home screen to try
  * another task (or what is left once none can be tried now). An answer that
  * failed or was stopped gets a line saying the credits stay instead of the
- * tip. What Beaver did is in the chat above. It stays until closed.
+ * tip. What Beaver did is in the chat above. Home cards stay until closed.
  *
  * Highlights the run added to the PDF the user has open are scrolled into
  * view, since they are often pages away.
@@ -157,6 +157,18 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
     if (!definition) return null;
 
+    // The launcher already offers its next steps above the composer.
+    const earnedOn = runs.find(run => run.id === data.runId);
+    if (earnedOn?.user_prompt?.origin?.kind === 'where_to_start') {
+        return (
+            <div className="display-flex items-center gap-2 text-sm">
+                <Icon icon={CheckmarkCircleSolidIcon} className="font-color-green" aria-hidden="true" />
+                <span>You earned {data.credits} credits for trying {definition.label}.</span>
+            </div>
+        );
+    }
+
+    const outcome = rewardRunOutcome(runs[runs.length - 1]);
     // The tasks left. This one counts as done even before the profile
     // refresh says so. Trying another needs the home screen's badges.
     const others = openTasks.filter((task) => task.definition.key !== data.key);
@@ -171,7 +183,6 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
     // Updates when the user creates a proposed note.
     const showNoteTip = !!noteTip && noteInLibrary(runActions);
     // The answer ended without finishing: its tips may point at nothing.
-    const outcome = rewardRunOutcome(runs[runs.length - 1]);
     const onHomeScreen = homeActions.some((action) => action.id === definition.actionId);
     const reuseText = reuse.replace(
         '{action}',
@@ -261,7 +272,7 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
                                     Zotero.launchURL(docsUrl);
                                 }}
                             >
-                                Learn more
+                                Learn&nbsp;more
                             </a>
                         )}
                     </p>
@@ -275,8 +286,7 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
                 {openCount > 0 ? (
                     <button type="button" className="feature-credits-next" onClick={tryAnother}>
-                        <span>Try another action</span>
-                        <span className="font-color-secondary">{openCount} left</span>
+                        <span>See {openCount === 1 ? '1 more reward' : `${openCount} more rewards`} on the home screen</span>
                         <Icon icon={ArrowRightIcon} className="font-color-secondary" />
                     </button>
                 ) : lockedCount > 0 ? (

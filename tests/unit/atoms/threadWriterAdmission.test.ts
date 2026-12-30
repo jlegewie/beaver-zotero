@@ -115,6 +115,7 @@ import {
 import {
     draftProjectIdAtom,
     currentMessageContentAtom,
+    currentMessagePillsAtom,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
     currentMessageExternalFilesAtom,
@@ -1254,6 +1255,19 @@ describe("a message sent just before the window opens another chat", () => {
         expect(keep).not.toHaveBeenCalled();
     });
 
+    it("restores the skill when a guided follow-up is refused", async () => {
+        store.set(currentMessageContentAtom, "");
+        presence.claim("b", "t", getCredentialGeneration());
+        const message = "/find-papers More on this topic";
+        expect(await store.set(sendWSMessageAtom, message, {
+            fromComposer: false,
+            actions: [{ command: "find-papers", action_id: "builtin-find-papers", target_type: "global", prompt: "Search" }],
+            origin: { kind: "first_run_followup", card_kind: "literature_review", followup_id: "expand_review" },
+        })).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe(message);
+        expect(store.get(currentMessagePillsAtom)).toMatchObject([{ commandName: "find-papers", actionId: "builtin-find-papers" }]);
+    });
+
     it("puts a refused message that was not the message box's own (a suggestion) in the empty box", async () => {
         store.set(currentMessageContentAtom, "");
         presence.claim("b", "t", getCredentialGeneration());
@@ -1368,6 +1382,42 @@ describe("whose a message is, decided once at the click", () => {
     }
 
     const sentRequest = () => connectMock.mock.calls.at(-1)![0];
+
+    it("sends only the chosen PDF when a different document has selected text", async () => {
+        const atoms = await fillBox("empty");
+        const { currentReaderAttachmentAtom } = await import("../../../react/atoms/messageComposition");
+        const items = Zotero.Items;
+        (Zotero as any).Items = { ...items, loadDataTypes: vi.fn() };
+        onTestFinished(() => { (Zotero as any).Items = items; });
+        const pdf = { ...item, isRegularItem: () => false, isAttachment: () => true, attachmentContentType: "application/pdf" };
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => {
+            (Zotero as any).Libraries = libraries;
+            store.set(currentReaderAttachmentAtom, null);
+        });
+        Object.assign(Zotero.Beaver!, { libraryScopeInitialized: true, searchableLibraryIds: [1] });
+        store.set(currentReaderAttachmentAtom, { ...pdf, id: 17, key: quote.source.zotero_key });
+        store.set(atoms.updateLiveQuoteAtom, { ...quote, origin: "automatic" });
+        store.set(currentMessageItemsAtom, [pdf]);
+        expect(await store.set(sendWSMessageAtom, "/color-code", {
+            origin: { kind: "where_to_start", action_id: "builtin-color-code" },
+        })).toBe(true);
+        expect(sentRequest().user_prompt.attachments).toMatchObject([{ type: "source", zotero_key: pdf.key }]);
+    });
+
+    it("does not attach an unrelated open PDF to a guided follow-up", async () => {
+        await fillBox("a draft with a staged reader selection");
+        const { currentReaderAttachmentAtom } = await import("../../../react/atoms/messageComposition");
+        store.set(currentReaderAttachmentAtom, { id: 17, libraryID: 1, key: "OTHERPDF" } as Zotero.Item);
+        onTestFinished(() => store.set(currentReaderAttachmentAtom, null));
+        expect(await store.set(sendWSMessageAtom, "Identify gaps", {
+            fromComposer: false,
+            origin: { kind: "first_run_followup", card_kind: "literature_review", followup_id: "research_gaps" },
+        })).toBe(true);
+        expect(sentRequest().user_prompt.attachments).toBeUndefined();
+        expect(store.get(currentMessageItemsAtom)).toEqual([item]);
+    });
 
     describe.each([
         ["a suggestion", (text: string) => store.set(sendWSMessageAtom, text)],

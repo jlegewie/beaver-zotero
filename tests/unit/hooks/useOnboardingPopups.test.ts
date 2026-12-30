@@ -27,10 +27,12 @@ import { isSidebarVisibleAtom, isBeaverWindowOpenAtom, isLibraryTabAtom, quickPr
 import { currentNoteItemAtom } from '../../../react/atoms/zoteroContext';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import type { PopupMessage } from '../../../react/types/popupMessage';
+import { getCurrentReader } from '../../../react/utils/readerUtils';
 import { useOnboardingPopups } from '../../../react/hooks/useOnboardingPopups';
 
 const NOTE_TIP_POPUP_ID = 'onboarding-note-tip';
 const WELCOME_POPUP_ID = 'onboarding-welcome';
+const READER_TIP_POPUP_ID = 'onboarding-reader-tip';
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -216,6 +218,47 @@ describe('the welcome popup', () => {
         mount();
         expect(popupIds()).toEqual([WELCOME_POPUP_ID]);
 
+        openSeparateWindow();
+
+        expect(popupIds()).toEqual([]);
+    });
+});
+
+describe('the reader tip', () => {
+    const popupIds = () => store.get(floatingPopupMessagesAtom).map((msg) => msg.id);
+    let items: unknown;
+
+    beforeEach(() => {
+        prefs.delete('onboardingReaderTipShownV2');
+        prefs.set('onboardingNoteTipShown', true);
+        vi.mocked(getCurrentReader).mockReturnValue({ itemID: 1 } as any);
+        vi.spyOn(windowRuntime, 'getContextWindow').mockReturnValue(window as any);
+        items = (Zotero as any).Items;
+        (Zotero as any).Items = { get: () => ({ isPDFAttachment: () => true }) };
+        mount();
+        passTheDelay();
+        expect(popupIds()).toEqual([READER_TIP_POPUP_ID]);
+    });
+
+    afterEach(() => {
+        (Zotero as any).Items = items;
+        vi.mocked(getCurrentReader).mockReturnValue(null as any);
+    });
+
+    it('closes when the sidebar opens, leaves other popups alone and does not come back', () => {
+        act(() => {
+            store.set(floatingPopupMessagesAtom, (prev) => [...prev, { id: 'other', type: 'info', expire: false }]);
+        });
+
+        act(() => { store.set(isSidebarVisibleAtom, true); });
+        expect(popupIds()).toEqual(['other']);
+
+        act(() => { store.set(isSidebarVisibleAtom, false); });
+        passTheDelay();
+        expect(popupIds()).toEqual(['other']);
+    });
+
+    it('closes when Beaver opens in the separate window', () => {
         openSeparateWindow();
 
         expect(popupIds()).toEqual([]);

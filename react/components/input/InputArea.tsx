@@ -36,12 +36,11 @@ import { scanOcrNoticeAtom } from '../../atoms/scanOcrNotice';
 import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
-import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
 import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom } from '@beaver/agent-core/run-state/atoms';
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
-import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
+import { getFirstRunGuidance } from '../../types/firstRunFollowups';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
-import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
+import { firstRunNextStepsDismissedAtom, homeSeenAtom } from '../../atoms/firstRun';
 import { longThreadTipAtom } from '../../atoms/longThreadTip';
 import { getPref } from '../../../src/utils/prefs';
 import { LexicalEditorInput, LexicalEditorInputHandle, SlashCommandDescriptor } from '@beaver/agent-ui/composer/LexicalEditorInput';
@@ -62,6 +61,7 @@ interface InputAreaProps {
     // Kept for backward-compat with callers that only need `.focus()`.
     // The underlying element is now a contenteditable div managed by Lexical.
     inputRef: React.RefObject<HTMLElement | null>;
+    isWindow?: boolean;
     verticalPosition?: 'above' | 'below';
     placeholder?: string;
     hideModelSelector?: boolean;
@@ -80,6 +80,7 @@ interface InputAreaProps {
 
 const InputArea: React.FC<InputAreaProps> = ({
     inputRef,
+    isWindow = false,
     verticalPosition = 'above',
     placeholder,
     hideModelSelector = false,
@@ -263,13 +264,14 @@ const InputArea: React.FC<InputAreaProps> = ({
     const scanOcrNotice = useAtomValue(scanOcrNoticeAtom);
     const showScanOcrNotice = scanOcrNotice !== null && !hideScanOcrNotice;
 
-    // First-run next steps — driven by persisted origin on the last run, with
-    // session-only dismissal tracked in a Set atom. Mirrors the predicates
-    // previously used in AgentRunView.
+    // First-run guidance, driven by the persisted origins of the chat's runs.
+    // Closed suggestions are remembered for the session, a closed or no longer
+    // needed home screen hint for good.
+    const [homeSeen, markHomeSeen] = useAtom(homeSeenAtom);
     const nextStepsDismissedRunIds = useAtomValue(firstRunNextStepsDismissedAtom);
     const setNextStepsDismissedRunIds = useSetAtom(firstRunNextStepsDismissedAtom);
     const lastRunId = lastRun?.id;
-    const handleDismissNextSteps = useCallback(() => {
+    const handleCloseFollowups = useCallback(() => {
         if (!lastRunId) return;
         setNextStepsDismissedRunIds((prev) => {
             if (prev.has(lastRunId)) return prev;
@@ -278,6 +280,10 @@ const InputArea: React.FC<InputAreaProps> = ({
             return next;
         });
     }, [setNextStepsDismissedRunIds, lastRunId]);
+    const handleDismissGuidance = useCallback(() => {
+        handleCloseFollowups();
+        markHomeSeen();
+    }, [handleCloseFollowups, markHomeSeen]);
     // An offer to carry on from a run that ended unfinished — cut off, or
     // stopped waiting on a decision that never came. The backend composes it
     // and stores it on the run; only the newest run can carry one.
@@ -290,26 +296,14 @@ const InputArea: React.FC<InputAreaProps> = ({
         ? streamingDoneRunIds.has(continuation.runId)
         : false;
 
-    // Guided next steps surface after a "Where should we start?" launcher run,
-    // which carries the context NextStepsPanel needs. Not while that run waits
-    // on its cards: it has not finished yet.
-    const lastRunOriginKind = lastRun?.origin?.kind;
-    const canShowNextSteps = Boolean(
-        lastRun &&
-        lastRunOriginKind === 'where_to_start' &&
-        isRunFinished(lastRun) &&
-        !isParked &&
-        !nextStepsDismissedRunIds.has(lastRun.id)
-    );
-    // After a launcher follow-up, the way back to the launcher.
-    const canShowBackToSuggestions = Boolean(
-        lastRun &&
-        lastRunOriginKind === 'first_run_followup' &&
-        hasWhereToStartRun &&
-        isRunFinished(lastRun) &&
-        !isParked &&
-        !nextStepsDismissedRunIds.has(lastRun.id)
-    );
+    // Guidance should not compete with a decision on a parked run.
+    const firstRunGuidance = lastRun && !isParked
+        ? getFirstRunGuidance(lastRun, {
+            inLauncherChat: hasWhereToStartRun,
+            followupsClosed: nextStepsDismissedRunIds.has(lastRun.id),
+            homeSeen,
+        })
+        : null;
 
     // Counted labels, so the destructive verdict states its blast radius where
     // the decision is actually taken rather than only in the bar above.
@@ -324,12 +318,13 @@ const InputArea: React.FC<InputAreaProps> = ({
     // finish an unfinished response (its Continue says at the click if the
     // limit refuses it), then the limit holding Send, then what the message
     // being written cannot do (a table Beaver can only read), then the OCR notice,
-    // first-run guidance and the cost warning.
+    // first-run suggestions, the cost warning and, since it can stay for the
+    // whole chat, the home screen hint.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
     const atCapacity = !!sendAtCapacity && !isPending && !isAwaitingApproval;
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const composerBand: 'high-token' | 'next-steps' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -344,12 +339,12 @@ const InputArea: React.FC<InputAreaProps> = ({
                             ? 'table-plus-tools'
                             : showScanOcrNotice
                                 ? 'scan-ocr'
-                                : canShowNextSteps
+                                : firstRunGuidance === 'follow-ups'
                                     ? 'next-steps'
-                                    : canShowBackToSuggestions
-                                        ? 'back-to-suggestions'
-                                        : warningThreadId
-                                            ? 'high-token'
+                                    : warningThreadId
+                                        ? 'high-token'
+                                        : firstRunGuidance
+                                            ? 'next-steps'
                                             : null;
 
     const {
@@ -736,20 +731,17 @@ const InputArea: React.FC<InputAreaProps> = ({
                 />
             )}
 
-            {/* First-run "Next steps" panel — shown after a run that originated
-                from the launcher. Auto-dismisses on type. */}
+            {/* First-run suggestions and home screen hint, in a chat that
+                started from the first-run page. */}
             {composerBand === 'next-steps' && lastRun && (
                 <NextStepsPanel
-                    origin={lastRun.origin as Extract<PromptOrigin, { kind: 'where_to_start' }>}
-                    onDismiss={handleDismissNextSteps}
+                    key={lastRun.id}
+                    origin={firstRunGuidance === 'follow-ups' && lastRun.origin?.kind === 'where_to_start' ? lastRun.origin : undefined}
+                    showHomeHint={!homeSeen}
+                    isWindow={isWindow}
+                    onCloseFollowups={handleCloseFollowups}
+                    onDismiss={handleDismissGuidance}
                 />
-            )}
-
-            {/* After a launcher follow-up run, offer a path back to the launcher. */}
-            {composerBand === 'back-to-suggestions' && (
-                <div className="composer-docked-bar next-steps-panel px-3 py-2">
-                    <BackToSuggestions onDismiss={handleDismissNextSteps} />
-                </div>
             )}
 
             {/* A scanned PDF OCR didn't read: turn OCR on, or see the plans. */}

@@ -37,7 +37,6 @@ import { toMessageAttachment, toValidatedMessageAttachment, withPrintedQuoteLabe
 import { serializeCollection, serializeZoteroLibrary } from '../../src/utils/zoteroSerializers';
 import { searchableLibraryIdsAtom } from './profile';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
-import { completeCreditsFirstRunAtom } from './firstRun';
 import {
     readComposerDraft,
     liveQuoteAtom,
@@ -390,7 +389,7 @@ interface SendWSMessageOptions {
     /** Saved actions invoked as /command tokens in the message content */
     actions?: PromptAction[];
     hasUserText?: boolean;
-    /** The feature-credit task this message was started for, from its setup card. */
+    /** The feature-credit task this message was started for, from setup or onboarding. */
     featureTask?: string;
     /** The message owns the message box (`captureSend`). */
     fromComposer?: boolean;
@@ -439,9 +438,6 @@ const sendWSMessage = async (
         }
         if (port.retryCommitInFlight('sendWSMessageAtom')) return;
 
-        // A first message ends a feature-credits first run, as picking a task does.
-        void set(completeCreditsFirstRunAtom, featureTask ?? 'chat');
-
         // Dismiss any open diff preview before sending
         dismissDiffPreview();
 
@@ -452,10 +448,12 @@ const sendWSMessage = async (
 
         try {
             const readerActionContext = inputs.readerActionContext;
-            // Routed reader actions carry their own document; destination tabs
-            // must not add unrelated reader or note attachments.
-            const submissionReaderAttachment = readerActionContext ? null : inputs.readerAttachment;
-            const submissionNoteItem = readerActionContext ? null : inputs.noteItem;
+            // Reader actions and guided tasks supply their own scope. A tab
+            // must not add a second document to an explicit annotation target.
+            const useTab = !readerActionContext && origin?.kind !== 'first_run_followup'
+                && origin?.kind !== 'where_to_start';
+            const submissionReaderAttachment = useTab ? inputs.readerAttachment : null;
+            const submissionNoteItem = useTab ? inputs.noteItem : null;
             // Get current model and build model selection options for the request
             const model = inputs.model;
             const modelOptions = buildModelSelectionOptions(model);
@@ -789,6 +787,15 @@ export const sendWSMessageAtom = atom(null, (get, set, message: string, options?
         return send(ticket).then(() => ticket.accepted);
     }
     const ticket = captureSend(get, message, options?.fromComposer);
+    // Guided sends bypass the editor. Rebuild their pill so a refused or
+    // stopped message can be sent again with the same skill.
+    if (options?.origin?.kind === 'first_run_followup' || options?.origin?.kind === 'where_to_start') {
+        // The launcher never shows or asks to include a live reader selection.
+        ticket.draft.quotes = [];
+        ticket.draft.pills = (options.actions ?? []).map(action => ({
+            commandName: action.command, actionId: action.action_id, targetType: action.target_type, title: action.title,
+        }));
+    }
     return sendFromTicket(get, set, ticket, async () => {
         // Claim the writer in the click's tick (unless a resume must be parked
         // first), so a second click finds it taken.

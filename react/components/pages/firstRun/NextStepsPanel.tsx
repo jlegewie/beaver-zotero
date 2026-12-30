@@ -1,128 +1,104 @@
 import React, { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { currentMessageContentAtom } from '../../../atoms/messageComposition';
-import { sendWSMessageAtom } from '../../../atoms/agentRunAtoms';
-import { PromptOrigin } from '@beaver/agent-core/agents/types';
-import {
-    FirstRunFollowup,
-    getFollowupsForWhereToStart,
-    getWhereToStartCardKind,
-    renderFollowup,
-} from '../../../types/firstRunFollowups';
+import type { PromptOrigin } from '@beaver/agent-core/agents/types';
 import Button from '@beaver/agent-ui/primitives/Button';
-import { ArrowRightIcon, Icon, CancelIcon } from '../../icons/icons';
-import BackToSuggestions from './BackToSuggestions';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
+import { currentMessageContentAtom } from '../../../atoms/messageComposition';
+import { sendFirstRunFollowupAtom } from '../../../atoms/whereToStart';
+import { windowNavCollapsedAtom } from '../../../atoms/windowLayout';
+import { type FirstRunFollowup, getFollowupsForWhereToStart } from '../../../types/firstRunFollowups';
 import { textWithTrailingNoWrap } from '../../../utils/textWithTrailingNoWrap';
-
-
-/**
- * The origin that surfaces guided next steps: a "Where should we start?"
- * launcher action. It carries the context the follow-up templates and the
- * `first_run_followup` run need.
- */
-type NextStepsOrigin = Extract<PromptOrigin, { kind: 'where_to_start' }>;
+import { ArrowRightIcon, Icon, CancelIcon, PlusSignIcon } from '../../icons/icons';
 
 interface NextStepsPanelProps {
-    origin: NextStepsOrigin;
+    /** Left out when only the home hint should show (see `getFirstRunGuidance`). */
+    origin?: Extract<PromptOrigin, { kind: 'where_to_start' }>;
+    showHomeHint: boolean;
+    isWindow: boolean;
+    /** The user picked a suggestion or typed a message instead. */
+    onCloseFollowups: () => void;
+    /** The user closed the panel, with everything in it. */
     onDismiss: () => void;
 }
 
-/**
- * Rendered once below the first agent run that originated from the "Where
- * should we start?" launcher (matched by run id). Three paths:
- *   1. Follow-up prompts — submit a second run in the same thread with origin
- *      `first_run_followup`, resolved by the launcher action id.
- *   2. "Back to starting points" — reopens the launcher.
- *   3. The tip line below documents the new-chat shortcut + icon.
- *
- * Auto-dismisses when:
- *   - any button is clicked
- *   - the user types in the input (follow-up path)
- *   - parent stops rendering it (origin run id changes / new run starts)
- */
-const NextStepsPanel: React.FC<NextStepsPanelProps> = ({ origin, onDismiss }) => {
-    const sendWSMessage = useSetAtom(sendWSMessageAtom);
-    const messageContent = useAtomValue(currentMessageContentAtom);
+const HomeHint = ({ isWindow }: { isWindow: boolean }) => {
+    const collapsed = useAtomValue(windowNavCollapsedAtom);
+    const plus = (
+        <Icon
+            icon={PlusSignIcon}
+            role="img"
+            aria-hidden={isWindow}
+            aria-label={isWindow ? undefined : 'New chat'}
+            style={{ color: 'inherit', verticalAlign: '-0.14em' }}
+        />
+    );
+    return (
+        <span className="font-color-secondary text-sm">
+            More tasks on the home screen:{' '}
+            {isWindow ? (
+                <>
+                    {collapsed ? 'show the sidebar, then click' : 'in the sidebar, click'}{' '}
+                    <span className="whitespace-nowrap">{plus} New chat</span>.
+                </>
+            ) : (
+                <>click {plus} (top left).</>
+            )}
+        </span>
+    );
+};
 
-    const topicLabel = origin.topic_label ?? null;
-    // The `first_run_followup` run carries a card kind for analytics, derived
-    // from the launcher action.
-    const followupCardKind = getWhereToStartCardKind(origin.action_id);
-    const followups = getFollowupsForWhereToStart(origin.action_id);
-
-    // Auto-dismiss when the user types a follow-up. Capture the initial value
-    // so we don't dismiss on the first render if the input is already non-empty
-    // (rare but possible if state leaks across re-mounts).
-    const initialContentRef = useRef<string>(messageContent);
+const NextStepsPanel: React.FC<NextStepsPanelProps> = ({ origin, showHomeHint, isWindow, onCloseFollowups, onDismiss }) => {
+    const sendFollowup = useSetAtom(sendFirstRunFollowupAtom);
+    const followups = origin ? getFollowupsForWhereToStart(origin.action_id) : [];
+    const message = useAtomValue(currentMessageContentAtom);
+    const initialMessage = useRef(message);
     useEffect(() => {
-        if (messageContent && messageContent !== initialContentRef.current) {
-            onDismiss();
-        }
-    }, [messageContent, onDismiss]);
+        if (message && message !== initialMessage.current) onCloseFollowups();
+    }, [message, onCloseFollowups]);
 
-    const handleFollowup = async (fu: FirstRunFollowup) => {
-        const { prompt } = renderFollowup(fu, topicLabel);
-        onDismiss();
-        await sendWSMessage(prompt, {
-            origin: {
-                kind: 'first_run_followup',
-                card_kind: followupCardKind,
-                followup_id: fu.id,
-                topic_label: topicLabel,
-                collection_name: null,
-                empty_library: false,
-            },
-        });
+    const handleFollowup = async (followup: FirstRunFollowup) => {
+        if (origin && await sendFollowup(origin, followup)) onCloseFollowups();
     };
 
+    const hasActions = followups.length > 0;
+    const dismissLabel = hasActions ? 'Dismiss suggestions' : 'Dismiss home screen hint';
     return (
-        <div className="composer-docked-bar next-steps-panel px-4 py-3">
-            <div className="display-flex flex-col gap-15">
-                <div className="display-flex flex-row items-center justify-between gap-2">
-                    <div
-                        className="font-color-primary text-sm font-semibold uppercase"
-                        style={{ letterSpacing: '0.05em' }}
-                    >
-                        Guided next steps
-                    </div>
-                    <Tooltip content="Dismiss next steps" showArrow singleLine>
-                        <IconButton
-                            icon={CancelIcon}
-                            onClick={onDismiss}
-                            ariaLabel="Dismiss next steps"
-                            variant="ghost-secondary"
-                        />
-                    </Tooltip>
-                </div>
-                
-
-                <div className="display-flex flex-col gap-1 items-start">
-                    {followups.map((fu) => {
-                        const { title } = renderFollowup(fu, topicLabel);
-                        return (
-                            <Button
-                                key={fu.id}
-                                variant="ghost"
-                                className="text-left"
-                                onClick={() => void handleFollowup(fu)}
-                                style={{fontSize: '1rem', padding: '2px 0px'}}
-                            >
-                                <span>
-                                    {textWithTrailingNoWrap(
-                                        title,
-                                        <Icon icon={ArrowRightIcon} className="ml-1" style={{ transform: 'translateY(0.2em)' }} />,
-                                    )}
-                                </span>
-                            </Button>
-                        );
-                    })}
-                </div>
-                <div className="mt-3">
-                    <BackToSuggestions onDismiss={onDismiss} />
-                </div>
+        <div className="composer-docked-bar next-steps-panel display-flex flex-col gap-1 px-4 py-2">
+            <div className="display-flex items-center justify-between gap-1">
+                {hasActions
+                    ? <span className="font-color-primary text-sm font-semibold">Continue in this chat</span>
+                    : <HomeHint isWindow={isWindow} />}
+                <Tooltip content={dismissLabel} showArrow singleLine>
+                    <IconButton
+                        icon={CancelIcon}
+                        onClick={onDismiss}
+                        ariaLabel={dismissLabel}
+                        variant="ghost-secondary"
+                    />
+                </Tooltip>
             </div>
+            {hasActions && (
+                <div className="display-flex flex-col gap-1 items-start">
+                    {followups.map((followup) => (
+                        <Button
+                            key={followup.id}
+                            variant="ghost"
+                            className="text-left"
+                            onClick={() => void handleFollowup(followup)}
+                            style={{ fontSize: '1rem', padding: '2px 0' }}
+                        >
+                            <span>
+                                {textWithTrailingNoWrap(
+                                    followup.title,
+                                    <Icon icon={ArrowRightIcon} className="ml-1" style={{ transform: 'translateY(0.2em)' }} />,
+                                )}
+                            </span>
+                        </Button>
+                    ))}
+                    {showHomeHint && <div className="mt-1"><HomeHint isWindow={isWindow} /></div>}
+                </div>
+            )}
         </div>
     );
 };

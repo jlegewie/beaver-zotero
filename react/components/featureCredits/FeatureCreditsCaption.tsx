@@ -3,7 +3,6 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import { CancelIcon } from '../icons/icons';
 import { featureCreditRewardsAtom, featureCreditsCardDismissedAtom } from '../../atoms/featureCredits';
-import { completeCreditsFirstRunAtom } from '../../atoms/firstRun';
 import { SMALL_LIBRARY_THRESHOLD } from '../../atoms/zoteroContext';
 import FeatureCreditBadge from './FeatureCreditBadge';
 
@@ -11,13 +10,12 @@ import FeatureCreditBadge from './FeatureCreditBadge';
  * A small card under the home screen's action buttons: a slogan, a line that
  * explains their reward badges, and a × in its corner that hides them. Hiding
  * it hides the badges too (Plan & Usage brings them back, as the ×'s tooltip
- * says) and ends a feature-credits first run. Renders nothing while no button
+ * says). Renders nothing while no button
  * has a reward.
  */
 const FeatureCreditsCaption: React.FC = () => {
     const rewards = useAtomValue(featureCreditRewardsAtom);
     const setDismissed = useSetAtom(featureCreditsCardDismissedAtom);
-    const completeCreditsFirstRun = useSetAtom(completeCreditsFirstRunAtom);
     if (rewards.size === 0) return null;
 
     const available = [...rewards.values()].filter((reward) => !reward.locked);
@@ -28,7 +26,6 @@ const FeatureCreditsCaption: React.FC = () => {
 
     const dismiss = () => {
         setDismissed(true);
-        void completeCreditsFirstRun('dismiss');
     };
 
     return (
@@ -40,7 +37,7 @@ const FeatureCreditsCaption: React.FC = () => {
                 ) : (
                     <>
                         {perTask !== null ? <FeatureCreditBadge credits={perTask} /> : 'Credits'}
-                        {' '}on your first try of each marked action
+                        {' '}once for each marked action started here
                         {someLocked && `. Outlined ones unlock at ${SMALL_LIBRARY_THRESHOLD} items`}
                     </>
                 )}

@@ -20,7 +20,7 @@ vi.mock('../../../react/constants/featureTips', () => ({
 }));
 
 import { dismissFeatureTipAtom, showFeatureTipAtom } from '../../../react/atoms/featureTips';
-import { hasPopupMessagesAtom, panelPopupMessagesAtom, popupMessagesAtom } from '../../../react/atoms/ui';
+import { homePageMountedAtom, hasPopupMessagesAtom, panelPopupMessagesAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import { getVersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
 import { deferFeatureTips, isFeatureTipDeferred, markFeatureTipShown, readFeatureTipState, retireFeatureTip, writeFeatureTipState } from '../../../react/utils/featureTipPrefs';
@@ -127,6 +127,7 @@ describe('showFeatureTipAtom', () => {
     });
 
     it('waits while another popup is up', () => {
+        store.set(homePageMountedAtom, true);
         store.set(floatingPopupMessagesAtom, [{ id: 'version', type: 'version_update' } as any]);
         expect(store.set(showFeatureTipAtom, 'run-status-popup')).toBe(false);
         expect(mocks.prefs.featureTips).toBe('{}');

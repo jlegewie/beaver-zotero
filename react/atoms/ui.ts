@@ -198,14 +198,43 @@ export const isAtBottomAtom = atom(true);
 
 // Popup Messages
 export const popupMessagesAtom = atom<PopupMessage[]>([]);
+export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
+
+// Both popup queues outlive the page. Leave release notes queued until home
+// is visible, even when a different screen uses the same popup container.
+export const homePageMountedAtom = atom(false);
+
+const isReleaseNote = (message: PopupMessage) => message.type === 'version_update';
+
+function messagesForPage(messages: PopupMessage[], onHome: boolean) {
+    if (onHome || !messages.some(isReleaseNote)) return messages;
+    return messages.filter(message => !isReleaseNote(message));
+}
+
+/** Whether the home screen is what this window shows. */
+export const onHomeAtom = atom(get => get(homePageMountedAtom) && !get(isThreadListViewAtom));
+
+export const visibleFloatingPopupMessagesAtom = atom(get =>
+    messagesForPage(get(floatingPopupMessagesAtom), get(onHomeAtom)),
+);
+
+export const releaseNoteShowingAtom = atom(get => get(onHomeAtom) && (
+    get(popupMessagesAtom).some(isReleaseNote) || get(floatingPopupMessagesAtom).some(isReleaseNote)
+));
 
 const isAlert = (message: PopupMessage) => message.type === 'warning' || message.type === 'error';
 
-/** Keep the one-time draft hint queued while a warning or error needs attention. */
+// The consent hook can queue OCR before the home screen mounts. Keep the
+// original card queued so revealing it doesn't require another session claim.
 export const panelPopupMessagesAtom = atom(get => {
-    const messages = get(popupMessagesAtom);
-    if (!messages.some(isAlert) && !get(floatingPopupMessagesAtom).some(isAlert)) return messages;
-    return messages.filter(message => message.tipId !== 'chat-drafts');
+    const messages = messagesForPage(get(popupMessagesAtom), get(onHomeAtom));
+    const holdDraftHint = messages.some(isAlert) || get(floatingPopupMessagesAtom).some(isAlert);
+    const holdOcr = get(releaseNoteShowingAtom);
+    if (!holdDraftHint && !holdOcr) return messages;
+    return messages.filter(message =>
+        !(holdDraftHint && message.tipId === 'chat-drafts') &&
+        !(holdOcr && message.id === OCR_CONSENT_POPUP_ID)
+    );
 });
 
 export const hasPopupMessagesAtom = atom(get => get(panelPopupMessagesAtom).length > 0);

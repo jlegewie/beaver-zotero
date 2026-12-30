@@ -3,7 +3,7 @@
  * task in the chat input.
  *
  * Whether a task is done comes only from the profile. The server grants a
- * task when a message is sent from its setup card (see `featureCreditRuns`).
+ * task when a message is sent from the launcher or its setup card (see `featureCreditRuns`).
  * The home screen's action buttons start the open tasks: each button whose
  * action a task teaches carries the task's reward and opens its setup card.
  */
@@ -50,7 +50,6 @@ import {
     grantedFeatureTasksAtom,
     restoreFeatureTaskModelAtom,
 } from './featureCreditRuns';
-import { isCreditsFirstRunAtom } from './firstRun';
 import { getDisplayNameFromItem } from '../utils/sourceUtils';
 import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 
@@ -91,37 +90,16 @@ export const featureCreditTotalsAtom = atom((get) => {
     return { earned, total, done, count: entries.length };
 });
 
-/**
- * The account that dismissed the tasks in this window, so a dismissal in a
- * first run takes effect at once instead of when the server has recorded the
- * first run's end.
- */
-const dismissedByAccountAtom = atom<string | null>(null);
-
 /** Whether the user hid the free-credit rewards on this device. */
 export const featureCreditsCardDismissedAtom = atom(
     (get) => {
         get(preferencesRevisionAtom);
         return getPref('featureCreditsCardDismissed') === true;
     },
-    (get, set, dismissed: boolean) => {
-        setPref('featureCreditsCardDismissed', dismissed);
-        set(dismissedByAccountAtom, dismissed ? get(profileWithPlanAtom)?.user_id ?? null : null);
-    },
+    (_get, _set, dismissed: boolean) => setPref('featureCreditsCardDismissed', dismissed),
 );
 
-/**
- * Whether the home screen offers the tasks (the rewards on its action buttons
- * and the caption under them): while a task is open, unless
- * dismissed. In a feature-credits first run they are the account's first
- * screen and always show: a dismissal is kept per device and may come from
- * another account.
- */
 export const featureCreditsCardVisibleAtom = atom((get) => {
-    if (get(isCreditsFirstRunAtom)) {
-        const profile = get(profileWithPlanAtom);
-        return !profile || get(dismissedByAccountAtom) !== profile.user_id;
-    }
     if (get(featureCreditsCardDismissedAtom)) return false;
     return hasOpenFeatureTasks(get(profileWithPlanAtom)?.feature_credits);
 });
@@ -194,6 +172,7 @@ export const startFeatureTaskAtom = atom(
         targetWindow?: Window;
         argumentText?: string;
         binding?: ActionBinding;
+        fromHome?: boolean;
     }): boolean => {
         const definition = getFeatureCreditTask(payload.key);
         if (!definition) return false;
@@ -226,6 +205,7 @@ export const startFeatureTaskAtom = atom(
                 ...bindingStaging(payload.binding),
                 targetWindow: payload.targetWindow,
                 replaceStaged: true,
+                fromHome: payload.fromHome,
             })
             : set(stageActionPillAtom, {
                 actionId: definition.actionId,

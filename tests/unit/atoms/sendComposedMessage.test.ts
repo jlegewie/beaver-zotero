@@ -535,11 +535,24 @@ describe('sending from a feature-credit setup card', () => {
     const colorCode: Action = { id: 'builtin-color-code', name: 'color-code', title: 'Color-code this paper', text: 'Color-code.', targets: ['attachment'] };
     const pill = (action: Action) => ({ commandName: action.name!, actionId: action.id, title: action.title });
 
+    it.each([null, 'annotate'])('tracks the home button with setup %s', async (setup) => {
+        const store = makeStore([colorCode]);
+        attachItem(store);
+        store.set(activeFeatureTaskAtom, setup);
+        await store.set(sendComposedMessageAtom, {
+            baseText: '/color-code', pills: [{ ...pill(colorCode), fromHome: true }],
+        });
+        const options = sendWSMessageMock.mock.calls[0][1];
+        expect(options.origin).toEqual({ kind: 'home_action', action_id: colorCode.id });
+        expect(options.featureTask).toBe(setup ?? undefined);
+    });
+
     it('names the task when the message runs the task action', async () => {
         const store = makeStore([colorCode, summarizeAction]);
         attachItem(store);
         store.set(activeFeatureTaskAtom, 'annotate');
         await store.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
+        expect(sendWSMessageMock.mock.calls[0][1]).not.toHaveProperty('origin');
         expect(sendWSMessageMock.mock.calls[0][1].featureTask).toBe('annotate');
     });
 
