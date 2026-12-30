@@ -341,6 +341,11 @@ no margin text (switch `isolatedMarginRows`):
                              before ids are assigned.
 ```
 
+Schema 6 also ends a heading before the paragraph below it where only the change
+of style separates them (switch `displayHeadings`, `headingEndsBeforeBodyLine` in
+`ParagraphDetector.ts`). The learned boundary model often joins the two when the
+heading fills its line.
+
 `margins/marginEvidence.ts` turns the study into input of the item-type features,
 version 3 (`itemTypes/features.ts`). The shipped weights read version 2, so
 schema 6 types its rows without that evidence until weights trained on version 3

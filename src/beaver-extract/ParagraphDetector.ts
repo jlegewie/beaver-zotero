@@ -124,6 +124,12 @@ export interface ParagraphDetectionSettings {
      * metrics (`hasGlyphMetrics`); others keep `startNewItem`.
      */
     learnedBoundaries?: boolean;
+    /**
+     * A heading set apart from the paragraph below by its style alone ends
+     * before it, also where the learned boundary model continues the item and
+     * where the heading fills its line (`headingEndsBeforeBodyLine`).
+     */
+    displayHeadings?: boolean;
 }
 
 const DEFAULT_SETTINGS: Required<ParagraphDetectionSettings> = {
@@ -146,6 +152,7 @@ const DEFAULT_SETTINGS: Required<ParagraphDetectionSettings> = {
     lineJoinVocabulary: new Set<string>(),
     noteMarkers: CURRENT_PDF_EXTRACTION_PRESET.noteMarkers,
     learnedBoundaries: CURRENT_PDF_EXTRACTION_PRESET.learnedBoundaries,
+    displayHeadings: CURRENT_PDF_EXTRACTION_PRESET.displayHeadings,
 };
 
 /**
@@ -2677,7 +2684,10 @@ function countWideGaps(line: PageLine): number {
  *   - The heading's last line ending clearly short of the column's right
  *     edge. A line filling the measure wraps into the next one, e.g. a run-in
  *     heading set mostly in bold ("Applications of single-cell
- *     transcriptomics. One major / …").
+ *     transcriptomics. One major / …"). With `displayHeadings`, a line
+ *     below that opens in another face tells more than the width: the
+ *     heading then has to be whole (`isWholeHeading`), however wide it is,
+ *     and the line running text, which fills the column or ends a sentence.
  *   - The line not continuing the heading: joined to it, the heading rules
  *     fail (an all-caps heading whose single-word last line,
  *     "PREFIGURATION?", fails the multi-word caps test on its own).
@@ -2723,7 +2733,10 @@ function headingEndsBeforeBodyLine(
     const lineStyle = extractLineStyle(line);
     if (!lineStyle || !matchesBodyStyle(majorityLineStyle(line, lineStyle), bodyStyles)) return false;
     const normalGap = columnThresholds.medianGap + Math.max(1, 0.1 * pageThresholds.medianHeight);
+    // A line that opens a numbered section of its own doesn't continue the heading either.
+    const changesFace = settings.displayHeadings && (opensInOtherFace(line, prevLine) || SUBSECTION_START_RE.test(line.text.trim()));
     if (
+        !changesFace &&
         sameTypeface(line, prevLine) &&
         !matchesBodyStyle(lineStyle, bodyStyles) &&
         line.bbox.t - prevLine.bbox.b <= normalGap
@@ -2733,16 +2746,86 @@ function headingEndsBeforeBodyLine(
 
     const measure = columnThresholds.rightEdgeMode - columnThresholds.leftEdgeMode;
     const shortfall = columnThresholds.rightEdgeMode - prevLine.bbox.r;
-    if (shortfall <= Math.max(pageThresholds.medianHeight, 0.03 * measure)) return false;
-
     const headingText = joinItemLines(currentLines, settings);
+    const fillsMeasure = shortfall <= Math.max(pageThresholds.medianHeight, 0.03 * measure);
+    // Below a title or a name, a short line in the body's face is an affiliation or the author of a chapter.
+    const overRunningText =
+        columnThresholds.rightEdgeMode - line.bbox.r <= RUNNING_LINE_SHORTFALL * measure || SENTENCE_END_RE.test(line.text.trim());
+    if (changesFace ? !overRunningText || !isWholeHeading(currentLines, headingText) : fillsMeasure) return false;
+
     if (headingText.length >= settings.maxHeaderLength || /[:：]\s*$/u.test(headingText)) return false;
-    if (!currentLines.every(l => isHeaderStyle(l, bodyStyles, settings, null, bodyAllCaps, headingText))) {
+    if (
+        !currentLines.every(l => isHeaderStyle(l, bodyStyles, settings, null, bodyAllCaps, headingText)) &&
+        !(changesFace && isTitleInOwnFace(currentLines, headingText, bodyStyles))
+    ) {
         return false;
     }
     const joinedText = joinItemLines([...currentLines, line], settings);
     if (openingLineStyle(currentLines[0])?.italic && looksLikeJournalCitation(joinedText)) return false;
     return !isHeaderStyle(line, bodyStyles, settings, null, bodyAllCaps, joinedText);
+}
+
+/** A line of running text ends within this share of the column's width of its right edge. */
+const RUNNING_LINE_SHORTFALL = 0.12;
+
+/** A line that opens with the number of a subsection ("2.1.3. Model"). */
+const SUBSECTION_START_RE = /^\d{1,2}(?:\.\d{1,2})+\.?\s+\p{Lu}/u;
+
+/** A title ends on a word, a number, a closing mark or a question. */
+const TITLE_END_RE = /[\p{L}\p{M}\p{N})\]"'”’»?!%*†‡]$/u;
+/** "Smith, J. and Jones, K. 2002": how a reference opens. */
+const AUTHORS_YEAR_RE = /,.*\b(?:1[89]|20)\d{2}[a-z]?\)?$/u;
+
+/** The label of a figure, table or the like, which opens a caption. */
+const CAPTION_START_RE = /^(?:supplementary |extended data |appendix )?(?:fig|figure|table|tab|scheme|chart|box|plate|map|video|movie|algorithm|listing|exhibit|abb|abbildung|tabelle|tableau|figura|tabla|图|表|図)(?:s|\.|\b|\s|\d)/iu;
+
+/**
+ * Whether lines are a title by their face alone, for fonts whose names don't
+ * tell weight or slant: all of the text in one face that body text doesn't
+ * use, a few words opening with a capital or a section number.
+ */
+function isTitleInOwnFace(lines: readonly PageLine[], text: string, bodyStyles: TextStyle[]): boolean {
+    const face = openingLineStyle(lines[0]);
+    if (!face || lines.length > 2 || bodyStyles.some(({ font, bold, italic }) => bold === face.bold && italic === face.italic && faceName(font) === faceName(face.font))) return false;
+    const words = text.trim().split(/\s+/u);
+    return (
+        words.length >= 2 && /^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+)?\p{Lu}/u.test(text) && (text.match(/\p{L}/gu)?.length ?? 0) >= 0.7 * text.replace(/\s/gu, "").length &&
+        isWholeHeading(lines, text)
+    );
+}
+
+/** A font's name without its subset tag and the endings foundries add to one typeface ("TimesNewRomanPSMT", "TimesNewRoman"). */
+const faceName = (font: string) => baseFontName(font).replace(/(?:PS|MT|Std|Pro|-?Regular|-?Roman|\d)+$/u, "");
+
+/** Whether two lines open in different fonts, weights or slants; a size alone varies within running text. */
+function opensInOtherFace(a: PageLine, b: PageLine): boolean {
+    const sa = openingLineStyle(a);
+    const sb = openingLineStyle(b);
+    return !!sa && !!sb && (sa.bold !== sb.bold || sa.italic !== sb.italic || faceName(sa.font) !== faceName(sb.font));
+}
+
+/**
+ * Whether lines set as a heading hold all of it: one face from the first letter
+ * to the last (a run-in heading changes to the body's before its line ends),
+ * no end that belongs to a sentence or carries on (a period, a comma, an
+ * operator, "…of the"), no sentence ending inside, and neither a caption nor
+ * the authors and year of a reference.
+ */
+function isWholeHeading(lines: readonly PageLine[], text: string): boolean {
+    const title = text.trim().replace(/^[\d.]+\s+/u, "");
+    if (!TITLE_END_RE.test(title) || /[.。]["'”’)\]]*$/u.test(title) || JOINING_END_RE.test(title) || FUNCTION_WORD_END_RE.test(title)) return false;
+    if (SENTENCE_BREAK_RE.test(title) || AUTHORS_YEAR_RE.test(title) || CAPTION_START_RE.test(title)) return false;
+    const face = openingLineStyle(lines[0]);
+    if (!face) return false;
+    return lines.every((line) =>
+        lineStyleRuns(line)
+            .slice(numberedTitleStyle(line)?.numberRuns ?? 0)
+            .every(({ run }) => {
+                if (run.letters === 0 || MATH_FONT_RE.test(baseFontName(run.font.name))) return true;
+                const style = extractSpanStyle(run.font.name || "unknown", run.font.weight, run.font.style, run.font.size);
+                return style.bold === face.bold && style.italic === face.italic && baseFontName(style.font) === baseFontName(face.font);
+            }),
+    );
 }
 
 /** Stacked headings are at least this many line heights apart. */
@@ -3788,6 +3871,10 @@ interface FlowItems {
  * previous line's item whatever the model says: drop caps are too rare in
  * the training data for the model to learn them.
  *
+ * With `displayHeadings`, a heading ends before the body line below it where
+ * `headingEndsBeforeBodyLine` finds the change of style between them, although
+ * the model continues the item: it is unsure of headings that fill their line.
+ *
  * The model reads no heuristic decision, so `startNewItem` does not run and
  * the input's heuristic trace is empty. Everything after the decision is the
  * detector's own: an item is a heading by `processCurrentLinesAsItem`, keeps
@@ -3837,6 +3924,15 @@ function detectLearnedItems(
 
     // Decisions: the page's first line starts; every other line asks the model.
     const prep = prepareBoundaryPage(input);
+    /** Lines of the item the last decided line belongs to. */
+    let open: PageLine[] = [];
+    const endsHeading = (b: number, j: number, prevLine: PageLine) =>
+        settings.displayHeadings &&
+        !input.blocks[b].lines[j].headerStyle &&
+        (opensInOtherFace(blocks[b].col.lines[j], prevLine) || SUBSECTION_START_RE.test(blocks[b].col.lines[j].text.trim())) &&
+        headingEndsBeforeBodyLine(
+            blocks[b].col.lines[j], prevLine, open, blocks[b].thresholds, pageThresholds, bodyStyles, settings, bodyAllCaps
+        );
     const starts = input.blocks.map((block, b) =>
         block.lines.map((line, j) => {
             let start = true;
@@ -3845,7 +3941,9 @@ function detectLearnedItems(
                 const p = boundaryProbability(model, row);
                 line.probability = p;
                 const prevLine = j > 0 ? blocks[b].col.lines[j - 1] : lastOf(blocks[b - 1].col.lines);
-                const continues = p < model.threshold || wrapsAroundTallLine(prevLine, blocks[b].col.lines[j]);
+                const continues =
+                    wrapsAroundTallLine(prevLine, blocks[b].col.lines[j]) ||
+                    (p < model.threshold && !endsHeading(b, j, prevLine));
                 start = j > 0
                     ? !continues
                     : !(
@@ -3858,6 +3956,8 @@ function detectLearnedItems(
                       );
             }
             line.start = start;
+            if (start) open = [blocks[b].col.lines[j]];
+            else open.push(blocks[b].col.lines[j]);
             return start;
         }),
     );

@@ -34,6 +34,7 @@ describe("PDF extraction presets", () => {
             gridTableCandidates: false,
             derivedPageLabels: false,
             isolatedMarginRows: false,
+            displayHeadings: false,
         });
     });
 
@@ -60,14 +61,16 @@ describe("PDF extraction presets", () => {
             gridTableCandidates: true,
             derivedPageLabels: true,
             isolatedMarginRows: false,
+            displayHeadings: false,
         });
     });
 
-    it("isolates margin rows in schema 6 and otherwise extracts like schema 5", () => {
+    it("isolates margin rows and ends display headings before the text in schema 6 and otherwise extracts like schema 5", () => {
         expect(pdfExtractionPreset("6")).toEqual({
             ...pdfExtractionPreset("5"),
             schemaVersion: "6",
             isolatedMarginRows: true,
+            displayHeadings: true,
             itemPasses: ["itemTypes", "isolatedRows", "references"],
         });
     });

@@ -306,3 +306,94 @@ describe("learned boundaries", () => {
         expect(text(false)).toEqual(["The files are at https://example.org/datasets/v2 for all years."]);
     });
 });
+
+describe("display headings", () => {
+    /** A model that never starts an item: every split below comes from the change of style. */
+    const NEVER_STARTS: BoundaryModel = {
+        ...CAPITAL_STARTS,
+        model: { ...CAPITAL_STARTS.model, value: b64(new Float64Array([-5, -5])) },
+    };
+
+    interface Face { font: string; bold?: boolean; italic?: boolean; size?: number }
+    const TEXT: Face = { font: "Times-Roman" };
+    const BOLD: Face = { font: "Helvetica-Bold", bold: true };
+
+    /** A line of runs, each in its face, as wide as given (240 fills the column). */
+    const styled = (k: number, runs: [string, Face][], w = 240): PageLine => {
+        const text = runs.map(([part]) => part).join("");
+        const line = makeLine(text, 72, 100 + 14 * k, 72 + w);
+        const fontOf = ({ font, bold, italic, size = BODY.size }: Face) =>
+            ({ name: font, family: font, size, weight: bold ? "bold" : "normal", style: italic ? "italic" : "normal" }) as const;
+        const first = fontOf(runs[0][1]);
+        Object.assign(line, { fontSize: first.size });
+        Object.assign(line.spans[0], {
+            size: first.size, fontName: first.name, fontWeight: first.weight, fontStyle: first.style,
+            styleRuns: runs.map(([part, face]) => ({
+                font: fontOf(face), exactSize: face.size ?? BODY.size,
+                chars: part.replace(/\s/gu, "").length, letters: part.match(/\p{L}/gu)?.length ?? 0,
+            })),
+        });
+        return line;
+    };
+    const PROSE = ["Neighbourhoods differ in how far residents", "travel to work, and the distance grows with", "income in every city of the sample we drew", "from the census of the region that year."];
+    const itemsOf = (heading: [string, Face][][], { width = 240, next = PROSE[0], displayHeadings = true } = {}) => {
+        const lines = [...heading, ...[next, ...PROSE.slice(1)].map((text): [string, Face][] => [[text, TEXT]])];
+        const result = detectParagraphs(
+            pageOf([lines.map((runs, k) => styled(k, runs, k < heading.length ? width : 240))]),
+            [BODY], { learnedBoundaries: true, displayHeadings }, { paragraph: 0, header: 0 }, { trackItemLines: true, boundaryModel: NEVER_STARTS },
+        );
+        return result.itemLines!.map((group) => group.length);
+    };
+
+    it.each<[string, [string, Face][][], number]>([
+        ["fills its line", [[["Commuting distances across the income range", BOLD]]], 240],
+        ["ends short of the column", [[["Commuting distances", BOLD]]], 110],
+        ["wraps", [[["Commuting distances across the", BOLD]], [["income range of the cities", BOLD]]], 240],
+        ["is numbered", [[["2.1. Commuting distances in the cities", { font: "Times-Italic", italic: true }]]], 240],
+        ["is set in a font whose name tells no weight", [[["Commuting distances across the income range", { font: "AdvPSHN-H" }]]], 240],
+        ["is a question", [[["How far do residents travel to their work?", BOLD]]], 240],
+    ])("ends a heading that %s before the paragraph below it", (_, heading, width) => {
+        expect(itemsOf(heading, { width })).toEqual([heading.length, 4]);
+        expect(itemsOf(heading, { width, displayHeadings: false })).toEqual([heading.length + 4]);
+    });
+
+    it("ends a heading before a line that opens its own subsection in the same face", () => {
+        const italic: Face = { font: "Times-Italic", italic: true };
+        const lines = [
+            styled(0, [["2.1.2. Mixed models", italic]], 110),
+            styled(1, [["2.1.2.1. Specification. ", italic], ["The models share one basic expression", TEXT]]),
+            ...PROSE.map((text, k) => styled(k + 2, [[text, TEXT]])),
+        ];
+        const result = detectParagraphs(pageOf([lines]), [BODY], { learnedBoundaries: true, displayHeadings: true }, { paragraph: 0, header: 0 }, {
+            trackItemLines: true, boundaryModel: NEVER_STARTS,
+        });
+        expect(result.itemLines!.map((group) => group.length)).toEqual([1, 5]);
+    });
+
+    it("keeps a name with the affiliation below it", () => {
+        const names: [string, string][] = [["Maria Lindqvist", "Uppsala University"], ["Tomas Bergen", "Institute for Transport"]];
+        const lines = [
+            ...names.flatMap(([name, place], i) => [styled(2 * i, [[name, BOLD]], 80), styled(2 * i + 1, [[place, TEXT]], 110)]),
+            ...PROSE.map((text, k) => styled(k + 4, [[text, TEXT]])),
+        ];
+        const result = detectParagraphs(pageOf([lines]), [BODY], { learnedBoundaries: true, displayHeadings: true }, { paragraph: 0, header: 0 }, {
+            trackItemLines: true, boundaryModel: NEVER_STARTS,
+        });
+        expect(result.itemLines!.map((group) => group.length)).toEqual([8]);
+    });
+
+    it.each<[string, [string, Face][][], string?]>([
+        ["a run-in heading whose text starts on its line", [[["Commuting distances. ", BOLD], ["Residents of the", TEXT]]]],
+        ["a run-in heading that fills its line", [[["Commuting distances across the income range.", BOLD]]]],
+        ["a run-in heading that wraps", [[["Commuting distances across the income range of", BOLD]]]],
+        ["a run-in heading that ends in a quotation", [[["Commuting distances and the “long haul.”", BOLD]]]],
+        ["a line in lowercase", [[["Commuting distances across the income range", BOLD]]], "differ in how far residents have to go"],
+        ["a caption", [[["Figure 2 Commuting distances by income group", BOLD]]]],
+        ["a caption's label", [[["Table B.1", BOLD]]]],
+        ["the authors and year of a reference", [[["Miller, A. and Jones, B. K. and Smith, C. 2002", BOLD]]]],
+        ["a line of body text in a slightly smaller size", [[["Commuting distances across the income range", { font: "Times-Roman", size: 10.5 }]]]],
+        ["a font whose name varies within the typeface", [[["Commuting distances across the income range", { font: "TimesPSMT" }]]]],
+    ])("keeps %s with the text below", (_, heading, next) => {
+        expect(itemsOf(heading, { next })).toEqual([5]);
+    });
+});
