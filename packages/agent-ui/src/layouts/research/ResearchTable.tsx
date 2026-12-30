@@ -30,6 +30,7 @@ import {
     SearchIcon,
     TableIcon,
     TextIcon,
+    UndoIcon,
     ViewIcon,
 } from "../../icons";
 import MenuButton from "../../primitives/MenuButton";
@@ -55,6 +56,7 @@ import {
 import { EmptyTableGuide } from "./EmptyTableGuide";
 import { ResearchGrid, type CellAddress } from "./ResearchGrid";
 import { AnchoredPopover, InlineText } from "./TableEditing";
+import type { ColumnWidths } from "./useColumnResize";
 
 /**
  * The table's updates, beside the sources chip: what changed in the library
@@ -257,6 +259,13 @@ export interface ResearchTableProps {
     reveal?: ResearchTableReveal | null;
     /** The structural edit controls; absent, the table is display only. */
     editing?: ResearchTableEditing;
+    /**
+     * The column widths the user set earlier, by column id, and the word when
+     * they change them. The table keeps the widths itself; a host that wants
+     * them back the next time stores them.
+     */
+    initialColumnWidths?: ColumnWidths;
+    onColumnWidthsChange?: (widths: ColumnWidths) => void;
     /** Window the rows, for a long table. */
     virtualize?: boolean;
     /** Opens Beaver's chat on this table: offered by the empty table's guide. */
@@ -346,6 +355,8 @@ export function ResearchTable({
     focus,
     reveal,
     editing,
+    initialColumnWidths,
+    onColumnWidthsChange,
     virtualize,
     onAskBeaver,
     handleRef,
@@ -371,6 +382,14 @@ export function ResearchTable({
                   }
                 : table,
         [table, columns.paper],
+    );
+    const [columnWidths, setColumnWidths] = useState<ColumnWidths>(initialColumnWidths ?? {});
+    const changeColumnWidths = useCallback(
+        (widths: ColumnWidths) => {
+            setColumnWidths(widths);
+            onColumnWidthsChange?.(widths);
+        },
+        [onColumnWidthsChange],
     );
     const [panel, setPanel] = useState<Panel | null>(null);
     const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -418,6 +437,8 @@ export function ResearchTable({
     // inspector open) scrolls them away like any other column.
     // The sticky header covers the grid's top, so its height is the scroller's
     // scroll padding: a row or cell scrolled into view stops below it.
+    // Decided again once the user has resized a column, not while they do:
+    // the Paper column would jump from under the mouse.
     const [pinned, setPinned] = useState(false);
     useLayoutEffect(() => {
         const scroller = scrollRef.current;
@@ -429,7 +450,8 @@ export function ResearchTable({
                 (sum, name) => sum + (scroller.querySelector<HTMLElement>(`.${name}`)?.offsetWidth ?? 0),
                 0,
             );
-            setPinned(width > 0 && scroller.clientWidth >= 2 * width);
+            if (!scroller.querySelector("[data-column-resizing]"))
+                setPinned(width > 0 && scroller.clientWidth >= 2 * width);
             const headHeight = `${head?.offsetHeight ?? 0}px`;
             scroller.style.scrollPaddingTop = headHeight;
             // The start guide beside the rows sits under the sticky header.
@@ -440,7 +462,7 @@ export function ResearchTable({
         if (head) observer.observe(head);
         update();
         return () => observer.disconnect();
-    }, []);
+    }, [columnWidths]);
     // The inspector narrows the grid: keep its cell in view beside it, and
     // clear of the pinned Paper column.
     useEffect(() => {
@@ -607,10 +629,14 @@ export function ResearchTable({
 
     // A column's menu. The paper's and the year's offer only the sort; a
     // question's has its edits (when the host makes them), then the view's
-    // own Sort, Filter and Hide, and Move left and right.
+    // own Sort, Filter and Hide, and Move left and right. Each can undo the
+    // widths the user gave the columns.
     const columnMenu = useCallback(
         (column: Column): MenuItem[] => {
-            if (column === columns.paper || column === columns.year) return sortEntries(column);
+            const resetWidths: MenuItem[] = Object.keys(columnWidths).length
+                ? [{ label: "Reset column widths", icon: UndoIcon, onClick: () => changeColumnWidths({}) }]
+                : [];
+            if (column === columns.paper || column === columns.year) return [...sortEntries(column), ...resetWidths];
             const items: MenuItem[] = [];
             const disabled = !!editing?.disabledReason;
             if (editing?.onEditColumn)
@@ -627,6 +653,7 @@ export function ResearchTable({
             if (items.length) items.push({ label: "", isDivider: true, onClick: () => {} });
             items.push(...sortEntries(column), ...filterEntry(column));
             items.push({ label: "Hide column", icon: ViewIcon, onClick: () => state.toggleColumn(column.id) });
+            items.push(...resetWidths);
             if (editing?.onMoveColumn) {
                 // Beside the neighbouring columns in view, past any hidden between.
                 const at = shownQuestions.indexOf(column);
@@ -676,7 +703,7 @@ export function ResearchTable({
             }
             return items;
         },
-        [editing, state, fill, fillable, columns, sortEntries, filterEntry, moveColumn, shownQuestions],
+        [editing, state, fill, fillable, columns, sortEntries, filterEntry, moveColumn, shownQuestions, columnWidths, changeColumnWidths],
     );
     const hiddenQuestions = columns.questions.filter((column) => state.hiddenColumns.has(column.id));
 
@@ -1226,6 +1253,8 @@ export function ResearchTable({
                                     rowMenuItems={rowMenu}
                                     columnMenuItems={columnMenu}
                                     onMoveColumn={moveColumn}
+                                    columnWidths={columnWidths}
+                                    onColumnWidths={changeColumnWidths}
                                     onAddColumn={editing?.onAddColumn}
                                     addColumnDisabledReason={addColumnDisabled}
                                     onEditCell={cellEditing ? openEditor : undefined}

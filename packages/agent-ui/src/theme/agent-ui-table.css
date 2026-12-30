@@ -1140,6 +1140,7 @@
     border-radius: 999px;
     font-weight: 500;
     line-height: 1;
+    white-space: nowrap;
     vertical-align: middle;
 }
 
@@ -2356,6 +2357,66 @@
 
 .beaver-root .rt-col-dragging {
     background-color: color-mix(in srgb, var(--accent-blue) 8%, transparent);
+}
+
+/* Resizing a column: a grab area over the line between two headers, half in
+ * each, which shows the line in the accent colour. */
+.beaver-root .rt-resize-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 5px;
+    cursor: col-resize;
+}
+
+.beaver-root .rt-resize-handle-start {
+    left: 0;
+}
+
+.beaver-root .rt-resize-handle-end {
+    right: -1px;
+}
+
+.beaver-root .rt-resize-handle::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+}
+
+.beaver-root .rt-resize-handle-start::after {
+    left: -1px;
+}
+
+.beaver-root .rt-resize-handle-end::after {
+    right: 0;
+}
+
+/* The pinned Paper header covers the start of whichever one has scrolled under
+ * it, so its own handle reaches over both sides of the line. */
+.beaver-root .rt-scroll[data-pinned] .rt-th-paper .rt-resize-handle-end {
+    right: -5px;
+    width: 9px;
+}
+
+.beaver-root .rt-scroll[data-pinned] .rt-th-paper .rt-resize-handle-end::after {
+    right: 4px;
+}
+
+.beaver-root .rt-resize-handle:hover::after,
+.beaver-root .rt-resize-handle-active::after {
+    background: var(--accent-blue);
+}
+
+.beaver-root .rt-grid[data-column-resizing],
+.beaver-root .rt-grid[data-column-resizing] * {
+    cursor: col-resize !important;
+}
+
+/* No cell opens its expansion as the mouse passes over it. */
+.beaver-root .rt-grid[data-column-resizing] tbody {
+    pointer-events: none;
 }
 
 /* The dragged header's copy, following the mouse along the header row. */
