@@ -100,6 +100,7 @@ declare namespace _ZoteroTypes {
       "tables.defaultLibraryID": number;
       "tables.openAfterCreate": boolean;
       "tables.fillWaitSeconds": number;
+      "tables.columnWidths": string;
       "cloudPreparationConsent": string;
     };
   }

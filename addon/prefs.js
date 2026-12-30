@@ -231,5 +231,7 @@ pref("tables.openAfterCreate", true);
 // it runs on in the background, in seconds; stays under the backend's
 // ten-minute ceiling on a request.
 pref("tables.fillWaitSeconds", 480);
+// Column widths the user set in tables' tabs, by table (JSON).
+pref("tables.columnWidths", "");
 
 pref("cloudPreparationConsent", "");

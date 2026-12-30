@@ -519,7 +519,20 @@ describe('pinned columns', () => {
             mount();
             const scroller = container!.querySelector('.rt-scroll')!;
             expect(scroller.hasAttribute('data-pinned')).toBe(true);
-            // 700 px is less than twice the pinned 360 px: nothing stays put.
+            // 700 px is less than twice the pinned 360 px: nothing stays put,
+            // once a column being resized is let go.
+            const mouse = (target: EventTarget, type: string, clientX: number) =>
+                act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX })));
+            mouse(container!.querySelector('.rt-th-paper [data-column-resize="end"]')!, 'mousedown', 100);
+            mouse(document, 'mousemove', 300);
+            width = 700;
+            act(() => resized.forEach((callback) => callback()));
+            expect(scroller.hasAttribute('data-pinned')).toBe(true);
+            mouse(document, 'mouseup', 300);
+            expect(scroller.hasAttribute('data-pinned')).toBe(false);
+            width = 1000;
+            act(() => resized.forEach((callback) => callback()));
+            expect(scroller.hasAttribute('data-pinned')).toBe(true);
             width = 700;
             act(() => resized.forEach((callback) => callback()));
             expect(scroller.hasAttribute('data-pinned')).toBe(false);
@@ -1376,11 +1389,24 @@ describe('Category columns', () => {
         expect(cell('r1', 'design').querySelector('.bt-pill')?.classList.contains('rt-choice')).toBe(true);
     });
 
-    it("opens a Category cell's expansion wider than its narrow column, and a text cell's at the cell's width", () => {
+    it('fits a Yes / no column to its name, within bounds', () => {
+        const named = (header: string) => ({ ...table(), columns: [...table().columns, { id: 'flag', header, type: 'boolean' as const }] });
+        const width = () => Array.from(container!.querySelectorAll<HTMLElement>('colgroup col')).at(-1)!.style.width;
+        mount({ table: named('Girls') });
+        expect(width()).toBe('8.5rem');
+        act(() => root?.render(h(ResearchTable, { table: named('Replication materials') })));
+        expect(width()).toBe('14.7rem');
+        act(() => root?.render(h(ResearchTable, { table: named('Whether the replication materials are available') })));
+        expect(width()).toBe('16rem');
+    });
+
+    it("opens a cell's expansion at the cell's width, but never as narrow as a narrow column", () => {
         mount();
+        const wide = cell('r1', 'effect');
+        wide.getBoundingClientRect = () => ({ left: 0, right: 500, top: 0, bottom: 40, width: 500, height: 40 }) as DOMRect;
         expect(expand(cell('r1', 'design'))!.style.width).toBe('224px');
-        act(() => root?.render(h(ResearchTable, { table: table() })));
-        expect(expand(cell('r1', 'effect'))!.style.width).not.toBe('224px');
+        expect(expand(cell('r1', 'amount'))!.style.width).toBe('224px');
+        expect(expand(wide)!.style.width).toBe('500px');
     });
 });
 
@@ -1709,6 +1735,136 @@ describe('moving columns', () => {
         expect(onMoveColumn).not.toHaveBeenCalled();
     });
 
+});
+
+describe('resizing columns', () => {
+    const header = (id: string) => container!.querySelector<HTMLElement>(`th[data-column-id="${id}"]`)!;
+    /** The handles that resize a column: the end of its header and the start of the next one. */
+    const handles = (id: string) => [
+        header(id).querySelector<HTMLElement>('[data-column-resize="end"]')!,
+        header(id).nextElementSibling?.querySelector<HTMLElement>('[data-column-resize="start"]') as HTMLElement,
+    ];
+    const widths = () => Array.from(container!.querySelectorAll<HTMLElement>('colgroup col')).map((col) => col.style.width);
+    // Every header is 300 px wide as drawn.
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    beforeEach(() => {
+        HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, right: 300, top: 0, bottom: 40, width: 300, height: 40, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    });
+    afterEach(() => {
+        HTMLElement.prototype.getBoundingClientRect = original;
+    });
+    const mouse = (target: EventTarget, type: string, clientX = 0, buttons = 1) =>
+        act(() => {
+            target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX, clientY: 20 }));
+        });
+    const drag = (handle: HTMLElement, by: number, release = true) => {
+        mouse(handle, 'mousedown', 500);
+        mouse(document, 'mousemove', 500 + by);
+        if (release) mouse(document, 'mouseup', 500 + by);
+    };
+    const onColumnWidthsChange = vi.fn();
+    beforeEach(() => onColumnWidthsChange.mockReset());
+
+    it('draws the column at the width it is dragged to, and reports it on release', () => {
+        mount({ onColumnWidthsChange, editing: { onAddColumn: vi.fn(), onMoveColumn: vi.fn() } });
+        expect(widths()).toEqual(['2.75rem', '20rem', '5.5rem', '', '9rem', '', '3.25rem']);
+        drag(handles('effect')[0], 100, false);
+        expect(widths()[3]).toBe('400px');
+        expect(container!.querySelector<HTMLElement>('table.rt-table')!.style.minWidth).toContain('400px');
+        expect(onColumnWidthsChange).not.toHaveBeenCalled();
+        // The press is a resize, not the start of moving the column.
+        expect(header('effect').classList.contains('rt-th-dragging')).toBe(false);
+        mouse(document, 'mouseup', 600);
+        expect(onColumnWidthsChange.mock.calls).toEqual([[{ effect: 400 }]]);
+        // The text column after it still fills the grid.
+        expect(widths()).toEqual(['2.75rem', '20rem', '5.5rem', '400px', '9rem', '', '3.25rem']);
+        mouse(document, 'mousemove', 900);
+        expect(widths()[3]).toBe('400px');
+    });
+
+    it('resizes from either side of the line, the item and year columns too, down to a least width', () => {
+        mount({ onColumnWidthsChange, editing: { onAddColumn: vi.fn() } });
+        for (const id of ['_reference', '_year', 'effect', 'design', 'amount']) for (const handle of handles(id)) expect(handle).toBeTruthy();
+        drag(handles('_year')[1], -1000);
+        expect(onColumnWidthsChange).toHaveBeenLastCalledWith({ _year: 76 });
+        drag(handles('_reference')[1], -1000);
+        expect(onColumnWidthsChange).toHaveBeenLastCalledWith({ _year: 76, _reference: 160 });
+    });
+
+    it('keeps the view where it is scrolled while a column is made narrower', () => {
+        mount({ onColumnWidthsChange, editing: { onAddColumn: vi.fn() } });
+        const scroller = container!.querySelector<HTMLElement>('.rt-scroll')!;
+        Object.defineProperty(scroller, 'clientWidth', { value: 1000 });
+        scroller.scrollLeft = 400;
+        const grid = () => container!.querySelector<HTMLElement>('.rt-grid')!.style.minWidth;
+        drag(handles('amount')[0], -50, false);
+        expect(grid()).toBe('1400px');
+        mouse(document, 'mouseup', 450);
+        expect(grid()).toBe('');
+    });
+
+    it('fixes the text columns before the resized one, so its left edge stays, and gives the rest to the (+)', () => {
+        mount({ onColumnWidthsChange, editing: { onAddColumn: vi.fn() } });
+        drag(handles('amount')[0], -50);
+        expect(onColumnWidthsChange).toHaveBeenLastCalledWith({ effect: 300, amount: 250 });
+        expect(widths()).toEqual(['2.75rem', '20rem', '5.5rem', '300px', '9rem', '250px', '']);
+    });
+
+    it('ends the table after its last column when nothing is left to take the leftover width', () => {
+        const spec = table();
+        spec.columns = spec.columns.filter((column) => column.type !== 'text');
+        mount({ table: spec, onColumnWidthsChange });
+        // Until then the item column takes it.
+        expect(widths()).toEqual(['2.75rem', '', '5.5rem', '9rem']);
+        drag(handles('design')[0], 20);
+        expect(widths()).toEqual(['2.75rem', '300px', '5.5rem', '320px']);
+        const style = container!.querySelector<HTMLElement>('table.rt-table')!.style;
+        expect(style.width).toBe(style.minWidth);
+    });
+
+    it('changes nothing on a press that barely moves, or with Escape', () => {
+        mount({ onColumnWidthsChange });
+        const before = widths();
+        drag(handles('effect')[0], 2);
+        drag(handles('effect')[0], 80, false);
+        act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+        mouse(document, 'mouseup', 580);
+        expect(widths()).toEqual(before);
+        expect(onColumnWidthsChange).not.toHaveBeenCalled();
+    });
+
+    it('sizes a column whose id is also the name of an object property', () => {
+        const spec = table();
+        spec.columns.push({ id: 'constructor', header: 'Constructor', type: 'text' });
+        mount({ table: spec, onColumnWidthsChange });
+        expect(widths().at(-1)).toBe('');
+        mouse(header('constructor').querySelector('[data-column-resize="end"]')!, 'dblclick');
+        expect(onColumnWidthsChange).not.toHaveBeenCalled();
+    });
+
+    it('ends at the width shown when the button was let go out of sight', () => {
+        mount({ onColumnWidthsChange });
+        drag(handles('effect')[0], 100, false);
+        mouse(document, 'mousemove', 900, 0);
+        expect(onColumnWidthsChange.mock.calls).toEqual([[{ effect: 400 }]]);
+        mouse(document, 'mousemove', 950);
+        mouse(document, 'mouseup', 950);
+        expect(onColumnWidthsChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts from the widths set earlier, and lets go of one on a double click and of all from the menu', () => {
+        mount({ onColumnWidthsChange, initialColumnWidths: { effect: 400, design: 200 }, editing: { onAddColumn: vi.fn() } });
+        expect(widths().slice(3)).toEqual(['400px', '200px', '', '3.25rem']);
+        mouse(handles('effect')[1], 'dblclick');
+        expect(onColumnWidthsChange).toHaveBeenLastCalledWith({ design: 200 });
+        expect(widths().slice(3)).toEqual(['', '200px', '', '3.25rem']);
+        click(container!.querySelector('button[aria-label="Column menu: Amount"]')!);
+        click(menuEntry('Reset column widths')!);
+        expect(onColumnWidthsChange).toHaveBeenLastCalledWith({});
+        expect(widths().slice(3)).toEqual(['', '9rem', '', '3.25rem']);
+        click(container!.querySelector('button[aria-label="Column menu: Amount"]')!);
+        expect(menuEntry('Reset column widths')).toBeUndefined();
+    });
 });
 
 describe('search', () => {

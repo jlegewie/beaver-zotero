@@ -28,6 +28,7 @@ export type {
     ResearchTableViewState,
     TableUpdatesNotice,
 } from "./research/ResearchTable";
+export type { ColumnWidths } from "./research/useColumnResize";
 export { CellInspector } from "./research/CellInspector";
 export { VersionHistory } from "./research/VersionHistory";
 export type { TableVersionListEntry, VersionHistoryProps } from "./research/VersionHistory";
