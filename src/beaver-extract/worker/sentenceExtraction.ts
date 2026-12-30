@@ -40,14 +40,15 @@ import type {
     StructuredPagePhaseTimings,
     StyleProfile,
 } from "@beaver/agent-core/extract/types";
-import { shouldProbeGraphicsLayer } from "@beaver/agent-core/extract/types";
+import { bboxFromXYWH, shouldProbeGraphicsLayer } from "@beaver/agent-core/extract/types";
 import {
     extractGraphicsFromDoc,
     filterToDividerLines,
     filterToContainerRects,
 } from "./docHelpers";
 import type { DocumentLike } from "./mupdfApi";
-import { placeRegionItems, splitRegionItems, type RegionItemDraft } from "../regions/regionItems";
+import { addIsolatedItems, type IsolatedRow } from "../margins/isolatedRows";
+import { placeRegionItems, splitRegionItems, withoutLines, type RegionItemDraft } from "../regions/regionItems";
 import { draftPageFromParagraphs, type DraftPage } from "../pipeline/draftItems";
 
 /** Arguments of the per-page structured work (`detectPageParagraphs`, `mapPageSentences`). */
@@ -116,6 +117,12 @@ export interface PageSentenceArgs {
      * they become margin items. `preWalkedDetailed` must then be the page without them.
      */
     regionMargin?: readonly RawLine[];
+    /**
+     * Isolated margin rows of the page (`findIsolatedRows`): held back from
+     * paragraph detection, then added as draft items. The page's other margin
+     * text is kept (`FilteredParagraphContext.keepMarginText`).
+     */
+    isolatedRows?: readonly IsolatedRow[];
     /** Time spent detecting regions before this call, reported in the phase timings. */
     regionsMs?: number;
     /**
@@ -151,13 +158,16 @@ export interface PageParagraphs {
 export function detectPageParagraphs(args: PageSentenceArgs): PageParagraphs {
     const detailed = args.preWalkedDetailed;
     const detailedWalkMs = args.preWalkedDetailedMs;
+    const { isolatedRows } = args;
+    // The page as paragraph detection sees it.
+    const target = isolatedRows?.length
+        ? withoutLines(detailed, new Set(isolatedRows.flatMap((row) => row.lines.map((line) => line.source))))
+        : detailed;
 
     const tFontBridge = performance.now();
-    const pagesForFilter = pagesForFilterWithBridgedFonts(
-        args.analysisPages,
-        args.pageIndex,
-        detailed,
-    );
+    const pagesForFilter = isolatedRows
+        ? [target as unknown as RawPageData]
+        : pagesForFilterWithBridgedFonts(args.analysisPages, args.pageIndex, detailed);
     const fontBridgeMs = performance.now() - tFontBridge;
 
     // Collect graphics-layer fills/strokes via the JS device (PDF
@@ -186,6 +196,7 @@ export function detectPageParagraphs(args: PageSentenceArgs): PageParagraphs {
         marginZone: args.marginZone,
         marginTextRows: args.marginTextRows,
         marginProseRows: args.marginProseRows,
+        ...(isolatedRows ? { keepMarginText: true } : {}),
         paragraphSettings: args.paragraphSettings,
         compoundVocabulary: args.compoundVocabulary,
         fillBoundaries,
@@ -201,6 +212,8 @@ export function detectPageParagraphs(args: PageSentenceArgs): PageParagraphs {
     });
     const filteredParagraphsMs = performance.now() - tFiltered;
     const draft = draftPageFromParagraphs(filteredResult.paragraphResult);
+    draft.columns = filteredResult.columnResult.columns.map((col) => bboxFromXYWH(col.x, col.y, col.w, col.h, "top-left"));
+    if (isolatedRows) addIsolatedItems(draft, isolatedRows, filteredResult.pageRotation);
     return { detailed, filteredResult, draft, detailedWalkMs, fontBridgeMs, filteredParagraphsMs };
 }
 

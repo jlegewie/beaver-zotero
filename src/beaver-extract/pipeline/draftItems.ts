@@ -16,6 +16,7 @@ import type { BoundingBox } from "@beaver/agent-core/extract/types";
 import type { PageLine } from "../LineDetector";
 import type { HangingRole, PageParagraphResult } from "../ParagraphDetector";
 import type { RotationAngle } from "../PageRotationNormalizer";
+import type { IsolatedPlace } from "../margins/isolatedRows";
 import type { RegionItemKind } from "../regions/regionItems";
 
 /**
@@ -47,6 +48,8 @@ export interface DraftItem {
     bbox: BoundingBox;
     /** Item text, without the detector's heading marker. */
     text: string;
+    /** Set on an item made from an isolated margin row (`margins/isolatedRows.ts`). */
+    isolated?: IsolatedPlace;
 }
 
 /**

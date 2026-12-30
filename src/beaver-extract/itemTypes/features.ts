@@ -34,8 +34,32 @@
  * - `reference`: the reference item features (`referenceFeatures.ts`, `refXxx`).
  *
  * Missing values (no lines, no column, no region above) are NaN. Values are
- * rounded to 4 decimals. A change to any value bumps `FEATURE_VERSION`; the
+ * rounded to 4 decimals. A change to any value needs a new feature version; the
  * training repo reads the version from `items export`.
+ *
+ * Two versions are computed. Version 2 (`FEATURE_VERSION`, `FEATURES`) is the
+ * shipped model's. Version 3 (`FEATURES_V3`) reads the same names, with
+ * `sectionNumber` also true of numbered Chinese, Japanese and Korean titles,
+ * followed by the group `margin` (`MARGIN_FEATURES`), which needs the margin
+ * evidence of the input (`TypedPage.margin`):
+ *
+ * - `isolated`: made from a margin row set apart from the text.
+ * - `numberRun`: the item holds a printed page number of a run that labels
+ *   pages (1) or of another run (0.5). `numberRunPages`: the run's numbered
+ *   pages, `log1p(n) / 6`, at most 1. `numberFirst` / `numberLast`: the number
+ *   opens / ends its line; one standing alone does both. `besideNumber`: the
+ *   item holds none but shares its row with one.
+ * - `bandRepeat`: share of the document's other pages with the first line's
+ *   text in the same margin band (the outer 18% of the page), digits and roman
+ *   numerals masked; `bandRepeatCount` the same pages, at most 10, scaled by
+ *   1/10. `bandRepeatNear`: share of the pages up to three away.
+ *   `bandRepeatAlternate`: share of the pages two, four and six away, where
+ *   heads alternate between left and right pages.
+ * - `topRank`: items of the page that start higher, at most 10, scaled by 1/10.
+ * - `aboveArea`, `belowArea`, `besideArea`: distance in em by which the item
+ *   lies outside the usual body area of pages of this size (negative inside it).
+ * - `spaceAbove`, `spaceBelow`: gap in em to the nearest item above and below
+ *   in any column, less the page's usual line gap.
  */
 
 import { listContext, pagePosition } from "../features/context";
@@ -43,11 +67,13 @@ import { clamp, median } from "../features/geometry";
 import { featureRow } from "../features/row";
 import { ITEM_FEATURES as REFERENCE_ITEM_FEATURES, itemFeatures as referenceItemFeatures } from "./referenceFeatures";
 import { NOTE_CAPTION_RE, isFigureCaption, isTableCaption } from "../regions/pageSignals";
-import { isWhitespace, scanWindow, visibleChars } from "../features/text";
+import { CJK_LETTERS, isWhitespace, scanWindow, visibleChars } from "../features/text";
+import { ALTERNATE_PAGES, NEAR_PAGES, type PageMarginEvidence } from "../margins/marginEvidence";
 import type { TypedDocument, TypedItem, TypedLine, TypedPage } from "./input";
 import { repeatKey } from "./input";
 
 export const FEATURE_SET = "item-type";
+/** Version of `FEATURES`, the shipped model's. */
 export const FEATURE_VERSION = 2;
 
 const REFERENCE_FEATURES = REFERENCE_ITEM_FEATURES.map(
@@ -131,6 +157,41 @@ export type FeatureGroup = keyof typeof FEATURE_GROUPS;
 /** Every feature name, in column order. */
 export const FEATURES: readonly string[] = Object.values(FEATURE_GROUPS).flat();
 
+/** The group version 3 adds, in column order. */
+export const MARGIN_FEATURES = [
+    "isolated",
+    "numberRun",
+    "numberRunPages",
+    "numberFirst",
+    "numberLast",
+    "besideNumber",
+    "bandRepeat",
+    "bandRepeatCount",
+    "bandRepeatNear",
+    "bandRepeatAlternate",
+    "topRank",
+    "aboveArea",
+    "belowArea",
+    "besideArea",
+    "spaceAbove",
+    "spaceBelow",
+] as const;
+
+/** Every feature name of version 3, in column order. */
+export const FEATURES_V3: readonly string[] = [...FEATURES, ...MARGIN_FEATURES];
+
+const FEATURES_BY_VERSION: ReadonlyMap<number, readonly string[]> = new Map([[FEATURE_VERSION, FEATURES], [3, FEATURES_V3]]);
+
+/** Feature names of a version in column order; throws for a version the runtime doesn't compute. */
+export function itemTypeFeatureNames(version: number): readonly string[] {
+    const names = FEATURES_BY_VERSION.get(version);
+    if (!names) throw new Error(`Item-type feature version ${version} is not computed (known: ${[...FEATURES_BY_VERSION.keys()].join(", ")})`);
+    return names;
+}
+
+/** Whether features of `version` read the input's margin evidence (`buildTypedDocument`). */
+export const usesMarginEvidence = (version: number): boolean => version >= 3;
+
 const OWN_GROUPS = ["text", "typography", "geometry", "pipeline", "context"] as const;
 type OwnFeature = (typeof FEATURE_GROUPS)[(typeof OWN_GROUPS)[number]][number];
 const OWN_FEATURES: readonly OwnFeature[] = OWN_GROUPS.flatMap((group) => FEATURE_GROUPS[group]);
@@ -143,6 +204,25 @@ const BULLET_RE = /^\s*[•◦▪▫●○■□►▸‣⁃∙·–—-]\s/u;
 const SYMBOL_LEAD_RE = /^\s*[*†‡§¶#]/u;
 /** A numbered section title: "3.2 Methods", "IV. RESULTS", "A. Data". */
 const SECTION_NUMBER_RE = /^\s*(?:\d{1,2}(?:\.\d{1,2}){0,3}\.?|[IVXLC]{1,6}\.|[A-Z]\.)\s+\p{Lu}/u;
+/**
+ * A numbered title in Chinese, Japanese or Korean, whose letters have no case:
+ * "第三章 …", "제2장 …", "（一）…", "三、…", "2.1 …", "2. 2 …", "1．…". A bare number
+ * needs a mark or a space after it ("12月" counts months).
+ */
+const CJK_SECTION_NUMBER_RE = (() => {
+    const digit = String.raw`[\d０-９]`;
+    const numeral = "[〇零一二三四五六七八九十百]";
+    const dot = String.raw`\s*[.．]\s*`;
+    return new RegExp(
+        String.raw`^\s*(?:` +
+            String.raw`(?:第|제)\s*(?:${digit}{1,3}|${numeral}{1,5})\s*[章节節编編篇部장절편부]` +
+            String.raw`|(?:[(（]\s*(?:${digit}{1,2}|${numeral}{1,3})\s*[)）]` +
+            String.raw`|${numeral}{1,3}\s*[、.．]` +
+            String.raw`|${digit}{1,2}(?:${dot}${digit}{1,2}){1,3}\s*[.．、]?` +
+            String.raw`|${digit}{1,2}(?:\s*[.．、]|\s))\s*[${CJK_LETTERS}])`,
+        "u",
+    );
+})();
 const FINAL_PUNCT_RE = /[.!?:;,)\]"”’]\s*$/u;
 const EMAIL_RE = /\S@\S+\.\p{L}/u;
 /** Front-matter and page-bottom metadata: dates, correspondence, licenses, identifiers. */
@@ -380,11 +460,71 @@ const REPEAT_MAX_CHARS = 120;
 
 const round = (v: number) => (Number.isNaN(v) ? NaN : Math.round(v * 1e4) / 1e4);
 
+/** Gaps in em to the nearest item above and below that overlaps each item horizontally, in any column. */
+function pageGaps(boxes: readonly (ItemBox | null)[], em: number): { above: number; below: number }[] {
+    return boxes.map((self, i) => {
+        let above = NaN;
+        let below = NaN;
+        if (!self) return { above, below };
+        const mid = (self.t + self.b) / 2;
+        for (let j = 0; j < boxes.length; j++) {
+            const box = boxes[j];
+            if (j === i || !box || Math.min(self.r, box.r) <= Math.max(self.l, box.l)) continue;
+            if ((box.t + box.b) / 2 < mid) {
+                const gap = (self.t - box.b) / em;
+                if (!(gap >= above)) above = gap;
+            } else {
+                const gap = (box.t - self.b) / em;
+                if (!(gap >= below)) below = gap;
+            }
+        }
+        return { above, below };
+    });
+}
+
+/** Rows of the group `margin` for a page's items (NaN without margin evidence). */
+function marginRows(page: TypedPage, evidence: PageMarginEvidence | undefined, boxes: readonly (ItemBox | null)[], em: number, pageCount: number): number[][] {
+    if (!evidence) return page.items.map(() => MARGIN_FEATURES.map(() => NaN));
+    const gaps = pageGaps(boxes, em);
+    const { area, lineGap } = evidence;
+    // Pages of the document at these distances from the page.
+    const pagesAt = (distances: readonly number[]) =>
+        distances.reduce((n, d) => n + (page.pageIndex - d >= 0 ? 1 : 0) + (page.pageIndex + d < pageCount ? 1 : 0), 0);
+    const near = pagesAt(Array.from({ length: NEAR_PAGES }, (_, k) => k + 1));
+    const alternate = pagesAt(ALTERNATE_PAGES);
+    const outside = (distance: number) => clamp(distance / em, -5, 20) / 20;
+    const space = (gap: number) => (Number.isNaN(gap) ? NaN : clamp(gap - lineGap / em, -2, 10) / 10);
+    return page.items.map((_, i) => {
+        const self = boxes[i];
+        const { isolated, number, besideNumber, repeatPages, repeatNear, repeatAlternate } = evidence.items[i];
+        const f: Record<(typeof MARGIN_FEATURES)[number], number> = {
+            isolated: isolated ? 1 : 0,
+            numberRun: number ? (number.labels ? 1 : 0.5) : 0,
+            numberRunPages: number ? Math.min(Math.log1p(number.runPages) / 6, 1) : 0,
+            numberFirst: number?.start ? 1 : 0,
+            numberLast: number?.end ? 1 : 0,
+            besideNumber: besideNumber ? 1 : 0,
+            bandRepeat: pageCount > 1 ? repeatPages / (pageCount - 1) : NaN,
+            bandRepeatCount: Math.min(repeatPages, 10) / 10,
+            bandRepeatNear: near > 0 ? repeatNear / near : NaN,
+            bandRepeatAlternate: alternate > 0 ? repeatAlternate / alternate : NaN,
+            topRank: self ? Math.min(boxes.reduce((n, box) => n + (box && box.t < self.t ? 1 : 0), 0), 10) / 10 : NaN,
+            aboveArea: self && area ? outside(area[1] - self.b) : NaN,
+            belowArea: self && area ? outside(self.t - area[3]) : NaN,
+            besideArea: self && area ? outside(Math.max(area[0] - self.r, self.l - area[2])) : NaN,
+            spaceAbove: space(gaps[i].above),
+            spaceBelow: space(gaps[i].below),
+        };
+        return featureRow(f, MARGIN_FEATURES);
+    });
+}
+
 /**
  * Feature rows of every item of a document, per page in reading order
- * (`FEATURES` columns).
+ * (`itemTypeFeatureNames(version)` columns).
  */
-export function itemTypeFeatures(doc: TypedDocument): number[][][] {
+export function itemTypeFeatures(doc: TypedDocument, version: number = FEATURE_VERSION): number[][][] {
+    const isV3 = itemTypeFeatureNames(version) === FEATURES_V3;
     const stats = lineStats(doc);
     const styles = docStyles(doc, stats);
     const lists = listContext(doc.pages);
@@ -415,6 +555,7 @@ export function itemTypeFeatures(doc: TypedDocument): number[][][] {
         const marginOthers = marginWindow.size - (marginWindow.has(page.pageIndex) ? 1 : 0);
         const gaps = columnGaps(page, boxes, em);
         const below = itemsBelow(boxes);
+        const margin = isV3 ? marginRows(page, page.margin, boxes, em, doc.pageCount) : undefined;
         const textBottom = Math.max(...boxes.map((b) => (b ? b.b : -Infinity)));
         return page.items.map((item, i) => {
             const self = boxes[i];
@@ -451,7 +592,7 @@ export function itemTypeFeatures(doc: TypedDocument): number[][][] {
                 upperShare: letters.letters > 0 ? letters.upper / letters.letters : NaN,
                 bullet: BULLET_RE.test(text) ? 1 : 0,
                 symbolLead: SYMBOL_LEAD_RE.test(text) ? 1 : 0,
-                sectionNumber: SECTION_NUMBER_RE.test(text) ? 1 : 0,
+                sectionNumber: SECTION_NUMBER_RE.test(text) || (isV3 && CJK_SECTION_NUMBER_RE.test(text)) ? 1 : 0,
                 endsColon: ENDS_COLON_RE.test(text) ? 1 : 0,
                 noFinalPunct: text && !FINAL_PUNCT_RE.test(text) ? 1 : 0,
                 email: EMAIL_RE.test(window) ? 1 : 0,
@@ -513,6 +654,7 @@ export function itemTypeFeatures(doc: TypedDocument): number[][][] {
             };
             const row = featureRow(f, OWN_FEATURES);
             for (const v of referenceItemFeatures(item, page)) row.push(v);
+            if (margin) for (const v of margin[i]) row.push(v);
             for (let k = 0; k < row.length; k++) row[k] = round(row[k]);
             return row;
         });

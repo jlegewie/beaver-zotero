@@ -197,6 +197,24 @@ function cleanText(text: string): string {
 // Step 1: Extract Spans Within Column
 // ============================================================================
 
+/** The span of a raw line whose cleaned text is `text`. */
+function spanOf(line: RawLine, text: string, textRotation: number): DetectedSpan {
+    return {
+        text,
+        bbox: line.bbox,
+        lineBBox: line.bbox,
+        size: line.font?.size,
+        fontName: line.font?.name,
+        fontWeight: line.font?.weight,
+        fontStyle: line.font?.style,
+        styleRuns: line.styleRuns,
+        ...(/\s$/u.test(line.text) ? { trailingSpace: true as const } : {}),
+        // Metrics of a line in another direction (a rotated label on
+        // an upright page) are not positions in this frame.
+        glyphMetrics: (line.rotation ?? 0) === textRotation ? line.glyphMetrics : undefined,
+    };
+}
+
 /**
  * Extract all text spans that belong to a column
  */
@@ -222,20 +240,7 @@ function extractSpansInColumn(
             const text = cleanText(line.text || "");
             if (!text) continue;
 
-            spans.push({
-                text,
-                bbox: line.bbox,
-                lineBBox: line.bbox,
-                size: line.font?.size,
-                fontName: line.font?.name,
-                fontWeight: line.font?.weight,
-                fontStyle: line.font?.style,
-                styleRuns: line.styleRuns,
-                ...(/\s$/u.test(line.text) ? { trailingSpace: true as const } : {}),
-                // Metrics of a line in another direction (a rotated label on
-                // an upright page) are not positions in this frame.
-                glyphMetrics: (line.rotation ?? 0) === textRotation ? line.glyphMetrics : undefined,
-            });
+            spans.push(spanOf(line, text, textRotation));
         }
     }
 
@@ -430,6 +435,11 @@ function convertToPageLines(refinedLines: DetectedSpan[][]): PageLine[] {
     }
 
     return pageLines;
+}
+
+/** The raw lines of one row (not blank, at least one) as a single line, left to right. */
+export function rowPageLine(row: readonly RawLine[], textRotation: number): PageLine {
+    return convertToPageLines([row.map((line) => spanOf(line, cleanText(line.text), textRotation))])[0];
 }
 
 // ============================================================================

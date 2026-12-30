@@ -71,7 +71,8 @@ import { buildWarmupPdf } from "./warmupPdf";
 import type { ParagraphDetectionSettings } from "../ParagraphDetector";
 import { buildInputPage, type InputPage } from "../features/itemInput";
 import type { ItemPass } from "../pipeline/itemPasses";
-import { ITEMS_EXPORT_TASKS, ItemsExportCollector, type ItemsExportRow } from "../pipeline/itemsExport";
+import { HierarchyExportCollector, type HierarchyExportRow } from "../pipeline/hierarchyExport";
+import { ITEMS_EXPORT_TASKS, ItemsExportCollector, itemsExportTask, type ItemsExportRow } from "../pipeline/itemsExport";
 import { RegionsExportCollector, type RegionsExportRow } from "../pipeline/regionsExport";
 import type { SentenceSplitterConfig } from "../sentenceTypes";
 import {
@@ -869,7 +870,7 @@ export async function opReferenceInputs(
 export async function opItemsExport(
     args: StructuredRunArgs & { task: string },
 ): Promise<OpReply<ItemsExportRow>> {
-    const task = ITEMS_EXPORT_TASKS[args.task];
+    const task = itemsExportTask(args.task, resolvePdfExtractionPreset(args.schemaVersion, args.presetOverrides));
     if (!task) {
         throw new Error(`Unknown items export task "${args.task}" (known: ${Object.keys(ITEMS_EXPORT_TASKS).join(", ")})`);
     }
@@ -887,6 +888,24 @@ export async function opItemsExport(
             itemPasses: (preset) => collector.passes(createItemPasses(preset)),
             observers: boundaries ? { boundaries } : {},
         },
+    );
+}
+
+/**
+ * Full-document structured extraction that returns the document's headings
+ * with their typography, numbering and class probabilities
+ * (see `pipeline/hierarchyExport.ts`).
+ */
+export async function opHierarchyExport(args: StructuredRunArgs): Promise<OpReply<HierarchyExportRow>> {
+    const preset = resolvePdfExtractionPreset(args.schemaVersion, args.presetOverrides);
+    if (!preset.itemPasses.includes("itemTypes")) throw new Error(`PDF schema ${preset.schemaVersion} has no item-type model`);
+    const collector = new HierarchyExportCollector();
+    const bboxPrecision = args.structured?.bboxPrecision ?? 1;
+    return withExtractionRun(
+        args,
+        "structured",
+        (internal) => ({ result: collector.row(internal, project(internal, preset, bboxPrecision)) }),
+        { itemPasses: () => collector.passes(createItemPasses(preset, { itemTypes: collector.itemTypes })) },
     );
 }
 

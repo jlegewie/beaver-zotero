@@ -26,10 +26,11 @@ import type { PageLine } from "../LineDetector";
 import { inverseRotateBBox } from "../PageRotationNormalizer";
 import { lineFace, lineSize } from "../features/style";
 import { buildTypedDocument } from "../itemTypes/input";
-import { FEATURES as ITEM_TYPE_FEATURES, FEATURE_SET as ITEM_TYPE_FEATURE_SET, FEATURE_VERSION as ITEM_TYPE_FEATURE_VERSION, itemTypeFeatures } from "../itemTypes/features";
+import { FEATURES as ITEM_TYPE_FEATURES, FEATURES_V3 as ITEM_TYPE_FEATURES_V3, FEATURE_SET as ITEM_TYPE_FEATURE_SET, FEATURE_VERSION as ITEM_TYPE_FEATURE_VERSION, itemTypeFeatures } from "../itemTypes/features";
 import { bboxToRect } from "../schema/bbox";
 import { ITEM_KINDS } from "../schema/itemKinds";
-import type { Rect, StructuredExtractResult } from "../schema";
+import type { IsolatedSide } from "../margins/isolatedRows";
+import type { PdfExtractionPreset, Rect, StructuredExtractResult } from "../schema";
 import type { DraftItem, DraftItemKind, DraftPage } from "./draftItems";
 import type { DraftDocument, ItemPass } from "./itemPasses";
 import type { BoundaryObserver } from "./structured";
@@ -73,6 +74,23 @@ export const ITEMS_EXPORT_TASKS: Record<string, ItemsExportTask> = {
     },
 };
 
+/** `item-type` with features version 3, which read the margin study of presets that isolate margin rows. */
+const ITEM_TYPE_V3_TASK: ItemsExportTask = {
+    featureSet: ITEM_TYPE_FEATURE_SET,
+    featureVersion: 3,
+    features: ITEM_TYPE_FEATURES_V3,
+    compute: (doc) => itemTypeFeatures(buildTypedDocument(doc, { margin: true }), 3),
+};
+
+/**
+ * The export task `name` for a preset, or undefined when unknown. With
+ * `isolatedMarginRows` the item-type task writes features version 3: models
+ * for that preset's units are trained on them, whichever the preset runs.
+ */
+export function itemsExportTask(name: string, preset: Pick<PdfExtractionPreset, "isolatedMarginRows">): ItemsExportTask | undefined {
+    return name === "item-type" && preset.isolatedMarginRows ? ITEM_TYPE_V3_TASK : ITEMS_EXPORT_TASKS[name];
+}
+
 export interface ItemsExportLine {
     bbox: Rect;
     text: string;
@@ -93,6 +111,8 @@ export interface ItemsExportUnit {
     bbox: Rect;
     /** Text without the detector's heading marker. */
     text: string;
+    /** The margin an isolated row stands in (`margins/isolatedRows.ts`); absent for other units. */
+    isolated?: IsolatedSide;
     lines: ItemsExportLine[];
     /**
      * The task's feature row (`names` in the manifest); null where a value is
@@ -201,6 +221,37 @@ function unitsOf(item: DraftItem, units: PageUnits): number[] {
     return out;
 }
 
+/**
+ * The published items of a page (as `publicPage.items`) and the draft item
+ * each text item was made from. `drafts` are the page's draft items after
+ * every pass, without margin items.
+ */
+export function pairDraftItems(
+    internalPage: InternalExtractionResult["pages"][number],
+    publicPage: StructuredExtractResult["document"]["pages"][number],
+    drafts: readonly DraftItem[],
+): { published: DocItem[]; draftOf: Map<DocItem, DraftItem> } {
+    const published = internalPage.items.filter((item) => ITEM_KINDS[item.kind].citable);
+    if (published.length !== publicPage.items.length) {
+        throw new Error(`items export: page ${publicPage.index} has ${published.length} items, its projection ${publicPage.items.length}`);
+    }
+    // Items made from draft items keep their order through sentence
+    // mapping and region placement.
+    const fromDrafts = published.filter((item) => DRAFT_KINDS.has(item.kind));
+    if (fromDrafts.length !== drafts.length) {
+        throw new Error(`items export: page ${publicPage.index} has ${fromDrafts.length} text items for ${drafts.length} draft items`);
+    }
+    return { published, draftOf: new Map(fromDrafts.map((item, i) => [item, drafts[i]])) };
+}
+
+/** A box of a draft page in the page's public frame. */
+function publicRect(bbox: DraftItem["bbox"], { frame }: DraftPage, bboxPrecision: number): Rect {
+    const turned = frame && frame.rotation !== 0
+        ? inverseRotateBBox(bbox, frame.rotation, frame.sourceWidth, frame.sourceHeight)
+        : bbox;
+    return bboxToRect(turned, bboxPrecision);
+}
+
 /** Collects what `items export` needs from the item passes of one run. */
 export class ItemsExportCollector {
     private units: PageUnits[] = [];
@@ -268,24 +319,8 @@ export class ItemsExportCollector {
             if (!draft || !units || internalPage.index !== publicPage.index || draft.pageIndex !== publicPage.index) {
                 throw new Error(`items export: page ${publicPage.index} is out of step with the run`);
             }
-            const published = internalPage.items.filter((item) => ITEM_KINDS[item.kind].citable);
-            if (published.length !== publicPage.items.length) {
-                throw new Error(`items export: page ${publicPage.index} has ${published.length} items, its projection ${publicPage.items.length}`);
-            }
-            // Items made from draft items keep their order through sentence
-            // mapping and region placement.
-            const fromDrafts = published.filter((item) => DRAFT_KINDS.has(item.kind));
-            if (fromDrafts.length !== finalItems.length) {
-                throw new Error(`items export: page ${publicPage.index} has ${fromDrafts.length} text items for ${finalItems.length} draft items`);
-            }
-            const draftOf = new Map<DocItem, DraftItem>(fromDrafts.map((item, i) => [item, finalItems[i]]));
-            const toPublic = (bbox: DraftItem["bbox"]) =>
-                bboxToRect(
-                    draft.frame && draft.frame.rotation !== 0
-                        ? inverseRotateBBox(bbox, draft.frame.rotation, draft.frame.sourceWidth, draft.frame.sourceHeight)
-                        : bbox,
-                    bboxPrecision,
-                );
+            const { published, draftOf } = pairDraftItems(internalPage, publicPage, finalItems);
+            const toPublic = (bbox: DraftItem["bbox"]) => publicRect(bbox, draft, bboxPrecision);
             const linesOf = (item: DraftItem) =>
                 item.lines.map((line, n): ItemsExportLine => {
                     const role = item.roles[n];
@@ -313,6 +348,7 @@ export class ItemsExportCollector {
                     kind: item.kind,
                     bbox: toPublic(item.bbox),
                     text: item.text,
+                    ...(item.isolated ? { isolated: item.isolated.side } : {}),
                     lines: linesOf(item),
                     features: unitFeatures(unit),
                 })),

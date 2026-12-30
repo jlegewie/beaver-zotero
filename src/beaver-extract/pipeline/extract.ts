@@ -18,8 +18,8 @@
  * barrel (see `worker/ops.ts`).
  */
 
-import { MarginFilter, pageNumberObservations } from "../MarginFilter";
-import { derivePageLabels, pageEdgeRowObservations } from "../derivedPageLabels";
+import { MarginFilter } from "../MarginFilter";
+import { numberingLabels } from "../derivedPageLabels";
 import { PageExtractor } from "../PageExtractor";
 import { detectColumns, logColumnDetection } from "../ColumnDetector";
 import { setAnalyzerLogging } from "../logging";
@@ -126,7 +126,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         // keeps the prefix byte-identical between extract and analyze.
         const structuredStudy = engine === "structured" ? analyzeDocument(run, targetIndices) : undefined;
         const study = structuredStudy ?? buildAnalysisFromDoc(run);
-        const { analysisPages, analysisPageByIndex, styleProfile, marginAnalysis, marginRemoval, walkMs, analysisMs } = study;
+        const { analysisPageByIndex, styleProfile, marginAnalysis, walkMs, analysisMs } = study;
 
         // Drop any target page that failed to walk (unresolvable leaf in a
         // malformed page tree). `buildAnalysisFromDoc` skips such pages, so they
@@ -158,20 +158,9 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         };
 
         const totalMs = performance.now() - tStart;
-        // Printed page numbers need the margins of every page, which only
-        // full-document structured extraction analyzes.
-        const derivedPageLabels = preset.derivedPageLabels
-            && engine === "structured"
-            && analysisPageByIndex.size === pageCount
-            ? derivePageLabels(
-                [
-                    ...pageNumberObservations(marginAnalysis, marginRemoval.removalsByPage, analysisPageByIndex),
-                    ...pageEdgeRowObservations(analysisPages, undefined, opts.marginZone),
-                ],
-                pageCount,
-                Array.from({ length: pageCount }, (_, index) => analysisPageByIndex.get(index)),
-            )
-            : undefined;
+        const numbering = structuredStudy?.numbering;
+        const derivedPageLabels = numbering
+            && numberingLabels(numbering, Array.from({ length: pageCount }, (_, index) => analysisPageByIndex.get(index)));
 
         return {
             pages,

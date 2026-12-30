@@ -16,7 +16,7 @@ import { leadMarkerRun, lineSize } from "../features/style";
 import type { DraftItem } from "../pipeline/draftItems";
 import type { ItemPass } from "../pipeline/itemPasses";
 import { isNonEntryLabel } from "../references/entries";
-import { PAGE_NUMBER_RE } from "./features";
+import { PAGE_NUMBER_RE, usesMarginEvidence } from "./features";
 import { buildTypedDocument } from "./input";
 import { argmax, classifyItemTypes, type ItemTypeClass, type ItemTypeModel } from "./model";
 import { ITEM_TYPE_MODEL } from "./weights";
@@ -60,18 +60,29 @@ function textWithLeadMarkerApart(item: DraftItem): string {
 /** A lead run set below this share of its line's size is a superscript marker. */
 const SUPERSCRIPT_LEAD_RATIO = 0.85;
 
-export interface ItemTypePassOptions {
-    model?: ItemTypeModel;
+/**
+ * Receives each page's items as the model read them, before they are
+ * relabeled, with the class probabilities of each (`classes` order). For
+ * training exports; it must not modify what it is given.
+ */
+export interface ItemTypeObserver {
+    page(items: readonly DraftItem[], probs: readonly (readonly number[])[], classes: readonly ItemTypeClass[]): void;
 }
 
-export function itemTypePass({ model = ITEM_TYPE_MODEL }: ItemTypePassOptions = {}): ItemPass {
+export interface ItemTypePassOptions {
+    model?: ItemTypeModel;
+    observer?: ItemTypeObserver;
+}
+
+export function itemTypePass({ model = ITEM_TYPE_MODEL, observer }: ItemTypePassOptions = {}): ItemPass {
     return {
         name: ITEM_TYPE_PASS,
         run(doc, ctx) {
             const t0 = performance.now();
-            const input = buildTypedDocument(doc);
+            const input = buildTypedDocument(doc, { margin: usesMarginEvidence(model.featureVersion) });
             const inputMs = performance.now() - t0;
             const { probs, timings } = classifyItemTypes(input, model);
+            if (observer) doc.pages.forEach((page, k) => observer.page(page.items, probs[k], model.classes));
             // Copies: `items export` keeps the step-2 items as its units.
             const noteMarkers = ctx.paragraphSettings?.noteMarkers ?? CURRENT_PDF_EXTRACTION_PRESET.noteMarkers;
             doc.pages.forEach((page, k) => {

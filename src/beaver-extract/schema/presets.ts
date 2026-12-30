@@ -67,9 +67,10 @@ export interface PdfExtractionPreset {
      * furniture come from the model instead of the paragraph detector's
      * heading heuristic. `references` splits and joins the reference items
      * into one item per entry (`references/pass.ts`); it reads the kinds
-     * `itemTypes` gave.
+     * `itemTypes` gave. `isolatedRows` puts the isolated margin rows that
+     * `itemTypes` read as content in their place (see `isolatedMarginRows`).
      */
-    itemPasses: readonly ("itemTypes" | "references")[];
+    itemPasses: readonly ("itemTypes" | "isolatedRows" | "references")[];
     /** How item and sentence ids are numbered (see `ExtractIdScheme`). */
     idScheme: ExtractIdScheme;
     /**
@@ -135,11 +136,25 @@ export interface PdfExtractionPreset {
      * as `document.derivedPageLabels` (see `derivedPageLabels.ts`).
      */
     derivedPageLabels: boolean;
+    /**
+     * Structured extraction deletes no margin text. Margin rows set apart from
+     * the text are held back from region and column detection and reach the item
+     * passes as items of their own (`margins/isolatedRows.ts`); other text in
+     * the margins stays with the text it stands by. Needs `regions` and the
+     * `isolatedRows` pass. The markdown engines, which have no item types, keep
+     * the margin filter.
+     */
+    isolatedMarginRows: boolean;
 }
 
+const SCHEMA_5_PRESET: PdfExtractionPreset = { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true, isolatedMarginRows: false };
+
 const PDF_EXTRACTION_PRESETS: Record<string, PdfExtractionPreset> = {
-    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false },
-    "5": { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true },
+    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false, isolatedMarginRows: false },
+    "5": SCHEMA_5_PRESET,
+    // In development: the CLI can extract with it, the plugin does not produce it
+    // (`PRODUCIBLE_PDF_SCHEMA_VERSIONS`), and its output may change at any time.
+    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, itemPasses: ["itemTypes", "isolatedRows", "references"] },
 };
 
 /** Preset for a PDF schema version, or `undefined` when it can't be produced. */

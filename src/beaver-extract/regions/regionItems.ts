@@ -2710,7 +2710,7 @@ function unionBBox(a: BoundingBox, b: BoundingBox): BoundingBox {
 }
 
 /** The page without `lines`; blocks left empty are dropped and shrunken blocks re-bounded. */
-function withoutLines(page: RawPageDataDetailed, lines: ReadonlySet<RawLine>): RawPageDataDetailed {
+export function withoutLines(page: RawPageDataDetailed, lines: ReadonlySet<RawLine>): RawPageDataDetailed {
     if (lines.size === 0) return page;
     const blocks: RawBlockDetailed[] = [];
     for (const block of page.blocks) {

@@ -17,6 +17,8 @@
 
 import type { MarginAnalysis, StyleProfile } from "@beaver/agent-core/extract/types";
 import type { ParagraphDetectionSettings } from "../ParagraphDetector";
+import type { PageNumbering } from "../derivedPageLabels";
+import type { MarginStudy } from "../margins/marginStudy";
 import type { DraftPage } from "./draftItems";
 
 /** The draft items of every target page, in page order. */
@@ -32,6 +34,10 @@ export interface DraftDocument {
      * Structured extraction reads every page of the document.
      */
     analysisPageIndices: readonly number[];
+    /** Where the pages keep their text and margins (`StructuredDocumentStudy.marginStudy`). */
+    marginStudy?: MarginStudy;
+    /** The page numbers the document prints (`StructuredDocumentStudy.numbering`). */
+    numbering?: PageNumbering;
 }
 
 export interface PassContext {

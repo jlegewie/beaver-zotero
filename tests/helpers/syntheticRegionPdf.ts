@@ -76,6 +76,24 @@ export function buildPdf(content: string, withImage: boolean, rotate = 0): Uint8
                 `/Filter /ASCIIHexDecode /Length ${pixels.length + 1} >>\nstream\n${pixels}>\nendstream`,
         );
     }
+    return assemblePdf(objects);
+}
+
+/** A PDF with a page per content stream (612 x 792 pt, font `/F1`). */
+export function buildPagesPdf(contents: readonly string[]): Uint8Array {
+    const pageObject = (i: number) => 4 + 2 * i;
+    return assemblePdf([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        `<< /Type /Pages /Kids [${contents.map((_, i) => `${pageObject(i)} 0 R`).join(" ")}] /Count ${contents.length} >>`,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ...contents.flatMap((content, i) => [
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${pageObject(i) + 1} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+            `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+        ]),
+    ]);
+}
+
+function assemblePdf(objects: readonly string[]): Uint8Array {
     let pdf = "%PDF-1.4\n";
     const offsets: number[] = [];
     objects.forEach((body, i) => {

@@ -95,6 +95,7 @@ src/beaver-extract/
 │   ├── draftItems.ts              # Draft items between segmentation and sentence mapping
 │   ├── itemPasses.ts              # Step 3: `ItemPass` interface; presets list their passes
 │   ├── itemsExport.ts             # `items export` rows (items, lines, filtered lines, task features; flow lines for `boundaries`)
+│   ├── hierarchyExport.ts         # `items export --task hierarchy` rows (headings with typography, numbering, class probabilities)
 │   ├── regionsExport.ts           # `items export --task regions-v2` rows (region pass observed in `segmentPages`)
 │   └── output.ts                  # Helpers shared by the markdown and structured results
 ├── models/runtime.ts              # One evaluator for every learned model (bxm-trees-v1, bxm-logistic-v1)
@@ -103,14 +104,17 @@ src/beaver-extract/
 │   ├── text.ts                    # Text patterns (word counts, leaders, bibliographic details, list headings)
 │   ├── style.ts                   # Line typography (size, font, bold/italic, lead marker) and glyph geometry (baseline, core)
 │   ├── geometry.ts                # Line-block geometry in em
+│   ├── headingNumber.ts           # Numbering a heading's text opens with
 │   └── context.ts                 # Document context (page position, list headings so far)
 ├── itemTypes/                     # Item-type model: input, features (incl. reference item features), model, item pass, generated weights
 ├── boundaries/                    # Item boundaries: startNewItem reason codes, per-block input, feature rows, model (preset switch `learnedBoundaries`), generated weights
 ├── references/                    # Reference entries: line model, entry planning, item pass (splits and joins the item-type model's references), generated weights
+├── margins/                       # Margin study, isolated margin rows and margin evidence (preset switch `isolatedMarginRows`)
 ├── regions/                       # Region detection (pictures, tables, formulas): step 2; grid candidates for text-heavy tables (preset switch `gridTableCandidates`)
 ├── DocumentAnalyzer.ts            # Text layer & OCR detection
 ├── StyleAnalyzer.ts               # Font/style analysis
 ├── MarginFilter.ts                # Header/footer removal
+├── derivedPageLabels.ts           # Runs of printed page numbers: page labels, evidence for margin rows
 ├── ColumnDetector.ts              # Multi-column layout detection
 ├── LineDetector.ts                # Line detection within columns
 ├── ParagraphDetector.ts           # Paragraph/heading grouping
@@ -312,6 +316,34 @@ DEFAULT_MARGIN_ZONE = { left: 60, top: 80, right: 60, bottom: 80 }
 ```
 
 **Why both?** Simple filtering catches outliers; smart filtering removes repeating elements even if they vary slightly.
+
+#### Isolated Rows (schema 6, in development)
+
+Schema 6 has a preset, so the CLI can extract with it, but the plugin does not
+produce it (`PRODUCIBLE_PDF_SCHEMA_VERSIONS`). Its structured extraction deletes
+no margin text (switch `isolatedMarginRows`):
+
+```
+1. margins/marginStudy.ts    Over all pages: the usual body area per page size,
+                             each page's line spacing, margin texts that repeat
+                             (digits and roman numerals masked). The printed page
+                             numbers are found once for the document
+                             (derivedPageLabels.ts, findPageNumbering).
+2. margins/isolatedRows.ts   Per page: rows in the margins, outside the body area,
+                             with more than line spacing between them and the text.
+                             They stay out of region and column detection and
+                             become draft items of their own. A row at line
+                             spacing to the text is never isolated.
+3. Item-type model           Reads the isolated rows like every other item.
+4. isolatedRows pass         Rows read as furniture stay out of the text as margin
+                             items; the others take their place in reading order,
+                             before ids are assigned.
+```
+
+`margins/marginEvidence.ts` turns the study into input of the item-type features,
+version 3 (`itemTypes/features.ts`). The shipped weights read version 2, so
+schema 6 types its rows without that evidence until weights trained on version 3
+replace them; `items export --task item-type --schema 6` writes version 3.
 
 ### 6. Column Detection Algorithm
 
