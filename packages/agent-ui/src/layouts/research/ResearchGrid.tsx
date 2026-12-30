@@ -37,6 +37,7 @@ import {
 } from "./cellModel";
 import { PaperActions, PaperCell } from "./PaperCell";
 import { useColumnDrag } from "./useColumnDrag";
+import { useColumnResize, type ColumnWidths } from "./useColumnResize";
 
 /** The cell the inspector is open on. */
 export interface CellAddress {
@@ -60,6 +61,9 @@ export interface ResearchGridProps {
      * view, or after the last. Absent, headers cannot be dragged.
      */
     onMoveColumn?(columnId: string, drop: ColumnDrop): void;
+    /** The widths the user gave columns, set by dragging the line between two headers. */
+    columnWidths: ColumnWidths;
+    onColumnWidths(widths: ColumnWidths): void;
     /** The (+) after the last column; absent, no add column. */
     onAddColumn?(): void;
     /** Why the (+) is disabled (a read-only library, the table's limits). */
@@ -94,42 +98,50 @@ export interface ResearchGridProps {
     cellEditor?: { address: CellAddress; content: React.ReactNode; list: boolean } | null;
     /** A running fill's cells, by row ({@link rowFills}). */
     fills?: ReadonlyMap<string, RowFill>;
-    /** Rows the user just added, highlighted briefly. */
+    /** Rows the user just added or a citation asked for, highlighted briefly. */
     addedRows?: ReadonlySet<string>;
     /** Columns the user just added, highlighted briefly. */
     addedColumns?: ReadonlySet<string>;
 }
 
-/** A question column's width: prose shares what is left; short types are fixed. */
+/**
+ * A question column's own width. Prose has none: it shares the width the
+ * others leave. Category and Yes / no columns fit what they show.
+ */
 function questionWidth(column: Column): string | undefined {
     if (typeof column.width === "number") return `${column.width}px`;
     switch (column.type) {
         case "select":
-            return selectWidth(column);
+            return shortWidth(column, SELECT_MIN_REM);
         case "boolean":
-            return "8.5rem";
+            return shortWidth(column, BOOLEAN_MIN_REM);
         default:
             return undefined;
     }
 }
 
 /**
- * A Category column wide enough for its longest category on one line, within
- * bounds; a longer one wraps in its pill. Estimated from the labels' length:
- * about 0.46rem a character at the pill's size, plus the pill's and the
- * cell's padding.
+ * A short-answer column wide enough for its name and its longest category on
+ * one line, within bounds; a longer category wraps in its pill. Estimated from
+ * the text's length: about 0.55rem a character of the name plus the header's
+ * padding and menu button, and 0.46rem a character at the pill's size plus the
+ * pill's and the cell's padding.
  */
-function selectWidth(column: Column): string {
+function shortWidth(column: Column, minRem: number): string {
     const longest = Math.max(0, ...(column.options ?? []).map((option) => option.label.length));
-    const rem = Math.min(SELECT_MAX_REM, Math.max(SELECT_MIN_REM, longest * 0.46 + 3.4));
+    const content = Math.max(column.header.length * 0.55 + 3.1, longest * 0.46 + 3.4);
+    const rem = Math.min(SHORT_MAX_REM, Math.max(minRem, content));
     return `${Math.round(rem * 10) / 10}rem`;
 }
 
 const SELECT_MIN_REM = 9;
-const SELECT_MAX_REM = 16;
+const BOOLEAN_MIN_REM = 8.5;
+const SHORT_MAX_REM = 16;
 
-/** The narrowest expansion of a Category or Yes / no cell, whose column is narrow. */
-const SHORT_PEEK_PX = 224;
+/** The narrowest expansion of an answer, whose column may be narrow. */
+const MIN_PEEK_PX = 224;
+/** The narrowest expansion of a Paper cell: room for its actions. */
+const MIN_PAPER_PEEK_PX = 260;
 
 const FLEX_MIN = "18rem";
 
@@ -154,6 +166,8 @@ export function ResearchGrid({
     rowMenuItems,
     columnMenuItems,
     onMoveColumn,
+    columnWidths,
+    onColumnWidths,
     onAddColumn,
     addColumnDisabledReason,
     virtualize = false,
@@ -174,6 +188,7 @@ export function ResearchGrid({
     const dropIndicatorRef = useRef<HTMLDivElement>(null);
     const dragGhostRef = useRef<HTMLDivElement>(null);
     const columnDrag = useColumnDrag({ rootRef, indicatorRef: dropIndicatorRef, ghostRef: dragGhostRef, onMove: onMoveColumn });
+    const columnResize = useColumnResize({ widths: columnWidths, onChange: onColumnWidths });
     const questions = useMemo(
         () => columns.questions.filter((column) => !state.hiddenColumns.has(column.id)),
         [columns.questions, state.hiddenColumns],
@@ -191,7 +206,7 @@ export function ResearchGrid({
         rows: state.rows,
         rootRef,
         bodyRef,
-        layoutKey: `${state.density}|${questions.map((column) => column.id).join(",")}`,
+        layoutKey: `${state.density}|${questions.map((column) => column.id).join(",")}|${JSON.stringify(columnWidths)}`,
     });
     const windowRows = virtualize ? state.rows.slice(rowWindow.start, rowWindow.end) : state.rows;
     const addColumn = !!onAddColumn;
@@ -199,18 +214,30 @@ export function ResearchGrid({
     // the guide needs; a narrower tab scrolls sideways.
     const guide = addColumn && questions.length === 0 ? columnsGuide : null;
     const addMinWidth = guide ? GUIDE_MIN_WIDTH : ADD_WIDTH;
-    const leading = `2.75rem + 20rem${columns.year ? ` + ${YEAR_WIDTH}` : ""}`;
-    const minWidth = `calc(${leading} + ${addColumn ? `${addMinWidth} + ` : ""}${questions
-        .map((column) => questionWidth(column) ?? FLEX_MIN)
+    /** The width the user gave a column, if any. */
+    const sized = (column: Column | undefined): string | undefined => {
+        const width = column && columnResize.widths[column.id];
+        return typeof width === "number" ? `${width}px` : undefined;
+    };
+    /** The questions' widths, in order; undefined for one that takes leftover width. */
+    const questionWidths = questions.map((column) => sized(column) ?? questionWidth(column));
+    const yearWidth = sized(columns.year) ?? YEAR_WIDTH;
+    const leading = `2.75rem + ${sized(columns.paper) ?? PAPER_WIDTH}${columns.year ? ` + ${yearWidth}` : ""}`;
+    const minWidth = `calc(${leading} + ${addColumn ? `${addMinWidth} + ` : ""}${questionWidths
+        .map((width) => width ?? FLEX_MIN)
         .join(" + ") || "0px"})`;
     const columnCount = 2 + (columns.year ? 1 : 0) + questions.length + (addColumn ? 1 : 0);
     const selectable = table.rows.length > 0;
     // With every column at a fixed width (no question, or only Yes / no and
     // Category ones), a fixed-layout table would spread the leftover width
     // over all of them. The last column takes it instead: the (+) column,
-    // whose button then sits right after the last column, else the paper.
-    const flexTail = !questions.some((column) => questionWidth(column) === undefined);
-    const paperWidth = flexTail && !addColumn ? undefined : "20rem";
+    // whose button then sits right after the last column, else the paper. Once
+    // the user sized a column, nothing but the (+) may take it, or the widths
+    // would not be theirs: without the (+), the table ends after its last column.
+    const flexTail = !questionWidths.includes(undefined);
+    const endsEarly = flexTail && !addColumn && [columns.paper, columns.year, ...questions].some((column) => sized(column));
+    const flexPaper = flexTail && !addColumn && !endsEarly;
+    const paperWidth = flexPaper ? undefined : (sized(columns.paper) ?? PAPER_WIDTH);
     // Before the first question column, the (+) says what it adds.
     const labelAdd = columns.questions.length === 0;
 
@@ -218,17 +245,19 @@ export function ResearchGrid({
         <div
             ref={rootRef}
             className="rt-grid"
+            style={{ minWidth: columnResize.gridMinWidth }}
             data-density={state.density}
             data-table-id={table.id}
             data-columns-guide={guide ? "" : undefined}
             data-column-dragging={columnDrag.dragging ? "" : undefined}
+            data-column-resizing={columnResize.resizing ? "" : undefined}
         >
-            <table className="bt-table rt-table" style={{ minWidth }}>
+            <table className="bt-table rt-table" style={{ minWidth, width: endsEarly ? minWidth : undefined }}>
                 <colgroup>
                     <col style={{ width: "2.75rem" }} />
                     <col style={{ width: paperWidth }} />
-                    {columns.year ? <col style={{ width: YEAR_WIDTH }} /> : null}
-                    {questions.map((column) => (
+                    {columns.year ? <col style={{ width: yearWidth }} /> : null}
+                    {questions.map((column, index) => (
                         <col
                             key={column.id}
                             className={
@@ -238,12 +267,17 @@ export function ResearchGrid({
                                       ? "rt-col-added"
                                       : undefined
                             }
-                            style={{ width: questionWidth(column) }}
+                            style={{ width: questionWidths[index] }}
                         />
                     ))}
                     {addColumn ? <col style={{ width: flexTail ? undefined : ADD_WIDTH }} /> : null}
                 </colgroup>
-                <thead onMouseDown={columnDrag.onHeadMouseDown}>
+                <thead
+                    onMouseDown={(event) => {
+                        if (!columnResize.onHeadMouseDown(event)) columnDrag.onHeadMouseDown?.(event);
+                    }}
+                    onDoubleClick={columnResize.onHeadDoubleClick}
+                >
                     <tr className="rt-head-row">
                         <th className="rt-th rt-th-rail" scope="col">
                             {selectable ? (
@@ -259,6 +293,8 @@ export function ResearchGrid({
                                 column={columns.paper}
                                 kind="paper"
                                 sort={state.sort}
+                                isFlex={flexPaper}
+                                isResizing={columnResize.resizing === columns.paper.id}
                                 menuItems={columnMenuItems}
                             />
                         ) : (
@@ -273,10 +309,11 @@ export function ResearchGrid({
                                 column={columns.year}
                                 kind="year"
                                 sort={state.sort}
+                                isResizing={columnResize.resizing === columns.year.id}
                                 menuItems={columnMenuItems}
                             />
                         ) : null}
-                        {questions.map((column) => (
+                        {questions.map((column, index) => (
                             <ColumnHeader
                                 key={column.id}
                                 column={column}
@@ -288,6 +325,8 @@ export function ResearchGrid({
                                 isAdded={!!addedColumns?.has(column.id)}
                                 isDragging={columnDrag.dragging === column.id}
                                 draggable={!!columnDrag.onHeadMouseDown}
+                                isFlex={questionWidths[index] === undefined}
+                                isResizing={columnResize.resizing === column.id}
                             />
                         ))}
                         {addColumn ? (
@@ -297,6 +336,7 @@ export function ResearchGrid({
                                 scope="col"
                                 title={addColumnDisabledReason}
                             >
+                                <ResizeHandle side="start" />
                                 <button
                                     type="button"
                                     className={labelAdd ? "rt-add-column rt-add-column-labeled" : "rt-icon-button rt-add-column"}
@@ -421,6 +461,7 @@ function CellEditorLayer({
     );
 }
 
+const PAPER_WIDTH = "20rem";
 const ADD_WIDTH = "3.25rem";
 /** The (+) column's least width while the start guide covers it. */
 const GUIDE_MIN_WIDTH = "32rem";
@@ -504,6 +545,8 @@ function ColumnHeader({
     isAdded = false,
     isDragging = false,
     draggable = false,
+    isFlex = false,
+    isResizing,
 }: {
     column: Column;
     /** Just added by the user: highlighted briefly. */
@@ -512,6 +555,9 @@ function ColumnHeader({
     isDragging?: boolean;
     /** A press on it may start dragging the column (handled by the header row). */
     draggable?: boolean;
+    /** It takes leftover width (read by the resize). */
+    isFlex?: boolean;
+    isResizing: boolean;
     kind: "paper" | "year" | "question";
     sort: TableSort | undefined;
     filtered?: boolean;
@@ -531,8 +577,11 @@ function ColumnHeader({
             scope="col"
             data-column-id={column.id}
             data-column-drag={draggable ? "" : undefined}
+            data-column-flex={isFlex ? "" : undefined}
             aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined}
         >
+            {kind === "paper" ? null : <ResizeHandle side="start" />}
+            <ResizeHandle side="end" active={isResizing} />
             {items.length ? (
                 <span className="rt-column-menu">
                     <MenuButton
@@ -574,6 +623,21 @@ function ColumnHeader({
                 </div>
             ) : null}
         </th>
+    );
+}
+
+/**
+ * One half of the grab area over the line that ends a column: at the end of
+ * its own header, and at the start of the next one, which paints over
+ * anything the first would extend across the line.
+ */
+function ResizeHandle({ side, active = false }: { side: "start" | "end"; active?: boolean }): React.ReactElement {
+    return (
+        <span
+            className={`rt-resize-handle rt-resize-handle-${side}${active ? " rt-resize-handle-active" : ""}`}
+            data-column-resize={side}
+            aria-hidden="true"
+        />
     );
 }
 
@@ -759,7 +823,7 @@ function PaperGridCell({
         >
             <PaperCell row={row} anchorColumnId={paperColumnId} isNew={isNew} full />
         </CellPeek>
-    ));
+    ), MIN_PAPER_PEEK_PX);
     return (
         <td
             className={["rt-td", "rt-td-paper", select ? "rt-td-selectable" : "", selected ? "rt-cell-selected" : ""]
@@ -783,7 +847,7 @@ function PaperGridCell({
  */
 function useCellPeek(
     render: (hide: () => void) => React.ReactNode,
-    minWidth?: number,
+    minWidth: number,
 ): Pick<ReturnType<typeof useHoverAnchor>, "onMouseEnter" | "onMouseLeave" | "onMouseDown"> {
     const layers = useHoverLayer();
     const hide = () => layers?.hide();
@@ -978,8 +1042,6 @@ function QuestionCell({
     // already holds stays readable in the expansion until the new one is saved.
     const placeholder = look === "queued" || look === "active";
     const select = () => onSelect({ rowId: row.id, columnId: column.id });
-    // A narrow Category or Yes / no column gets a wider expansion.
-    const peekWidth = column.type === "select" || column.type === "boolean" ? SHORT_PEEK_PX : undefined;
     const anchor = useCellPeek((hide) => {
         const copyText = onCopy ? answerText(cell) : "";
         return (
@@ -1019,7 +1081,7 @@ function QuestionCell({
                 )}
             </CellPeek>
         );
-    }, peekWidth);
+    }, MIN_PEEK_PX);
     return (
         <td
             id={cellIdFor(row.id, column.id)}

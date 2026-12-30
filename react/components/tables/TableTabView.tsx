@@ -41,6 +41,7 @@ import { exportTable, tableActionErrorMessage } from '../../../src/ui/tableDocum
 import { TableVersionHistory } from './TableVersionHistory';
 import { getTablesApi } from '../../../src/services/artifacts/tablesApi';
 import { useTableDocuments } from './tableTabData';
+import { readColumnWidths, saveColumnWidths } from './tableColumnWidths';
 import { FILL_RUNNING_REASON, useTableEditing } from './useTableEditing';
 import TableCardDropZone from './card/TableCardDropZone';
 import { useAtomValue } from 'jotai';
@@ -180,6 +181,7 @@ export default function TableTabView({
     );
     // Rows or columns the user just added, brought into view.
     const [reveal, setReveal] = React.useState<ResearchTableReveal | null>(null);
+    const [initialColumnWidths] = React.useState(() => readColumnWidths(tableRef));
     // Every successful read of the table, unchanged ones included (a tab
     // shown again): each looks the table's updates up again.
     const [reads, setReads] = React.useState(0);
@@ -472,6 +474,8 @@ export default function TableTabView({
                             : null
                     }
                     virtualize
+                    initialColumnWidths={initialColumnWidths}
+                    onColumnWidthsChange={(widths) => saveColumnWidths(tableRef, widths)}
                     onAskBeaver={onAskBeaver}
                     handleRef={research}
                     editing={edits.editing}
