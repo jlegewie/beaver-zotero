@@ -413,7 +413,7 @@ describe('LibraryAccessSection', () => {
             await type('Tübingen');
             await act(async () => button('Look up').click());
             expect(container.textContent).toContain('Direct sign-in · idp.uni-tuebingen.de · Germany');
-            expect(container.textContent).toContain('Sign in at supported publishers.');
+            expect(container.textContent).toContain('Works only with publishers that accept your university’s sign-in');
             expect(container.querySelector('input[type="radio"]')).toBeNull();
             await act(async () => button('Connect').click());
             expect(mocks.connect).toHaveBeenCalledWith('saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth', 'University of Tübingen');
@@ -825,7 +825,7 @@ describe('choosing and changing a library sign-in', () => {
         await key('Enter');
         await act(async () => container.querySelectorAll<HTMLButtonElement>('.library-access-choice')[1].click());
         await pick(3);
-        expect(container.textContent).toContain('supported publishers');
+        expect(container.textContent).toContain('Works only with publishers that accept your university’s sign-in');
         await click('Connect');
         expect(mocks.lookupLibrary).toHaveBeenCalledTimes(1);
         expect(mocks.connect).toHaveBeenCalledWith('saml:login.example.edu|urn:example:campus', mixed.institution_name);

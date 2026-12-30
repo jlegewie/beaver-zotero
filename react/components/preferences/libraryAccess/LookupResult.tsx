@@ -74,7 +74,7 @@ const SignInHelp: React.FC<{ choices: SignInChoice[] }> = ({ choices }) => {
 function signInInstructions(choice: SignInChoice): string {
     if (choice.evidence) return 'If you’re unsure, ask your library before you connect.';
     if (!choice.verified) return "Beaver couldn't check this link automatically. Check the address before signing in.";
-    if (choice.service === 'saml') return 'Sign in at supported publishers.';
+    if (choice.service === 'saml') return 'Works only with publishers that accept your university’s sign-in, so some PDFs may be missing.';
     if (choice.service === 'ezproxy') return 'Check the library address before signing in.';
     return 'Sign in through your library.';
 }
