@@ -81,7 +81,8 @@ const NOT_SET_UP_MS = 15_000;
 /**
  * On a library link, pages that don't count as where the chain settled: the
  * redirector, SAML and SSO hand-offs. One that stays put is read once, in
- * case it is a publisher's consent page waiting for the user.
+ * case it is a publisher's consent page waiting for the user, or a server
+ * error.
  *
  * Read from the path only: a sign-in page's query can name the hand-off it
  * returns to (OpenAthens's `?t=%2Fsaml%2F2%2Fsso%2F…`), and a sign-in page
@@ -418,6 +419,12 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 // before treating the response as a refusal for this publisher.
                 const refusal = chain.refusedSignIn && response?.url === location;
                 const signingIn = attended && chain.phase === 'idp';
+                // A library link's hand-off that answered with a server error
+                // doesn't forward any more: the publisher's sign-in is down. On
+                // a university sign-in's direct link, the error can also mean
+                // that the publisher doesn't know the university (`not_set_up`).
+                const handOffDown = transit && !signingIn && gateway.kind !== 'saml'
+                    && response?.url === location && response.status >= 500;
                 if (!page && (refusal || !signingIn || transit || openAthens)) {
                     if (settled) readBy ||= now + PAGE_READ_MS;
                     const observed = document.inspect(await browser.html(), settled);
@@ -429,11 +436,12 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                     if (observed !== 'empty') {
                         page = observed;
                         if (openAthens && isOpenAthensAccessDenied(page.html)) return failed('no_pdf', location, 'not_provided', 'library');
-                    } else if (readBy && (refusal || (!transit && !openAthens)) && Date.now() >= readBy) {
+                    } else if (readBy && (refusal || handOffDown || (!transit && !openAthens)) && Date.now() >= readBy) {
                         return failed('no_pdf', location, 'page_not_loaded');
                     }
                 }
                 if (refusal && page) return failed('no_pdf', location, 'sign_in_refused');
+                if (handOffDown && page) return failed('no_pdf', location, 'page_not_loaded');
                 if (signingIn && gateway.kind === 'saml' && !chain.refusedSignIn) step('sign_in');
                 if (page) {
                     if (options.viaSession && page.type === 'publisher') {

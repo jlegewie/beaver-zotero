@@ -19,6 +19,7 @@ import PopupOverlayContainer from "../PopupOverlayContainer";
 import { SettingsIcon }  from "../icons/icons";
 import { openPreferencesWindow } from "../../ui/openPreferencesWindow";
 import Button from "@beaver/agent-ui/primitives/Button";
+import { isBetaVersion } from '../../../src/utils/compareVersions';
 
 interface HomePageProps {
     isWindow?: boolean;
@@ -65,8 +66,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
     const setupOnScreen = !allLibrariesExcluded && !!activeFeatureTask;
     const showRecentChats = !isWindow && !setupOnScreen;
 
-    // Beta versions use a pre-release tag (e.g. "0.20.0-beta.1")
-    const isBeta = /-beta\.\d+$/.test(Zotero.Beaver?.pluginVersion ?? "");
+    const isBeta = isBetaVersion(Zotero.Beaver?.pluginVersion);
 
     return (
         <div

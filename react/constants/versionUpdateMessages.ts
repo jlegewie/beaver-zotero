@@ -33,6 +33,9 @@ export type VersionUpdateAction =
     | { type: 'open-beaver'; label: string }
     | { type: 'quick-prompt'; label: string }
     | { type: 'open-url'; label: string; url: string }
+    /** Open the University Library settings. Its note is skipped where Zotero
+     *  can't sign in to a library (`react/hooks/useUpgradeHandler.ts`). */
+    | { type: 'library-settings'; label: string }
     /** Open Beaver with an action's /command in the chat input, bound to the
      *  current selection like the home launcher. `requiresPlusTools`: the
      *  feature runs only with Plus Tools (Beaver model, or own model with Plus
@@ -784,6 +787,27 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         ],
         inPanel: true,
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.34.0" target='_blank'>Full changelog</a>`,
+    },
+    {
+        version: "0.35.0-beta.1",
+        title: "Get PDFs through your university library",
+        subtitle: "This feature is experimental. We could only test it with a few libraries, so please try it with yours and send us a report.",
+        featureList: [
+            {
+                title: "Connect your library",
+                description: "Find your university in settings and sign in. Beaver doesn't read or save your password.",
+            },
+            {
+                title: "Get missing PDFs",
+                description: "When Beaver can't find a free PDF, it checks what your library subscribes to.",
+            },
+            {
+                title: "Help us test",
+                description: "Once connected, click “Test and send report”. If you can't connect, click “Send report”. Failed attempts help just as much.",
+            },
+        ],
+        inPanel: false,
+        primaryAction: { type: 'library-settings', label: 'Connect your library' },
     },
 ];
 

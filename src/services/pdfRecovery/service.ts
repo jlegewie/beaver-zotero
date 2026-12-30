@@ -168,6 +168,7 @@ export interface CardWindow {
 
 export interface PdfRecoveryDeps {
     testLibraryAccess?(recovery: InstancePdfRecovery): Promise<void>;
+    reportFailedConnect?(): Promise<string | null>;
     getPdfs?(key: string, items: PdfRecoveryJobItem[], recovery: InstancePdfRecovery): Promise<void>;
     closeSelection?(): void;
     findMissing?(scope: Selection | 'library', recovery: InstancePdfRecovery): Promise<void>;
@@ -237,6 +238,15 @@ export class InstancePdfRecovery {
                 && (item.state === 'waiting' || item.state === 'downloading'))) return true;
         }
         return false;
+    }
+
+    /** Send how the last library Connect failed; the report's reference, or null when it wasn't received. */
+    async reportFailedConnect(): Promise<string | null> {
+        try {
+            return this.disposed ? null : await this.deps.reportFailedConnect?.() ?? null;
+        } catch {
+            return null;
+        }
     }
 
     testLibraryAccess(): void {

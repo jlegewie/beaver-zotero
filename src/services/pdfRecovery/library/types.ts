@@ -5,6 +5,7 @@
  * Shared types and pure decisions for the plugin and the card.
  */
 
+import type { ChainPhase } from './chain';
 import type { LibraryLinkKind } from './link';
 
 /**
@@ -34,6 +35,26 @@ export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
  * before the sign-in started, which says nothing about the library's link.
  */
 export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'publisher_down' | 'return_failed' | 'refused' | 'not_enabled' | 'closed' | 'timed_out';
+
+/**
+ * One publisher's failed sign-in during Connect, as a report sends it: no
+ * address, and no university or library host.
+ */
+export interface SignInTrial {
+    publisher: 'springer' | 'elsevier' | 'oup';
+    outcome: Exclude<SignInOutcome, 'signed_in'>;
+    /** Where the sign-in's last page sat. */
+    phase: ChainPhase;
+    elapsed_ms: number;
+    /** The last page's status. */
+    http_status?: number;
+}
+
+/** A Connect that didn't sign in: its result, and each publisher's behind it. */
+export interface ConnectFailure {
+    outcome: Exclude<SignInOutcome, 'signed_in'>;
+    trials: readonly SignInTrial[];
+}
 
 /** Whether papers can be tried after a sign-in ended this way: each one's own link may still sign in. */
 export function canTryPapers(outcome: SignInOutcome): boolean {
@@ -87,8 +108,9 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  * - `pdf_link_not_pdf`, `pdf_link_refused`, `pdf_link_no_answer`: what the
  *   last PDF link tried did instead: a page, an error status, nothing;
  * - `load_stalled`: the library link never started loading;
- * - `page_not_loaded`: the page the chain settled on couldn't be read: the
- *   browser never finished parsing it;
+ * - `page_not_loaded`: the page the chain settled on couldn't be read (the
+ *   browser never finished parsing it), or a sign-in hand-off on a library
+ *   link's way to the article answered with a server error;
  * - `timed_out`: the attempt's time ran out;
  * - `not_saved`: the PDF arrived, but couldn't be saved in Zotero.
  */

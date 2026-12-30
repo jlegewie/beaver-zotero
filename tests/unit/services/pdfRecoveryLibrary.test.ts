@@ -7,6 +7,8 @@ import {
     LIBRARY_PACE_MS,
     LIBRARY_FALLBACK_TEST_DOI,
     LIBRARY_FALLBACK_TEST_URL,
+    LIBRARY_ELSEVIER_TEST_DOI,
+    LIBRARY_ELSEVIER_TEST_URL,
     LIBRARY_TEST_DOI,
     LIBRARY_TEST_URL,
     LibraryAccess,
@@ -2205,6 +2207,12 @@ describe('university sign-in (SAML)', () => {
             const connecting = library.connect(LINK, 'Example');
             await flush();
             windows[0].visit([idp, [callback, { status }]], 16_000);
+            await flush();
+            for (const page of [1, 2]) {
+                windows[page].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
+                await flush();
+            }
+            // Signing in and being turned away says more than the refusals after it.
             expect(await connecting).toBe('return_failed');
             expect(windows[0].libraryWindow.chain.signedIn).toBe(false);
             expect(deps.config()).toMatchObject({ prefix: LINK, confirmed: false });
@@ -2212,7 +2220,7 @@ describe('university sign-in (SAML)', () => {
             expect(published.some((s) => s.connected || s.state === 'live' || s.session.signedIn)).toBe(false);
             const retry = library.connect(LINK, 'Example');
             await flush();
-            windows[1].visit([idp, [callback, { status: 302 }], [LIBRARY_TEST_URL, { status: 200 }]]);
+            windows[3].visit([idp, [callback, { status: 302 }], [LIBRARY_TEST_URL, { status: 200 }]]);
             expect(await retry).toBe('signed_in');
             expect(library.snapshot()).toMatchObject({ connected: true, state: 'live', connectOutcome: null });
         });
@@ -2228,7 +2236,107 @@ describe('university sign-in (SAML)', () => {
             expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', activity: null });
         });
 
-        it('ends Connect at once when the university\'s sign-in turns Springer Nature away', async () => {
+        describe('when Springer Nature doesn\'t settle Connect', () => {
+            const error: [string, { status: number }] = [`https://${SSO}/error`, { status: 400 }];
+            const start = async () => {
+                const harness = setup();
+                harness.setConfig(null);
+                const connecting = harness.library.connect(LINK, 'Example');
+                await flush();
+                return { ...harness, connecting };
+            };
+
+            it.each<[string, Array<string | [string, { status: number }]>, number]>([
+                ['the university turned it away', ['https://fsso.springer.com/saml/login', error], 1_000],
+                ['it is down', [['https://fsso.springer.com/saml/login', { status: 500 }]], 3_000],
+                ['it doesn\'t know the university', [['https://fsso.springer.com/wayf', { status: 200 }]], 15_000],
+                ['it rejects the return', [idp, [callback, { status: 403 }]], 1_000],
+            ])('connects through Elsevier when %s', async (_case, pages, quiet) => {
+                const { library, deps, windows, connecting } = await start();
+                windows[0].visit(pages, quiet);
+                await flush();
+                expect((deps.openWindow as any).mock.calls[1][0])
+                    .toBe(samlDirectLink(IDP, LIBRARY_ELSEVIER_TEST_DOI, LIBRARY_ELSEVIER_TEST_URL)!.url);
+                windows[1].state.html = `<meta name="citation_doi" content="${LIBRARY_ELSEVIER_TEST_DOI}">`;
+                windows[1].visit([idp, ['https://auth.elsevier.com/SHIRE/SAML2/POST', { status: 302 }],
+                    [`${LIBRARY_ELSEVIER_TEST_URL}?via%3Dihub`, { status: 200 }]], 1_000);
+                expect(await connecting).toBe('signed_in');
+                expect(library.snapshot()).toMatchObject({ connected: true, connectOutcome: null });
+                expect(library.failedConnect()).toBeNull();
+                expect(deps.openWindow).toHaveBeenCalledTimes(2);
+            });
+
+            it('goes on when Elsevier\'s sign-in host answers with a plain error', async () => {
+                const { library, deps, windows, connecting } = await start();
+                windows[0].visit([error], 1_000);
+                await flush();
+                windows[1].visit([idp, ['https://id.elsevier.com/as/authorization.oauth2', { status: 503 }]], 1_000);
+                await flush();
+                expect(deps.openWindow).toHaveBeenCalledTimes(3);
+                windows[2].end('user');
+                await connecting;
+                expect(library.failedConnect()?.trials[1]).toMatchObject({ outcome: 'return_failed', http_status: 503 });
+            });
+
+            it('waits through Elsevier\'s own pages, and goes on when it can\'t use the sign-in', async () => {
+                const { library, deps, windows, connecting } = await start();
+                windows[0].visit([error], 1_000);
+                await flush();
+                const elsevier = windows[1];
+                // Elsevier forwards the browser from the article's own address, then through its sign-in host.
+                for (const url of [LIBRARY_ELSEVIER_TEST_URL, 'https://id.elsevier.com/as/authorization.oauth2']) {
+                    elsevier.state.html = '<p>Please wait whilst we redirect you</p>';
+                    elsevier.visit([idp, [url, { status: 200 }]], 5_000);
+                    await flush();
+                    expect(library.snapshot()).toMatchObject({ connected: false, activity: { step: 'sign_in' } });
+                }
+                expect(deps.openWindow).toHaveBeenCalledTimes(2);
+                elsevier.state.html = '<h1>Something went wrong</h1><p>ID-702</p>';
+                await flush();
+                expect(deps.openWindow).toHaveBeenCalledTimes(3);
+                windows[2].end('user');
+                await connecting;
+                expect(library.failedConnect()?.trials[1]).toMatchObject({ publisher: 'elsevier', outcome: 'return_failed', phase: 'returned' });
+            });
+
+            it('keeps every publisher\'s result for a report, without addresses, until the next Connect', async () => {
+                const { library, windows, connecting } = await start();
+                windows[0].visit([['https://fsso.springer.com/saml/login', { status: 500 }]], 3_000);
+                await flush();
+                windows[1].visit([error], 1_000);
+                await flush();
+                windows[2].visit([error], 1_000);
+                expect(await connecting).toBe('publisher_down');
+                expect(library.failedConnect()).toEqual({ outcome: 'publisher_down', trials: [
+                    { publisher: 'springer', outcome: 'publisher_down', phase: 'before', elapsed_ms: expect.any(Number), http_status: 500 },
+                    { publisher: 'elsevier', outcome: 'refused', phase: 'idp', elapsed_ms: expect.any(Number), http_status: 400 },
+                    { publisher: 'oup', outcome: 'refused', phase: 'idp', elapsed_ms: expect.any(Number), http_status: 400 },
+                ] });
+                library.disconnect();
+                expect(library.failedConnect()).toBeNull();
+            });
+
+            it('stops trying publishers once the user closes the window', async () => {
+                const { library, deps, windows, connecting } = await start();
+                windows[0].visit([error], 1_000);
+                await flush();
+                windows[1].end('user');
+                expect(await connecting).toBe('closed');
+                expect(deps.openWindow).toHaveBeenCalledTimes(2);
+                expect(library.failedConnect()).toMatchObject({ outcome: 'closed', trials: [{ outcome: 'refused' }, { outcome: 'closed', phase: 'before' }] });
+            });
+
+            it('opens no further publisher after the library is removed', async () => {
+                const { library, deps, windows, connecting } = await start();
+                library.disconnect();
+                windows[0].visit([error], 1_000);
+                await connecting;
+                expect(deps.openWindow).toHaveBeenCalledTimes(1);
+                expect(library.failedConnect()).toBeNull();
+            });
+        });
+
+        it('ends Connect at once when the university\'s sign-in turns every publisher away', async () => {
             const { library, deps, windows, setConfig } = setup();
             setConfig(null);
             const connecting = library.connect(LINK, 'HU Berlin');
@@ -2237,8 +2345,12 @@ describe('university sign-in (SAML)', () => {
             void connecting.then(() => { ended = true; });
             windows[0].visit(['https://fsso.springer.com/saml/login', [`https://${SSO}/sso`, { status: 302 }], [`https://${SSO}/error`, { status: 400 }]], 1_000);
             await flush();
+            for (const page of [1, 2]) {
+                windows[page].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
+                await flush();
+            }
             // Not waiting for a sign-in that can't follow: without the refusal, only the window's closing ends it.
-            if (!ended) windows[0].end('user');
+            if (!ended) windows.at(-1)!.end('user');
             expect(await connecting).toBe('refused');
             expect(deps.config()).toMatchObject({ prefix: LINK, confirmed: false });
             expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', connectOutcome: 'refused', activity: null });
@@ -2277,8 +2389,10 @@ describe('university sign-in (SAML)', () => {
             // The response already arrived. Only the visible document changes.
             page.state.html = html;
             await flush();
-            if (library.snapshot().activity) page.end('timeout');
-            expect(await connecting).toBe(outcome);
+            // A refusal goes on to the next publisher; an unread document leaves the first window waiting.
+            if (library.snapshot().activity) windows.at(-1)!.end('timeout');
+            expect(await connecting).toBe(outcome === 'refused' ? 'timed_out' : outcome);
+            expect(windows).toHaveLength(outcome === 'refused' ? 2 : 1);
         });
 
         it('retries an empty read before deciding whether the hub refused Connect', async () => {
@@ -2291,7 +2405,10 @@ describe('university sign-in (SAML)', () => {
             await flush();
             expect(library.snapshot()).toMatchObject({ activity: { step: 'sign_in' } });
             page.state.html = '<h1>Access denied</h1>';
-            expect(await connecting).toBe('refused');
+            await flush();
+            windows[1].end('user');
+            await connecting;
+            expect(library.failedConnect()?.trials[0]).toMatchObject({ publisher: 'springer', outcome: 'refused' });
         });
 
         it('keeps Connect waiting while an error page on the sign-on host is a bot check', async () => {
@@ -2329,29 +2446,19 @@ describe('university sign-in (SAML)', () => {
             expect((await library.fetch(ref('E'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
         });
 
-        it('signs in at a second publisher when Springer Nature is down', async () => {
+        it('signs in at Oxford University Press when Springer Nature is down and the university turns Elsevier away', async () => {
             const { library, deps, windows, setConfig } = setup();
             setConfig(null);
             const connecting = library.connect(LINK, 'HU Berlin');
             await flush();
             windows[0].visit(['https://fsso.springer.com/saml/login', ['https://fsso.springer.com/saml2/authenticate/x', { status: 500 }]], 3_000);
             await flush();
+            windows[1].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
+            await flush();
             expect((deps.openWindow as any).mock.lastCall[0]).toBe(samlDirectLink(IDP, LIBRARY_FALLBACK_TEST_DOI, LIBRARY_FALLBACK_TEST_URL)!.url);
-            windows[1].visit([idp, ['https://oup-sp.sams-sigma.com/shib', { status: 302 }], [`${LIBRARY_FALLBACK_TEST_URL}?login=true`, { status: 200 }]]);
+            windows[2].visit([idp, ['https://oup-sp.sams-sigma.com/shib', { status: 302 }], [`${LIBRARY_FALLBACK_TEST_URL}?login=true`, { status: 200 }]]);
             expect(await connecting).toBe('signed_in');
             expect(library.snapshot()).toMatchObject({ connected: true, kind: 'saml', connectOutcome: null });
-        });
-
-        it('reports the outage when the university turns only the second publisher away', async () => {
-            const { library, windows, setConfig } = setup();
-            setConfig(null);
-            const connecting = library.connect(LINK, 'HU Berlin');
-            await flush();
-            windows[0].visit([['https://fsso.springer.com/saml/login', { status: 500 }]], 3_000);
-            await flush();
-            windows[1].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
-            expect(await connecting).toBe('publisher_down');
-            expect(library.connected()).toBe(false);
         });
 
         it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {
@@ -2366,6 +2473,11 @@ describe('university sign-in (SAML)', () => {
             await flush();
             expect(ended).toBe(false);
             windows[0].state.quiet = 15_000;
+            await flush();
+            for (const page of [1, 2]) {
+                windows[page].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
+                await flush();
+            }
             expect(await connecting).toBe('unconfirmed');
             expect(library.connected()).toBe(false);
         });

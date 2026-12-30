@@ -1,0 +1,42 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ canSignIn: true, shown: [] as string[] }));
+vi.mock('../../../src/utils/prefs', () => ({ getPref: vi.fn(), setPref: vi.fn() }));
+vi.mock('../../../src/services/pdfRecovery/checkWindow', () => ({ canOpenCheckWindow: () => mocks.canSignIn }));
+vi.mock('../../../react/utils/featureTipPrefs', () => ({ deferFeatureTips: vi.fn() }));
+vi.mock('../../../react/atoms/floatingPopup', async () => {
+    const { atom } = await import('jotai');
+    return { addFloatingPopupMessageAtom: atom(null, (_get, _set, note: { version: string }) => { mocks.shown.push(note.version); }) };
+});
+vi.mock('../../../react/utils/popupMessageUtils', async () => {
+    const { atom } = await import('jotai');
+    return { addPopupMessageAtom: atom(null, (_get, _set, note: { version: string }) => { mocks.shown.push(note.version); }) };
+});
+
+import { useUpgradeHandler } from '../../../react/hooks/useUpgradeHandler';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeEach(() => {
+    mocks.shown = [];
+    (Zotero as any).Beaver = { background: { claimVersionNotifications: () => ['0.34.0', '0.35.0-beta.1'] } };
+});
+
+it.each([
+    ['0.35.0-beta.1', true, ['0.35.0-beta.1', '0.34.0']],
+    // Zotero can't sign in to a library.
+    ['0.35.0-beta.1', false, ['0.34.0']],
+    // The update skipped the beta.
+    ['0.35.0', true, ['0.34.0']],
+])('shows the beta note only to betas that have library access (%s, %s)', async (version, canSignIn, shown) => {
+    mocks.canSignIn = canSignIn;
+    (Zotero as any).Beaver.pluginVersion = version;
+    const root = createRoot(document.createElement('div'));
+    const Handler = () => { useUpgradeHandler(); return null; };
+    await act(async () => root.render(React.createElement(Handler)));
+    await act(async () => root.unmount());
+    expect(mocks.shown).toEqual(shown);
+});

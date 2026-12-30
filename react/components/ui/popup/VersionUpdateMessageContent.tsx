@@ -11,6 +11,8 @@ import { useActionRunner } from '../../../hooks/useActionRunner';
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import { openPreferencesWindow } from '../../../ui/openPreferencesWindow';
 import { setPref } from '../../../../src/utils/prefs';
+import { isBetaVersion } from '../../../../src/utils/compareVersions';
+import { openLibrarySettings } from '../../../host/zotero/components/pdfRecovery/libraryPrompt';
 import { resolveVersionUpdateAction } from '../../../utils/versionUpdateAction';
 import { TickIcon, CancelIcon } from '../../icons/icons';
 import Icon from '@beaver/agent-ui/icons/Icon';
@@ -189,6 +191,9 @@ const FloatingVersionCard: React.FC<{
             case 'quick-prompt':
                 void openQuickPrompt();
                 return;
+            case 'library-settings':
+                openLibrarySettings(false);
+                return;
             case 'get-credits':
                 openPreferencesWindow('billing');
                 return;
@@ -223,7 +228,7 @@ const FloatingVersionCard: React.FC<{
     };
 
     function formatVersion(version: string): string {
-        const isBeta = /-beta\.\d+$/.test(version);
+        const isBeta = isBetaVersion(version);
 
         let cleanVersion = version.replace(/-beta\.\d+$/, "");
 

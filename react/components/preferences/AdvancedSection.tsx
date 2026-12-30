@@ -1,7 +1,7 @@
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Button from "@beaver/agent-ui/primitives/Button";
-import {SettingsGroup, SettingsRow, DocLink} from "./components/SettingsElements";
+import {ExperimentalBadge, SettingsGroup, SettingsRow, DocLink} from "./components/SettingsElements";
 import { dataProviderEnabledAtom, mcpServerEnabledAtom, mcpWriteToolsEnabledAtom } from "../../atoms/ui";
 import { useAtom, useSetAtom } from "jotai";
 import { currentMessageExternalFilesAtom } from "../../atoms/messageComposition";
@@ -220,7 +220,7 @@ const AdvancedSection: React.FC = () => {
                 <>
                     <div className="display-flex flex-row items-center gap-2" style={{ marginTop: '20px', marginBottom: '6px', paddingLeft: '2px' }}>
                         <div className="text-lg font-color-primary font-bold">Connected Apps</div>
-                        <span className="text-xs font-color-secondary px-15 py-05 rounded-md bg-quinary border-quinary">Experimental</span>
+                        <ExperimentalBadge />
                     </div>
                     <div className="text-base font-color-secondary mb-2" style={{ paddingLeft: '2px' }}>
                         Lets Beaver in other apps access your Zotero library while Zotero is running.
@@ -250,7 +250,7 @@ const AdvancedSection: React.FC = () => {
             {/* ===== MCP SERVER ===== */}
             <div className="display-flex flex-row items-center gap-2" style={{ marginTop: '20px', marginBottom: '6px', paddingLeft: '2px' }}>
                 <div className="text-lg font-color-primary font-bold">MCP Server</div>
-                <span className="text-xs font-color-secondary px-15 py-05 rounded-md bg-quinary border-quinary">Experimental</span>
+                <ExperimentalBadge />
             </div>
             <div className="text-base font-color-secondary mb-2" style={{ paddingLeft: '2px' }}>
                 The MCP server lets AI coding tools like Claude Code, Cursor, and Windsurf search and access your Zotero library.

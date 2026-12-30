@@ -2,23 +2,21 @@ import { setPref } from '../../../../../src/utils/prefs';
 import { openLibrarySettings as openSettings } from '../../../../../src/ui/openPreferencesWindow';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 
-/** What the preferences window shows first when it opens on the library's settings. */
-const LIBRARY_SETTINGS_FOCUS = 'library-link';
-
 /**
  * Open Beaver's preferences on the University Library settings: their tab,
  * scrolled to the library link (`takeLibrarySettingsFocus`).
  */
-export function openLibrarySettings(): void {
+export function openLibrarySettings(fromChat: boolean): void {
     const owner = tryGetWindowRuntime()?.hostWindow;
-    if (owner && !owner.closed) openSettings(owner);
+    if (owner && !owner.closed) openSettings(owner, fromChat);
 }
 
-/** Whether the preferences window was opened on the library's settings; asking clears it. */
-export function takeLibrarySettingsFocus(): boolean {
-    if ((Zotero as any).__beaverPreferencesFocus !== LIBRARY_SETTINGS_FOCUS) return false;
+/** Whether the preferences window was opened on the library's settings, and from a chat; asking clears it. */
+export function takeLibrarySettingsFocus(): { fromChat: boolean } | null {
+    const focus = (Zotero as any).__beaverPreferencesFocus;
+    if (focus !== 'library-link' && focus !== 'library-link-from-chat') return null;
     delete (Zotero as any).__beaverPreferencesFocus;
-    return true;
+    return { fromChat: focus === 'library-link-from-chat' };
 }
 
 /** Never show the import card's "Connect your library" line again. */

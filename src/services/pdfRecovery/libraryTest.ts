@@ -1,12 +1,12 @@
 import { BeaverExtractor } from '../../beaver-extract';
-import { getPref } from '../../utils/prefs';
 import { discardDownloadedFile, downloadAttachmentFile } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { httpStatus } from '../pdfFetchHistory';
 import { LIBRARY_USER_CONTEXT_ID } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
 import type { createLibraryAccess } from './library/zotero';
-import { elapsed, matchTestPaper, sendTestReport, testCases, testHost, testTrace, type TestCase, type TestResult } from './libraryTestReport';
+import { libraryReportsEnabled } from './libraryReportsEnabled';
+import { elapsed, matchTestPaper, sendConnectReport, sendTestReport, testCases, testHost, testTrace, type TestCase, type TestResult } from './libraryTestReport';
 import type { LibraryWindowHandle } from './library/panel';
 import type { Paper } from './selection';
 import { libraryResult, takeTurn } from './selectionJob';
@@ -122,6 +122,22 @@ function authorizedAccount(snapshot = Zotero.Beaver.account?.getSnapshot()) {
         && (profile.has_authorized_access || profile.has_authorized_free_access) ? profile.user_id : undefined;
 }
 
+/**
+ * Send how the last Connect failed, at the user's click in Settings. Returns
+ * the report's reference, or null when Beaver didn't confirm receiving it.
+ */
+export async function reportFailedConnect(library: Access): Promise<string | null> {
+    const failed = library.failedConnect();
+    const method = library.kind();
+    const account = authorizedAccount();
+    const generation = Zotero.Beaver.account?.getGeneration();
+    if (!failed || !method || method === 'vpn' || !account || !libraryReportsEnabled()) return null;
+    const runId = crypto.randomUUID();
+    const accepted = await sendConnectReport({ run_id: runId, method, institution: library.name() ?? undefined, ...failed },
+        account, () => generation === Zotero.Beaver.account?.getGeneration());
+    return accepted ? runId.slice(0, 8) : null;
+}
+
 /** Only an explicit click in Settings can start this fixed, account-bound test. */
 export async function testLibraryAccess(recovery: InstancePdfRecovery, library: Access) {
     const method = library.kind();
@@ -132,7 +148,7 @@ export async function testLibraryAccess(recovery: InstancePdfRecovery, library: 
     const controller = new AbortController();
     const { signal } = controller;
     let dismissed = false;
-    const current = () => !dismissed && getPref('libraryAccessTest') === true
+    const current = () => !dismissed && libraryReportsEnabled()
         && generation === Zotero.Beaver.account?.getGeneration() && library.connectionVersion === version;
     if (!method || method === 'vpn' || !account || generation === undefined || !current() || !library.connected()
         || library.dailyLimitReached() || library.settings?.editor().pending || library.standard.blocksSearch('command')) return;

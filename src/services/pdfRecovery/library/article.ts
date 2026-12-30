@@ -438,3 +438,12 @@ export function isConsentPage(html: string): boolean {
 export function isOpenAthensAccessDenied(html: string): boolean {
     return /\bOA-AP-4032-\d+\b/.test(html);
 }
+
+/**
+ * Whether a page of Elsevier's sign-in says it can't use the university's
+ * sign-in (error `ID-702`: details about the user are missing). It answers
+ * with status 200 and leads nowhere.
+ */
+export function isElsevierSignInError(html: string): boolean {
+    return /\bID-7\d\d\b/.test(html);
+}

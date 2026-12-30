@@ -1,6 +1,6 @@
 import { accountService } from '@beaver/agent-core/transport/clients/accountService';
 import { diagnosticInstitution, httpStatus } from '../pdfFetchHistory';
-import type { LibraryFailure, LibraryFailureDetail, LibraryPageType, LibraryStep } from './library/types';
+import type { ConnectFailure, LibraryFailure, LibraryFailureDetail, LibraryPageType, LibraryStep } from './library/types';
 import type { LibraryLinkKind } from './library/link';
 
 // Fixed public metadata. Never use a tester’s items or include their retrieval history.
@@ -67,8 +67,11 @@ export interface TestResult {
     truncated: boolean;
 }
 
+/** The clock can change during a test: keep to what a report may hold. */
+const duration = (ms: number) => Math.min(86_400_000, Math.max(0, ms));
+
 export function elapsed(start: number) {
-    return Math.min(86_400_000, Math.max(0, Date.now() - start));
+    return duration(Date.now() - start);
 }
 
 /** Capture only known publisher hosts and coarse milestones. Never retain full browser events. */
@@ -102,23 +105,34 @@ export function matchTestPaper(paper: TestCase, text: string): TestResult['verif
     return title ? 'title' : 'unverified';
 }
 
-export async function sendTestReport(run: {
-    run_id: string; method: LibraryLinkKind; institution?: string; results: TestResult[];
-    state: 'completed' | 'stopped'; elapsed_ms: number; remaining_start: number; remaining_end: number;
-}, account: string, current: () => boolean): Promise<boolean> {
-    if (!current() || !run.results.length) return false;
+interface Report { run_id: string; method: LibraryLinkKind; institution?: string }
+
+async function send<Run extends Report>(path: string, run: Run, account: string, current: () => boolean): Promise<boolean> {
+    if (!current()) return false;
     try {
-        const response = await accountService.post<{ accepted: boolean }>('/api/v1/account/library-access-test', {
+        const response = await accountService.post<{ accepted: boolean }>(path, {
             ...run, version: 1, institution: diagnosticInstitution(run.institution),
             plugin_version: Zotero.Beaver.pluginVersion, zotero_major: parseInt(Zotero.version, 10),
             platform: Zotero.isMac ? 'mac' : Zotero.isWin ? 'windows' : Zotero.isLinux ? 'linux' : 'other',
         }, {
             expectedAccountId: account, singleAttempt: true, privateErrors: true, sensitiveResponse: true,
             timeoutMs: 15_000,
-            assertDispatch: () => { if (!current()) throw Error('Library test ended'); },
+            assertDispatch: () => { if (!current()) throw Error('Library report ended'); },
         });
         return response.accepted === true;
     } catch {
         return false;
     }
+}
+
+export async function sendTestReport(run: Report & {
+    results: TestResult[]; state: 'completed' | 'stopped'; elapsed_ms: number; remaining_start: number; remaining_end: number;
+}, account: string, current: () => boolean): Promise<boolean> {
+    return run.results.length > 0 && send('/api/v1/account/library-access-test', run, account, current);
+}
+
+/** Report a Connect that failed: how each publisher's sign-in ended, without any address. */
+export function sendConnectReport(run: Report & ConnectFailure, account: string, current: () => boolean): Promise<boolean> {
+    const trials = run.trials.map(trial => ({ ...trial, elapsed_ms: duration(trial.elapsed_ms), http_status: httpStatus(trial.http_status) }));
+    return send('/api/v1/account/library-connect-report', { ...run, trials }, account, current);
 }

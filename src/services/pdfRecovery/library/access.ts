@@ -32,12 +32,13 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibrarySettings } from './settings';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
-import { isCheckPageHtml, isOpenAthensAccessDenied, isSignInForm } from './article';
+import { isCheckPageHtml, isElsevierSignInError, isOpenAthensAccessDenied, isSignInForm, libraryPageType } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
-import { libraryLinkKind, libraryPaperLink } from './link';
+import { libraryLinkKind, libraryPaperLink, type LibraryLinkKind } from './link';
 import type { LibraryAttemptOptions, LibraryStepDetails } from './attempt';
 import {
     canTryPapers,
+    type ConnectFailure,
     LIBRARY_DAILY_LIMIT,
     LIBRARY_RUN_LIMIT,
     type LibraryAccessSnapshot,
@@ -52,6 +53,7 @@ import {
     type LibraryState,
     type LibraryStep,
     type SignInOutcome,
+    type SignInTrial,
 } from './types';
 
 /**
@@ -61,12 +63,34 @@ import {
 export const LIBRARY_TEST_DOI = '10.1038/s41586-020-2649-2';
 /** The test article's registered address, which an EZproxy server is given instead of its DOI link. */
 export const LIBRARY_TEST_URL = 'https://www.nature.com/articles/s41586-020-2649-2';
-/**
- * The article Connect tries when the first one's publisher is down: open
- * access at Oxford University Press, whose sign-in starts without a bot check.
- */
+/** Another open-access test article, at Oxford University Press, whose sign-in starts without a bot check. */
 export const LIBRARY_FALLBACK_TEST_DOI = '10.1093/nar/gkaa1100';
 export const LIBRARY_FALLBACK_TEST_URL = 'https://academic.oup.com/nar/article/49/D1/D480/6006196';
+/** And at Elsevier, which university sign-in hubs accept more often than Oxford University Press. */
+export const LIBRARY_ELSEVIER_TEST_DOI = '10.1016/j.cell.2020.02.052';
+export const LIBRARY_ELSEVIER_TEST_URL = 'https://www.sciencedirect.com/science/article/pii/S0092867420302294';
+
+type SignInPage = Omit<SignInTrial, 'publisher' | 'outcome'>;
+
+const ELSEVIER_SIGN_IN_HOST = 'id.elsevier.com';
+
+interface TestArticle { publisher: SignInTrial['publisher']; doi: string; url: string }
+const SPRINGER_TEST: TestArticle = { publisher: 'springer', doi: LIBRARY_TEST_DOI, url: LIBRARY_TEST_URL };
+const ELSEVIER_TEST: TestArticle = { publisher: 'elsevier', doi: LIBRARY_ELSEVIER_TEST_DOI, url: LIBRARY_ELSEVIER_TEST_URL };
+const OUP_TEST: TestArticle = { publisher: 'oup', doi: LIBRARY_FALLBACK_TEST_DOI, url: LIBRARY_FALLBACK_TEST_URL };
+
+/**
+ * The articles Connect tries in turn, and the outcomes after which it goes on
+ * to the next. A library link reaches every publisher through one service, so
+ * only an outage at the first publisher leaves it untested. A university
+ * sign-in is set up with each publisher separately: one that doesn't work
+ * says nothing about the others.
+ */
+function connectTests(kind: LibraryLinkKind): { articles: TestArticle[]; goOn: ReadonlySet<SignInOutcome> } {
+    return kind === 'saml'
+        ? { articles: [SPRINGER_TEST, ELSEVIER_TEST, OUP_TEST], goOn: new Set(['publisher_down', 'refused', 'unconfirmed', 'return_failed']) }
+        : { articles: [SPRINGER_TEST, OUP_TEST], goOn: new Set(['publisher_down']) };
+}
 
 /** The library's cookie container. Zotero's own containers start at a random number between 100,000 and 200,000. */
 export const LIBRARY_USER_CONTEXT_ID = 4_000_001;
@@ -114,7 +138,7 @@ export interface LibraryAttemptInput extends Omit<LibraryAttemptOptions, 'userCo
 /** A test article, including localized paths and tracking parameters on the return. */
 export function isLibraryTestArticle(url: string): boolean {
     const page = url.split(/[?#]/)[0].replace(/\/$/, '');
-    return page === LIBRARY_FALLBACK_TEST_URL
+    return page === LIBRARY_FALLBACK_TEST_URL || page === LIBRARY_ELSEVIER_TEST_URL
         || page.replace(/^(https:\/\/www\.nature\.com)\/[a-z]{2}(-[a-z]{2})?\//i, '$1/') === LIBRARY_TEST_URL;
 }
 
@@ -131,9 +155,25 @@ function samlSignInOutcome(window: LibraryWindowHandle, chain: RedirectChain, qu
     if (chain.refusedSignIn) return 'refused';
     if (chain.signedIn && isLibraryTestArticle(page)) return 'signed_in';
     // A successful intermediate page may need the user to review consent.
-    if (chain.reachedIdp) return response.status >= 400 ? 'return_failed' : null;
+    if (chain.reachedIdp) return response.status >= 400 || hostOf(page) === ELSEVIER_SIGN_IN_HOST ? 'return_failed' : null;
     if (response.status >= 500 && quiet >= UNCONFIRMED_QUIET_MS) return 'publisher_down';
     return quiet >= SAML_UNCONFIRMED_QUIET_MS ? 'unconfirmed' : null;
+}
+
+/**
+ * Whether the page itself bears out what its address and status suggest.
+ * Elsevier can answer with status 200 throughout: at the article's own address
+ * while it still forwards the browser, and on its sign-in host both while it
+ * hands over and when it can't use the university's sign-in.
+ */
+function pageConfirms(outcome: SignInOutcome, status: number, url: string, html: string, chain: RedirectChain): boolean {
+    if (status >= 400) return true;
+    const host = hostOf(url);
+    if (outcome === 'signed_in' && host === hostOf(ELSEVIER_TEST.url)) {
+        return libraryPageType({ url, html, doi: ELSEVIER_TEST.doi }, 'sciencedirect.com', chain.gateway) === 'article';
+    }
+    if (outcome === 'return_failed' && host === ELSEVIER_SIGN_IN_HOST) return isElsevierSignInError(html);
+    return true;
 }
 
 /**
@@ -265,8 +305,8 @@ export class LibraryAccess {
     /** The window's session: how each finished paper ended. */
     private sessionResults: readonly LibraryResult[] = [];
     private sessionSignedIn = false;
-    /** How the last Connect ended, when it didn't sign in. */
-    private connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null = null;
+    /** How the last Connect failed, when it didn't sign in, publisher by publisher. */
+    private connectFailure: ConnectFailure | null = null;
     /** Which window session an attempt belongs to: `resetSession` starts the next. */
     private windowSession = 0;
     /** Papers a recovery job will try in turn, announced so the window can count them. */
@@ -348,7 +388,7 @@ export class LibraryAccess {
             outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome, limitReached))),
             details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key), limitReached))),
             dailyLimitReached: limitReached,
-            connectOutcome: this.connectOutcome,
+            connectOutcome: this.connectFailure?.outcome ?? null,
             activity: this.activity,
             session: this.session_(),
         };
@@ -498,6 +538,8 @@ export class LibraryAccess {
         outcome: SignInOutcome;
         window: LibraryWindow | null;
         closedByBeaver?: boolean;
+        /** Where the window's page was at the end. */
+        page?: SignInPage;
     }> {
         const session = this.session;
         if (!this.signInHolds.has(hold)) return { outcome: 'closed', window: null };
@@ -507,20 +549,24 @@ export class LibraryAccess {
             // The window opens showing the sign-in, not what it last showed.
             this.publish();
             opened = this.openWindow(url);
+            const started = this.deps.now();
             const outcome = await this.waitForSignIn(opened);
+            const page: SignInPage = {
+                phase: opened.chain.phase, elapsed_ms: this.deps.now() - started, http_status: opened.window.lastResponse()?.status,
+            };
             if (session !== this.session) {
                 opened.window.close();
                 return { outcome: 'closed', window: null };
             }
             if (outcome === 'closed') {
-                return { outcome, window: null, closedByBeaver: opened.window.endedBy() === 'beaver' };
+                return { outcome, window: null, page, closedByBeaver: opened.window.endedBy() === 'beaver' };
             }
             // A previously confirmed link can be disabled between sign-ins.
             // Keep it in Settings for inspection, but stop sending papers to it.
             if (outcome === 'not_enabled') {
                 const saved = this.deps.config();
                 if (saved?.confirmed) this.deps.saveConfig({ ...saved, confirmed: false });
-                this.connectOutcome = outcome;
+                this.connectFailure = { outcome, trials: [{ publisher: SPRINGER_TEST.publisher, outcome, ...page }] };
                 this.setState('unknown');
             } else if (outcome === 'signed_in') {
                 this.setState('live');
@@ -529,7 +575,7 @@ export class LibraryAccess {
             // No sign-in followed: the next attempt finds out.
             else if (canTryPapers(outcome) && this.libraryState === 'needs_sign_in') this.setState('unknown');
             if (outcome !== 'signed_in') opened.window.close();
-            return { outcome, window: outcome === 'signed_in' ? opened : null };
+            return { outcome, window: outcome === 'signed_in' ? opened : null, page };
         } catch (error) {
             opened?.window.close();
             throw error;
@@ -541,12 +587,16 @@ export class LibraryAccess {
     }
 
     /** Sign in through the library in a window on `url`, in the queue's next turn; the window closes when it ends. */
-    signIn(url: string): Promise<SignInOutcome> {
+    async signIn(url: string): Promise<SignInOutcome> {
+        return (await this.signInAtTurn(url)).outcome;
+    }
+
+    private signInAtTurn(url: string): Promise<{ outcome: SignInOutcome; page?: SignInPage }> {
         const hold = this.holdForSignIn();
         return this.exclusive(async () => {
-            const { outcome, window } = await this.signInHere(url, hold);
+            const { outcome, page, window } = await this.signInHere(url, hold);
             window?.window.close();
-            return outcome;
+            return { outcome, page };
         });
     }
 
@@ -555,32 +605,45 @@ export class LibraryAccess {
      * publisher session can't let the chain skip the sign-in service, then
      * sign in on the test article. The link counts as connected once that
      * sign-in went through the service; otherwise it stays saved, not connected.
-     * While the test article's publisher is down, a second publisher's article
-     * confirms the link instead.
+     * When the test article's publisher leaves that open, another publisher's
+     * article can confirm the link instead (`connectTests`).
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
         this.replaceConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
         const session = this.session;
-        const link = libraryPaperLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL);
-        if (!link) return 'unconfirmed';
-        // The account save has already succeeded. A window failure only
-        // means this computer could not confirm sign-in.
-        let outcome = await this.signIn(link.url).catch(() => 'unconfirmed' as const);
-        const fallback = outcome === 'publisher_down' && session === this.session
-            ? libraryPaperLink(prefix, LIBRARY_FALLBACK_TEST_DOI, LIBRARY_FALLBACK_TEST_URL) : null;
-        if (fallback) {
-            outcome = await this.signIn(fallback.url).catch(() => 'unconfirmed' as const);
-            // Not every library has the second publisher: only the first one's outage is certain.
-            if (outcome === 'unconfirmed' || outcome === 'refused') outcome = 'publisher_down';
+        const { articles, goOn } = connectTests(libraryLinkKind(prefix));
+        const trials: SignInTrial[] = [];
+        let outcome: SignInOutcome = 'unconfirmed';
+        for (const { publisher, doi, url } of articles) {
+            const link = libraryPaperLink(prefix, doi, url);
+            if (!link) continue;
+            // The account save has already succeeded. A window failure only
+            // means this computer could not confirm sign-in.
+            const signIn = await this.signInAtTurn(link.url).catch(() => null);
+            outcome = signIn?.outcome ?? 'unconfirmed';
+            if (outcome === 'signed_in' || session !== this.session) break;
+            trials.push({ publisher, outcome, ...(signIn?.page ?? { phase: 'before', elapsed_ms: 0 }) });
+            if (!goOn.has(outcome)) break;
+        }
+        // No publisher settled it. The first is the one libraries set up most
+        // often, so its result says more, unless the user got as far as
+        // signing in and a publisher then turned them away.
+        if (trials.length > 1 && (outcome === 'publisher_down' || outcome === 'refused' || outcome === 'unconfirmed')) {
+            outcome = trials.find((trial) => trial.outcome === 'return_failed')?.outcome ?? trials[0].outcome;
         }
         const saved = this.deps.config();
         // Not after a disconnect or another Connect meanwhile, which have their own result.
         if (session === this.session && saved?.prefix === prefix) {
             if (outcome === 'signed_in') this.deps.saveConfig({ ...saved, confirmed: true });
-            this.connectOutcome = outcome === 'signed_in' ? null : outcome;
+            this.connectFailure = outcome === 'signed_in' ? null : { outcome, trials };
         }
         this.publish();
         return outcome;
+    }
+
+    /** How the last Connect failed, publisher by publisher; null when it didn't. */
+    failedConnect(): ConnectFailure | null {
+        return this.connectFailure;
     }
 
     /** Open the library's window on `url`, in the caller's turn (`exclusive`). */
@@ -642,7 +705,7 @@ export class LibraryAccess {
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
-        this.connectOutcome = null;
+        this.connectFailure = null;
         this.libraryState = 'unknown';
         this.publish();
     }
@@ -939,7 +1002,7 @@ export class LibraryAccess {
                     const location = window.location();
                     const html = await window.html();
                     if (window.signal.aborted || response !== window.lastResponse() || location !== window.location()) continue;
-                    if (html && !isCheckPageHtml(html)) return outcome;
+                    if (html && !isCheckPageHtml(html) && pageConfirms(outcome, response?.status ?? 0, location, html, chain)) return outcome;
                 }
                 await this.deps.delay(POLL_MS);
                 continue;

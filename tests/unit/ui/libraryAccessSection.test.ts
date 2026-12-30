@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
     connect: vi.fn(),
     disconnect: vi.fn(),
     saveVpn: vi.fn(),
-    takeFocus: vi.fn(() => false),
+    takeFocus: vi.fn((): { fromChat: boolean } | null => null),
     findMissing: vi.fn(),
     testLibraryAccess: vi.fn(),
     preference: vi.fn(() => false),
@@ -109,36 +109,117 @@ async function key(name: string, init: KeyboardEventInit = {}) {
 }
 
 describe('LibraryAccessSection', () => {
-    it('requires an explicit test preference, a connected library and a click after disclosure', async () => {
+    it('offers the test only once a library is connected, and starts it only on a click after disclosure', async () => {
         const test = () => button('Test and send report');
-        expect(test()).toBeUndefined();
+        const card = () => container.querySelector('.library-access-test');
+        const show = async (snapshot: typeof mocks.snapshot) => {
+            mocks.snapshot = snapshot;
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        };
+        const connected = { connected: true, kind: 'saml', name: 'Test University', activity: null };
+        await show(connected);
+        expect(card()).toBeNull();
         mocks.preference.mockImplementation((key?: string) => key === 'libraryAccessTest');
         await act(async () => getDefaultStore().set(preferencesRevisionAtom, n => n + 1));
-        expect(container.textContent).toContain('Finish setting up your Beaver account');
+        // An account that isn't set up can't send a report.
+        expect(card()).toBeNull();
         await act(async () => getDefaultStore().set(profileProjectionAtom, { has_authorized_free_access: true } as any));
-        expect(test().disabled).toBe(true);
-        expect(container.textContent).toContain('Connect your university library above');
         expect(container.textContent).toContain('report linked to your account');
         expect(container.textContent).toContain('20 papers from 11 publishers');
-        expect(container.textContent).toContain('excludes PDFs and sign-in information');
-        mocks.snapshot = { connected: false, kind: 'saml', name: 'Test University', activity: null };
-        await act(async () => root.render(React.createElement(LibraryAccessSection)));
-        expect(test().disabled).toBe(true);
-        await act(async () => test().click());
-        expect(mocks.testLibraryAccess).not.toHaveBeenCalled();
-        mocks.snapshot = { connected: false, kind: 'vpn', name: 'Test University', activity: null };
-        await act(async () => root.render(React.createElement(LibraryAccessSection)));
-        expect(test().disabled).toBe(true);
-        expect(container.textContent).toContain('VPN reminders cannot be tested');
-        mocks.snapshot = { connected: true, kind: 'saml', name: 'Test University', activity: null };
-        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('excludes PDFs and sign-in information. The report is deleted after 30 days.');
+        // Nothing to test or report before a first try, during it, or with a VPN reminder.
+        await show({ connected: false, name: null, activity: null });
+        expect(card()).toBeNull();
+        await show({ connected: false, kind: 'saml', name: 'Test University', activity: null });
+        expect(card()).toBeNull();
+        await show({ connected: false, kind: 'saml', name: 'Test University', activity: { step: 'sign_in' } });
+        expect(card()).toBeNull();
+        await show({ connected: false, kind: 'vpn', name: 'Test University', activity: null });
+        expect(card()).toBeNull();
+        await show(connected);
         expect(test().disabled).toBe(false);
         expect(mocks.testLibraryAccess).not.toHaveBeenCalled();
         await act(async () => test().click());
         expect(mocks.testLibraryAccess).toHaveBeenCalledOnce();
         mocks.editor.pending = true;
-        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        await show(connected);
         expect(test().disabled).toBe(true);
+    });
+
+    it.each([true, false])('points back to the chat only for a user who came from one (%s)', async (fromChat) => {
+        // jsdom has none.
+        Element.prototype.scrollIntoView = vi.fn();
+        mocks.takeFocus.mockReturnValueOnce({ fromChat });
+        await act(async () => window.dispatchEvent(new Event('focus')));
+        mocks.snapshot = { connected: true, kind: 'saml', name: 'Test University', activity: null, state: 'live' };
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent!.includes('Return to your chat')).toBe(fromChat);
+    });
+
+    it.each([['0.35.0-beta.1', true], ['0.35.0', false]])('offers it without the preference in a beta only (%s)', async (version, offered) => {
+        (Zotero as any).Beaver.pluginVersion = version;
+        mocks.snapshot = { connected: true, kind: 'saml', name: 'Test University', activity: null };
+        await act(async () => {
+            getDefaultStore().set(profileProjectionAtom, { has_authorized_free_access: true } as any);
+            getDefaultStore().set(preferencesRevisionAtom, n => n + 1);
+            root.render(React.createElement(LibraryAccessSection));
+        });
+        expect(!!button('Test and send report')).toBe(offered);
+    });
+
+    describe('a failed Connect', () => {
+        const report = vi.fn();
+        const failed = { connected: false, kind: 'saml', name: 'Test University', activity: null, connectOutcome: 'refused' };
+        const show = async (enabled = true) => {
+            report.mockReset();
+            (Zotero as any).Beaver.pdfRecovery.reportFailedConnect = report;
+            mocks.preference.mockImplementation((key?: string) => enabled && key === 'libraryAccessTest');
+            mocks.snapshot = failed;
+            await act(async () => {
+                getDefaultStore().set(profileProjectionAtom, { has_authorized_free_access: true } as any);
+                getDefaultStore().set(preferencesRevisionAtom, n => n + 1);
+                root.render(React.createElement(LibraryAccessSection));
+            });
+        };
+
+        it('offers a report only with the test preference, and sends it on a click', async () => {
+            await show(false);
+            expect(button('Send report')).toBeUndefined();
+            await show();
+            expect(button('Test and send report')).toBeUndefined();
+            expect(container.textContent).toContain('It includes your institution');
+            expect(container.textContent).toContain('web addresses. The report is deleted after 30 days.');
+            expect(report).not.toHaveBeenCalled();
+            report.mockResolvedValue('1a2b3c4d');
+            await act(async () => button('Send report').click());
+            expect(report).toHaveBeenCalledOnce();
+            expect(container.textContent).toContain('Reference 1a2b3c4d');
+            expect(button('Send report')).toBeUndefined();
+        });
+
+        it('lets the user try again when the report was not received', async () => {
+            await show();
+            report.mockResolvedValue(null);
+            await act(async () => button('Send report').click());
+            expect(container.textContent).toContain('Couldn’t send the report');
+            expect(button('Send report').disabled).toBe(false);
+        });
+
+        it('offers a new report for the next failure, and none while signing in or once connected', async () => {
+            await show();
+            report.mockResolvedValue('1a2b3c4d');
+            await act(async () => button('Send report').click());
+            mocks.snapshot = { ...failed, activity: { step: 'sign_in' }, connectOutcome: null };
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).not.toContain('Reference');
+            mocks.snapshot = failed;
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(button('Send report')).toBeDefined();
+            mocks.snapshot = { connected: true, kind: 'saml', name: 'Test University', activity: null };
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(button('Send report')).toBeUndefined();
+            expect(button('Test and send report')).toBeDefined();
+        });
     });
 
     it('disables discovery while the PDF service is unavailable', async () => {
@@ -343,7 +424,7 @@ describe('LibraryAccessSection', () => {
             ['Universiteit Leiden', 'Netherlands', 'login.example.nl'],
         ])('keeps the chat handoff after Direct sign-in to %s and only reviews on request', async (name, country, host) => {
             container.firstElementChild!.scrollIntoView = vi.fn();
-            mocks.takeFocus.mockReturnValueOnce(true);
+            mocks.takeFocus.mockReturnValueOnce({ fromChat: true });
             await act(async () => window.dispatchEvent(new Event('focus')));
             mocks.lookupLibrary.mockResolvedValue({
                 ...TUEBINGEN, institution_name: name, country, candidates: [idp('https://' + host + '/idp', host, name)],

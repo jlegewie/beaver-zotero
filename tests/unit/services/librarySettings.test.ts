@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { InstitutionLibrary, LibraryAccessSettings } from '@beaver/agent-core/types/profile';
 import { LibraryAccess, type LibraryAccessDeps } from '../../../src/services/pdfRecovery/library/access';
 import { LibrarySettings } from '../../../src/services/pdfRecovery/library/settings';
+import type { SignInOutcome } from '../../../src/services/pdfRecovery/library/types';
 
 const prefs = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('../../../src/utils/prefs', () => ({
@@ -33,7 +34,8 @@ function device() {
         clearContainer: clear, closeAllWindows: close, readDaily: () => null, publish: vi.fn(),
         config: () => settings.config, saveConfig: value => settings.saveLocal(value),
     } as LibraryAccessDeps, settings);
-    const signIn = vi.spyOn(library, 'signIn').mockResolvedValue('signed_in');
+    const signIn = vi.fn(async (): Promise<SignInOutcome> => 'signed_in');
+    vi.spyOn(library, 'signInHere').mockImplementation(async () => ({ outcome: await signIn(), window: null }));
     settings.start(library);
     return { receive, write, settings, library, signIn, clear, close, unsubscribe };
 }

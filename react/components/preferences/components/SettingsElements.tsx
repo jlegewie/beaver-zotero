@@ -25,6 +25,11 @@ export const DocLink: React.FC<{ path: string; children: React.ReactNode }> = ({
     <DocsLink path={path}>{children}</DocsLink>
 );
 
+/** Marks a section whose feature is still being tried out, beside its title. */
+export const ExperimentalBadge: React.FC = () => (
+    <span className="text-xs font-color-secondary px-15 py-05 rounded-md bg-quinary border-quinary" style={{ fontWeight: 400 }}>Experimental</span>
+);
+
 /**
  * Link to a page outside the Beaver documentation site.
  *

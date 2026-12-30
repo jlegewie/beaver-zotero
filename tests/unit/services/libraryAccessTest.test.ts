@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { testLibraryAccess } from '../../../src/services/pdfRecovery/libraryTest';
+import { reportFailedConnect, testLibraryAccess } from '../../../src/services/pdfRecovery/libraryTest';
 import { matchTestPaper, testCases, testTrace } from '../../../src/services/pdfRecovery/libraryTestReport';
 
 const mocks = vi.hoisted(() => ({
@@ -232,5 +232,43 @@ describe('prepared publisher test', () => {
         }
         expect(matchTestPaper(c, 'Retraction 10.2222/other\n' + c.title)).toBe('unverified');
         expect(matchTestPaper(c, c.title.replaceAll(' ', '\n'))).toBe('title');
+    });
+});
+
+describe('failed Connect report', () => {
+    const trials = [{ publisher: 'springer', outcome: 'refused', phase: 'idp', elapsed_ms: 2100, http_status: 400 },
+        { publisher: 'elsevier', outcome: 'closed', phase: 'before', elapsed_ms: 10, http_status: 0 }];
+    const failed = () => {
+        const { library, account } = setup();
+        return { account, library: Object.assign(library, { failedConnect: () => ({ outcome: 'refused', trials }) as any }) };
+    };
+
+    it('sends the outcome of each publisher and returns the reference', async () => {
+        const reference = await reportFailedConnect(failed().library as any);
+        expect(mocks.post).toHaveBeenCalledOnce();
+        const [url, body, opts] = mocks.post.mock.calls[0];
+        expect(url).toBe('/api/v1/account/library-connect-report');
+        expect(JSON.parse(JSON.stringify(body))).toEqual({
+            version: 1, run_id: expect.any(String), plugin_version: '0.33.0', zotero_major: expect.toSatisfy((v: unknown) => v === null || typeof v === 'number'),
+            platform: expect.any(String), method: 'saml', institution: 'Test University', outcome: 'refused',
+            trials: [trials[0], { publisher: 'elsevier', outcome: 'closed', phase: 'before', elapsed_ms: 10 }],
+        });
+        expect(body.run_id.slice(0, 8)).toBe(reference);
+        expect(opts).toMatchObject({ singleAttempt: true, expectedAccountId: 'qa', privateErrors: true });
+    });
+
+    it('gives no reference when Beaver did not accept it', async () => {
+        mocks.post.mockRejectedValue(new Error('404'));
+        expect(await reportFailedConnect(failed().library as any)).toBeNull();
+    });
+
+    it('sends nothing with the preference off or without a failed Connect', async () => {
+        const { library } = failed();
+        mocks.enabled = false;
+        await reportFailedConnect(library as any);
+        mocks.enabled = true;
+        library.failedConnect = () => null;
+        await reportFailedConnect(library as any);
+        expect(mocks.post).not.toHaveBeenCalled();
     });
 });

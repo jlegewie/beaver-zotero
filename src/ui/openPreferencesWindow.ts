@@ -13,8 +13,12 @@ export function openPreferencesWindow(tab?: PreferencePageTab, actionsFilter?: A
     BeaverUIFactory.openPreferencesWindow(tab, actionsFilter, actionId, window);
 }
 
-/** Open the same institution setup from a card or the PDF search window. */
-export function openLibrarySettings(owner?: Window): Window | undefined {
-    (Zotero as any).__beaverPreferencesFocus = 'library-link';
+/**
+ * Open the same institution setup from a card, the PDF search window or a
+ * release note. `fromChat`: the user came for a chat's missing PDFs, so the
+ * settings point back to it once the library is connected.
+ */
+export function openLibrarySettings(owner?: Window, fromChat = true): Window | undefined {
+    (Zotero as any).__beaverPreferencesFocus = fromChat ? 'library-link-from-chat' : 'library-link';
     return BeaverUIFactory.openPreferencesWindow('sync', undefined, undefined, owner);
 }

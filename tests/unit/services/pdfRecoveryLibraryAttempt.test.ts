@@ -1286,6 +1286,47 @@ describe('library attempt through a university sign-in (SAML)', () => {
         });
     });
 
+    describe('a publisher whose sign-in answers with a server error', () => {
+        const HAND_OFF = 'https://fsso.springer.com/saml/login?idp=x';
+        /** In the window for up to a minute: past every limit of the attempt's own, short of the window's five minutes. */
+        async function inWindow(last = page(HAND_OFF, 500), html = '<h1>Internal Server Error</h1>', link = options().url, gateway: any = OPENATHENS_GATEWAY) {
+            const waitMs = 60_000;
+            const browser = browserThrough([{ responses: [page(link, 302), last], html }]);
+            const started = clock;
+            const result = await runLibraryAttempt({ ...browser, attended: true } as any, {
+                ...options(), url: link, gateway, signal: { get aborted() { return clock - started >= waitMs; } },
+            });
+            return { result, waited: clock - started };
+        }
+
+        it.each([
+            ['OpenAthens', HAND_OFF, options().url, OPENATHENS_GATEWAY],
+            ['EZproxy', 'https://fsso-springer-com.ezproxy.lib.example.edu/saml/login?idp=x',
+                'https://login.ezproxy.lib.example.edu/login?url=https%3A%2F%2Flink.springer.com%2Fx', ezproxyGateway('login.ezproxy.lib.example.edu')],
+        ])('ends within seconds on an %s link, so the next paper gets its turn', async (_name, handOff, link, gateway) => {
+            const { result, waited } = await inWindow(page(handOff, 500), undefined, link, gateway);
+            expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'page_not_loaded', httpStatus: 500 });
+            expect(waited).toBeLessThan(10_000);
+        });
+
+        it('ends on an error without a page, once reading it had its time', async () => {
+            const { result, waited } = await inWindow(undefined, '');
+            expect(result).toMatchObject({ detail: 'page_not_loaded', httpStatus: 500 });
+            expect(waited).toBeLessThan(45_000);
+        });
+
+        it('keeps waiting while the error is a bot check the user can clear', async () => {
+            const { result, waited } = await inWindow(page(HAND_OFF, 503), '<script>window._cf_chl_opt={}</script>');
+            expect(result).toMatchObject({ reason: 'needs_check' });
+            expect(waited).toBeGreaterThanOrEqual(60_000);
+        });
+
+        it('keeps waiting on a hand-off that answered normally', async () => {
+            const { waited } = await inWindow(page(HAND_OFF, 200), '<p>Redirecting…</p>');
+            expect(waited).toBeGreaterThanOrEqual(60_000);
+        });
+    });
+
     it('loads the article after a sign-in that returns to the publisher\'s homepage', async () => {
         const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
         const browser = browserThrough([

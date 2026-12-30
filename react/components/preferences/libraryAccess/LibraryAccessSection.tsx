@@ -5,7 +5,7 @@ import { usePreference } from '../../../hooks/usePreference';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { AlertCircleIcon, ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from '@beaver/agent-ui/icons';
 import type { LibrarySettings } from '../../../../src/services/pdfRecovery/library/settings';
-import { getPref } from '../../../../src/utils/prefs';
+import { libraryReportsEnabled } from '../../../../src/services/pdfRecovery/libraryReportsEnabled';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
 import { pdfRequestLimitExplanation, type LibraryKind, type LibraryState, type SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
@@ -18,7 +18,7 @@ import {
 } from '../../../../src/services/pdfRecovery/library/lookup';
 import { useLibraryAccess } from '../../../host/zotero/components/pdfRecovery/useLibraryAccess';
 import { takeLibrarySettingsFocus } from '../../../host/zotero/components/pdfRecovery/libraryPrompt';
-import { ExternalLink, SectionDescription, SectionLabel } from '../components/SettingsElements';
+import { ExperimentalBadge, ExternalLink, SectionDescription, SectionLabel } from '../components/SettingsElements';
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup, { NAME_HINT } from './ManualLinkSetup';
@@ -39,11 +39,11 @@ const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'uncon
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Continue in the library window.',
     return_failed: "The publisher didn’t confirm your direct sign-in.",
-    // Connect opens Springer Nature's direct link; a federation hub can refuse publishers it hasn't connected.
-    refused: 'Your university’s sign-in doesn’t accept Springer Nature, where Beaver tests it. Try another access method.',
+    // A federation hub refused the first publisher, and the others Connect tried didn't work either.
+    refused: 'Direct sign-in didn’t work with the publishers Beaver tried. Try another access method.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
     publisher_down: 'Couldn’t test the connection because Springer Nature’s sign-in isn’t working right now. Your settings are saved. Try again later.',
-    // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
+    // A university sign-in's Connect opens publishers' direct links, which didn't go to the university.
     unconfirmed_saml: 'Direct sign-in didn’t open.',
     not_enabled: 'OpenAthens disabled this library link. Check with your library.',
     closed: 'The window closed before sign-in finished.',
@@ -76,6 +76,9 @@ const Attribution: React.FC<{ sources: InstitutionSource[] }> = ({ sources }) =>
 const VPN_TEXT = 'Connect to your university VPN before getting PDFs in chat. Beaver can’t turn it on or check its status.';
 const RETURN_TO_CHAT = 'Return to your chat to get the missing PDFs.';
 
+/** Reports are kept only in the backend's logs. Change this with the logs' retention. */
+const REPORT_RETENTION = 'The report is deleted after 30 days.';
+
 /**
  * The library that is set up: connected, saved but not signed in yet, or
  * reached through the university's VPN (`vpn`), which has nothing to connect.
@@ -88,7 +91,7 @@ const SavedLibrary: React.FC<{
     connected: boolean;
     unsupported: boolean;
     state: LibraryState;
-    fromCard: boolean;
+    fromChat: boolean;
     kind: LibraryKind | null;
     status: ConnectStatus;
     pending: boolean;
@@ -100,7 +103,7 @@ const SavedLibrary: React.FC<{
     onRemove(): void;
     onChange(): void;
 }> = ({
-    name, prefix, connected, unsupported, state, fromCard, kind, status, panel, changeLabel, pending,
+    name, prefix, connected, unsupported, state, fromChat, kind, status, panel, changeLabel, pending,
     onCancel, onConnect, onRemove, onConfirmRemove, onChange,
 }) => {
     const changing = panel === 'change';
@@ -116,7 +119,7 @@ const SavedLibrary: React.FC<{
         : vpn ? VPN_TEXT
         : status === 'unconfirmed' && kind === 'saml' ? CONNECT_TEXT.unconfirmed_saml
         : status !== 'idle' && status !== 'signed_in' ? CONNECT_TEXT[status]
-        : active && fromCard ? RETURN_TO_CHAT
+        : active && fromChat ? RETURN_TO_CHAT
         : !connected ? 'Sign in on this computer to access your library.'
         : connected && state === 'needs_sign_in' ? 'Return to your chat to sign in and get the missing PDFs.' : null;
     return (
@@ -194,7 +197,7 @@ const LibraryAccessSection: React.FC = () => {
     const library = useLibraryAccess();
     const editor = Zotero.Beaver.pdfRecovery?.library?.settings?.editor();
     const authorized = useAtomValue(hasAuthorizedAccessAtom);
-    const [showTest] = usePreference(() => getPref('libraryAccessTest') === true);
+    const [showTest] = usePreference(libraryReportsEnabled);
     useEffect(() => {
         if (canOpenCheckWindow()) void Zotero.Beaver.account?.refresh();
     }, []);
@@ -203,26 +206,25 @@ const LibraryAccessSection: React.FC = () => {
         <>
             {editor?.revision === undefined ? (
                 <div>
-                    <SectionLabel>University Library</SectionLabel>
+                    <LibraryLabel />
                     <SectionDescription>Library settings are unavailable. Check your connection and try again.</SectionDescription>
                     <Button variant="outline" onClick={() => void Zotero.Beaver.account?.refresh(true)}>Retry</Button>
                 </div>
-            ) : <LibraryEditor key={editor.generation} library={library} editor={editor} showTest={showTest} />}
-            {showTest && (
+            ) : <LibraryEditor key={editor.generation} library={library} editor={editor} />}
+            {/* Nothing before a library was tried: there is nothing to test or report yet. */}
+            {showTest && authorized && !library.connected && !library.activity && library.connectOutcome && <ConnectReport />}
+            {showTest && authorized && library.connected && (
                 <div className="library-access-test">
                     <strong>Test library access</strong>
                     <div>
-                        {!authorized ? 'Finish setting up your Beaver account to start. '
-                            : library.kind === 'vpn' ? 'Choose a library sign-in method above. VPN reminders cannot be tested. '
-                            : !library.connected && 'Connect your university library above to start. '}
-                        Beaver will try to download up to 20 papers from 11 publishers. Sign in if prompted.
-                        Nothing is added to Zotero.
+                        Help us support more universities. Beaver will try to download up to 20 papers from 11 publishers.
+                        Sign in if prompted. Nothing is added to Zotero.
                     </div>
                     <div>
                         The test sends Beaver a report linked to your account with your institution and download details.
-                        It excludes PDFs and sign-in information.
+                        It excludes PDFs and sign-in information. {REPORT_RETENTION}
                     </div>
-                    <Button variant="solid" disabled={!authorized || !library.connected || library.kind === 'vpn' || library.dailyLimitReached || editor?.revision === undefined
+                    <Button variant="solid" disabled={library.dailyLimitReached || editor?.revision === undefined
                         || editor.pending || !!library.activity}
                         onClick={() => Zotero.Beaver.pdfRecovery?.testLibraryAccess()}>
                         Test and send report
@@ -245,7 +247,40 @@ const LibraryAccessSection: React.FC = () => {
     );
 };
 
-const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor; showTest: boolean }> = ({ library, editor, showTest }) => {
+const LibraryLabel: React.FC = () => (
+    <SectionLabel><span className="display-flex flex-row items-center gap-2">University Library <ExperimentalBadge /></span></SectionLabel>
+);
+
+/** Offered in place of the library test, which needs a connected library, when Connect failed. */
+const ConnectReport: React.FC = () => {
+    const [state, setState] = useState<'idle' | 'sending' | 'failed' | { reference: string }>('idle');
+    const send = async () => {
+        setState('sending');
+        const reference = await Zotero.Beaver.pdfRecovery?.reportFailedConnect();
+        setState(reference ? { reference } : 'failed');
+    };
+    return (
+        <div className="library-access-test">
+            <strong>Couldn’t connect? Tell Beaver what happened</strong>
+            <div>
+                The report is linked to your account. It includes your institution, the sign-in method and where sign-in stopped.
+                It excludes passwords and web addresses. {REPORT_RETENTION}
+            </div>
+            {typeof state === 'object' ? (
+                <div role="status">Report sent. Thank you! Reference {state.reference}.</div>
+            ) : (
+                <>
+                    <Button variant="solid" disabled={state === 'sending'} onClick={() => void send()}>
+                        {state === 'sending' ? 'Sending…' : 'Send report'}
+                    </Button>
+                    {state === 'failed' && <div role="alert">Couldn’t send the report. Try again.</div>}
+                </>
+            )}
+        </div>
+    );
+};
+
+const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor }> = ({ library, editor }) => {
     const savedName = editor.unsupportedName ?? library.name;
     const saved = savedName !== null;
     const { prefix, generation, pending } = editor;
@@ -268,7 +303,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
     const comparing = changing && !!current && match?.kind === 'found' && match.choices.length > 1;
     const vpnName = vpnNameOverride ?? match?.name ?? library.name ?? query.trim();
     const invalidVpnName = !!vpnName.trim() && !libraryName(vpnName);
-    const [fromCard, setFromCard] = useState(false);
+    const [fromChat, setFromChat] = useState(false);
     const suggestions = useInstitutionSuggestions(!saved);
     const sectionRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -332,8 +367,9 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
         if (!win) return;
         const timers: number[] = [];
         const reveal = () => {
-            if (!sectionRef.current || !takeLibrarySettingsFocus()) return;
-            setFromCard(true);
+            const focus = sectionRef.current && takeLibrarySettingsFocus();
+            if (!focus) return;
+            setFromChat(focus.fromChat);
             if (inputRef.current && !inputRef.current.disabled) inputRef.current.focus();
             // The sections above it fill in as their data loads, pushing it
             // down: scroll to it again while they settle.
@@ -460,7 +496,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
 
     return (
         <div ref={sectionRef} onChangeCapture={() => setSaveError(null)} onClickCapture={() => setSaveError(null)}>
-            <SectionLabel>University Library</SectionLabel>
+            <LibraryLabel />
             <SectionDescription>
                 When Beaver can’t find a free PDF, it can check your institution’s subscriptions.
                 Your library settings sync across computers. Sign in separately on each computer.
@@ -480,7 +516,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
                         prefix={prefix}
                         connected={library.connected}
                         state={library.state}
-                        fromCard={fromCard && !showTest}
+                        fromChat={fromChat}
                         kind={library.kind}
                         status={shownStatus}
                         onConnect={reconnect}

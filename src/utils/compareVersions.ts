@@ -25,6 +25,11 @@ function parseVersion(version: string): ParsedVersion {
     };
 }
 
+/** Whether `version` is a beta release (`0.35.0-beta.1`). */
+export function isBetaVersion(version: string | undefined): boolean {
+    return /-beta\.\d+$/.test(version ?? '');
+}
+
 /**
  * Compare semantic version strings, including prerelease versions.
  */

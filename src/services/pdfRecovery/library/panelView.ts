@@ -142,7 +142,7 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
         case 'load_stalled':
             return `The link through ${library} never started loading.`;
         case 'page_not_loaded':
-            return "The article page couldn't be read.";
+            return 'The page failed to load.';
         case 'not_provided':
             return `${library} doesn't offer this publisher.`;
         case 'not_set_up':

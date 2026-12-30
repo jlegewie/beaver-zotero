@@ -210,7 +210,7 @@ describe('rowPdfView', () => {
         expect(label({ outcome: 'no_pdf', detail: 'check_on_pdf_link' })).toBe("Stopped at the publisher's check");
         expect(label({ outcome: 'sign_in_failed' })).toBe('The sign-in to Harvard Library went round in a loop');
         expect(label({ outcome: 'no_pdf', detail: 'load_stalled' })).toBe('The link through Harvard Library never started loading');
-        expect(label({ outcome: 'no_pdf', detail: 'page_not_loaded' })).toBe("The article page couldn't be read");
+        expect(label({ outcome: 'no_pdf', detail: 'page_not_loaded' })).toBe('The page failed to load');
         // An attempt that doesn't say why names the library.
         expect(label({ outcome: 'no_pdf' })).toBe("Couldn't get the PDF through Harvard Library");
     });

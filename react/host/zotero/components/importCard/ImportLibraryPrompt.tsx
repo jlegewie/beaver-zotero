@@ -19,7 +19,7 @@ export const ImportLibraryPrompt: React.FC<{
             {linkDisabled ? 'OpenAthens disabled this library link.'
                 : `Your university may have ${count === 1 ? 'this PDF' : 'these PDFs'}.`}
         </span>
-        <Button variant="outline" onClick={openLibrarySettings} className="flex-none whitespace-nowrap">
+        <Button variant="outline" onClick={() => openLibrarySettings(true)} className="flex-none whitespace-nowrap">
             {linkDisabled ? 'Library settings' : 'Connect library'}
         </Button>
         {!linkDisabled && <Tooltip content="Don't show again" singleLine openOnFocus>
