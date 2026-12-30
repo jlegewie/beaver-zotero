@@ -16,16 +16,23 @@
  * isolated. Nor is a row close beside the text that lines up with text elsewhere
  * in the document: the numbers of a reference list can stand wholly in a side
  * margin, but start where other text starts.
+ *
+ * Each row becomes an item, since heads and notices stand line over line. Only
+ * a line of running text that wraps into the row below shares its item: the
+ * last lines of a page, a caption or a footnote can stand apart from the text.
  */
 
 import type { MarginSettings, RawLine } from "@beaver/agent-core/extract/types";
+import { CJK_LETTERS } from "../features/text";
 import { rowPageLine } from "../LineDetector";
-import { joinItemLines } from "../ParagraphDetector";
+import { joinItemLines, type ParagraphDetectionSettings } from "../ParagraphDetector";
 import type { DraftItem, DraftPage } from "../pipeline/draftItems";
 import type { ItemPass } from "../pipeline/itemPasses";
 import {
     SET_APART_EMS,
     groupIntoRows,
+    isWordy,
+    rowText,
     unionOf,
     uprightSizeKey,
     type Box,
@@ -45,6 +52,8 @@ export interface IsolatedRow {
      * rows have a block of their own.
      */
     block: number;
+    /** The row above, of the same block, wraps into this one: both belong to one item. */
+    continues?: boolean;
     lines: StudyLine[];
     box: Box;
     em: number;
@@ -80,8 +89,23 @@ const ALIGN_EMS = 1;
 /** A row beside the text lines up with the document's text when lines on this many pages, and this share of them, do. */
 const ALIGN_PAGES = 2;
 const ALIGN_SHARE = 0.01;
+/** A line that wraps ends within this distance, in em, of where the next word would no longer fit. */
+const WRAP_SLACK_EMS = 0.75;
+/** A wrapped line starts at most this far left of the line above (a first-line indent)... */
+const WRAP_INDENT_EMS = 3;
+/** ...or this far right of it. */
+const WRAP_OUTDENT_EMS = 0.5;
+/** Pieces of a line of running text stand closer than this, in em. */
+const PIECE_GAP_EMS = 1.5;
+/** Lines of running text that end at one position make it an edge of a column. */
+const EDGE_LINES = 3;
 /** Rows of one block are set in sizes at most this far apart. */
 const BLOCK_SIZE_RATIO = 1.15;
+
+/** A word broken at the end of a line, and the start of its rest. */
+const BROKEN_WORD_RE = /\p{L}[-\u00AD\u2010]$/u;
+const LOWER_START_RE = /^\p{Ll}/u;
+const CJK_START_RE = new RegExp(`^[${CJK_LETTERS}]`, "u");
 
 const overlapsX = (a: Box, b: Box) => Math.min(a.r, b.r) > Math.max(a.l, b.l);
 const overlapsY = (a: Box, b: Box) => Math.min(a.b, b.b) > Math.max(a.t, b.t);
@@ -110,7 +134,7 @@ export function findIsolatedRows(study: MarginStudy, pageIndex: number, zone: Ma
     const taken = new Set([...top, ...bottom].flatMap((row) => row.lines));
     const beside = sideRows(study, page, taken.size > 0 ? kept.filter((line) => !taken.has(line)) : kept, sideways, area, zone);
     return {
-        rows: numberBlocks(page, [
+        rows: numberBlocks(page, rightEdges(page, area), [
             ...top.map((row) => ({ ...row, side: "top" as const })),
             ...bottom.map((row) => ({ ...row, side: "bottom" as const })),
             ...beside,
@@ -210,7 +234,47 @@ function linesUp(study: MarginStudy, page: StudiedPage, box: Box, side: "left" |
     return text.has(page.pageIndex) || text.size >= Math.max(ALIGN_PAGES, ALIGN_SHARE * study.pages.size, all.size - text.size);
 }
 
-function numberBlocks(page: StudiedPage, rows: Omit<IsolatedRow, "block">[]): IsolatedRow[] {
+/** Where the page's columns of text end on the right: the usual body area, and positions several lines of running text share. */
+function rightEdges(page: StudiedPage, area: Box | undefined): number[] {
+    const ends = new Map<number, number>();
+    for (const row of page.rows) {
+        for (const { upright } of row.lines) {
+            if (!isWordy(upright)) continue;
+            const at = Math.round(upright.bbox.r);
+            ends.set(at, (ends.get(at) ?? 0) + 1);
+        }
+    }
+    const edges = [...ends].filter(([, count]) => count >= EDGE_LINES).map(([at]) => at);
+    return area ? [...edges, area.r] : edges;
+}
+
+/**
+ * Whether the text of `upper` wraps into `lower`, the row at line spacing below
+ * it: a line of running text that breaks a word, or that ends at a column's
+ * edge because the first word below did not fit and stands over the start of
+ * the line below. A title in capitals doesn't wrap into text that isn't.
+ */
+function wrapsInto(upper: Omit<IsolatedRow, "block">, lower: Omit<IsolatedRow, "block">, edges: readonly number[]): boolean {
+    if (!upper.lines.some(({ upright }) => isWordy(upright))) return false;
+    const { em } = upper;
+    const inPieces = (row: Omit<IsolatedRow, "block">) =>
+        row.lines.some(({ upright: { bbox } }, i) => i > 0 && bbox.l - row.lines[i - 1].upright.bbox.r > PIECE_GAP_EMS * em);
+    if (inPieces(upper) || inPieces(lower)) return false;
+    const above = rowText(upper);
+    const words = rowText(lower);
+    if (BROKEN_WORD_RE.test(above) && LOWER_START_RE.test(words)) return true;
+    const isCapitals = (value: string) => value !== value.toLowerCase() && value === value.toUpperCase();
+    if (isCapitals(above) && words !== words.toUpperCase()) return false;
+    const indent = lower.box.l - upper.box.l;
+    if (indent < -WRAP_INDENT_EMS * em || indent > WRAP_OUTDENT_EMS * em) return false;
+    // Text without word spaces breaks after any letter.
+    const first = CJK_START_RE.test(words) ? 1 : words.search(/\s|$/u);
+    const width = (first / Math.max(words.length, 1)) * (lower.box.r - lower.box.l);
+    const slack = WRAP_SLACK_EMS * em;
+    return edges.some((edge) => upper.box.r <= edge + slack && upper.box.r + width >= edge - slack);
+}
+
+function numberBlocks(page: StudiedPage, edges: readonly number[], rows: Omit<IsolatedRow, "block">[]): IsolatedRow[] {
     let block = -1;
     let last: Omit<IsolatedRow, "block"> | undefined;
     return rows.map((row) => {
@@ -222,32 +286,46 @@ function numberBlocks(page: StudiedPage, rows: Omit<IsolatedRow, "block">[]): Is
             row.box.t - last.box.b < page.lineGap + SET_APART_EMS * Math.min(row.em, page.em) &&
             Math.max(row.em, last.em) <= BLOCK_SIZE_RATIO * Math.min(row.em, last.em);
         if (!follows) block++;
+        const upright = row.side === "top" || row.side === "bottom";
+        const continues = follows && upright && wrapsInto(last!, row, edges);
         last = row;
-        return { ...row, block };
+        return { ...row, block, ...(continues ? { continues } : {}) };
     });
 }
 
 /**
- * Adds a draft item per isolated row to the page: rows above the text first,
- * rows below it last, then rows beside it, which keep out of the text's order
- * until the item-type model has read them (`isolatedRowsPass`).
+ * Adds a draft item per isolated row to the page, or per run of rows that wrap
+ * into each other: rows above the text first, rows below it last, then rows
+ * beside it, which keep out of the text's order until the item-type model has
+ * read them (`isolatedRowsPass`).
  */
-export function addIsolatedItems(draft: DraftPage, rows: readonly IsolatedRow[], rotation: number): void {
+export function addIsolatedItems(draft: DraftPage, rows: readonly IsolatedRow[], rotation: number, settings: ParagraphDetectionSettings = {}): void {
     if (rows.length === 0) return;
     const columns = draft.columns ?? [];
-    const itemOf = (row: IsolatedRow): DraftItem => {
-        const line = rowPageLine(row.lines.map(({ upright }) => upright), rotation);
+    const itemOf = (group: readonly IsolatedRow[]): DraftItem => {
+        const [row] = group;
+        const lines = group.map(({ lines }) => rowPageLine(lines.map(({ upright }) => upright), rotation));
         return {
             kind: "text",
-            lines: [line],
-            roles: [null],
+            lines,
+            roles: lines.map(() => null),
             columnIndex: nearestColumn(row, columns),
-            bbox: line.bbox,
-            text: line.text,
+            bbox: lines.length > 1 ? { ...lines[0].bbox, ...unionOf(lines.map(({ bbox }) => bbox)) } : lines[0].bbox,
+            text: lines.length > 1 ? joinItemLines(lines, settings) : lines[0].text,
             isolated: { side: row.side, block: row.block },
         };
     };
-    const at = (side: IsolatedSide) => rows.filter((row) => row.side === side).map(itemOf);
+    const at = (side: IsolatedSide) => {
+        const groups: IsolatedRow[][] = [];
+        let last: IsolatedRow | undefined;
+        for (const row of rows) {
+            if (row.side !== side) continue;
+            if (row.continues && last?.block === row.block) groups[groups.length - 1].push(row);
+            else groups.push([row]);
+            last = row;
+        }
+        return groups.map(itemOf);
+    };
     draft.items = [...at("top"), ...draft.items, ...at("bottom"), ...at("left"), ...at("right")];
 }
 

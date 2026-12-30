@@ -188,7 +188,7 @@ export function groupIntoRows(lines: readonly StudyLine[]): StudyRow[] {
 }
 
 /** A line of running text rather than a label, a number or a head. */
-function isWordy(line: RawLine): boolean {
+export function isWordy(line: RawLine): boolean {
     const n = line.text.trim().length;
     return n >= WORDY_CHARS || (n >= WORDY_CJK_CHARS && CJK_RE.test(line.text));
 }

@@ -175,6 +175,34 @@ describe("isolated margin rows", () => {
     });
 });
 
+describe("isolated rows that wrap", () => {
+    /** The rows under a gap below the text of a page, whose usual body area ends above them. */
+    const below = (lines: readonly Placed[]) => {
+        const usual = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => page(i, prose(90, 40)));
+        return isolate([...usual, page(11, [...prose(90, 40), ...lines])], 11).rows.map((row) => [row.lines[0].source.text.split(" ")[0], row.continues ?? false]);
+    };
+    const full = (first: string, y: number, over: Partial<Placed> = {}): Placed => ({ text: `${first} ${PROSE}`, y, w: 440, ...over });
+
+    it("runs a line on that fills the column", () => {
+        expect(below([full("Opening", 700), full("middle", 714), { text: "closing words.", y: 728 }]))
+            .toEqual([["Opening", false], ["middle", true], ["closing", true]]);
+    });
+
+    it("runs a broken word on wherever its line ends", () => {
+        expect(below([{ text: "A caption that ends in a com-", y: 700, w: 200 }, { text: "pound word", x: 110, y: 714 }]))
+            .toEqual([["A", false], ["pound", true]]);
+    });
+
+    it.each<[string, Placed, Placed]>([
+        ["a line that ends short of the column", full("Short", 700, { w: 300 }), { text: "next words", y: 714 }],
+        ["a title in capitals", { text: "A TITLE THAT FILLS THE WHOLE COLUMN", y: 700, w: 440 }, { text: "Subtitle", y: 714 }],
+        ["a line that starts further in", full("Opening", 700), { text: "indented words", x: 140, y: 714 }],
+        ["a line under a gap", full("Opening", 700), { text: "another text", y: 726 }],
+    ])("keeps apart %s and the line below", (_, upper, lower) => {
+        expect(below([upper, lower]).map(([, continues]) => continues)).toEqual([false, false]);
+    });
+});
+
 describe("margin study", () => {
     it("finds the usual body area without heads and page numbers", () => {
         const pages = [0, 1, 2, 3].map((i) => page(i, [{ text: `Chapter ${i + 1}`, y: 60 }, ...prose(76, 40), { text: String(i + 9), y: 76 + 40 * 14 }]));
@@ -242,6 +270,18 @@ describe("isolated rows as draft items", () => {
         ]), 0);
         expect(run(page, { "A title over": "section_header", "two lines": "section_header", Another: "section_header" }))
             .toEqual(["section_header: A title over two lines", "section_header: Another", "text: body"]);
+    });
+
+    it("makes one item of rows that wrap into each other", () => {
+        const page = draft([item("body", 100)]);
+        const [first, second, third] = rows([
+            { side: "bottom", block: 0, line: { text: "A note on the com-", y: 740 } },
+            { side: "bottom", block: 0, line: { text: "pound of two", y: 754 } },
+            { side: "bottom", block: 0, line: { text: "Journal", y: 768 } },
+        ]);
+        addIsolatedItems(page, [first, { ...second, continues: true }, third], 0, { lineJoins: true });
+        expect(page.items.map((it) => [it.text, it.lines.length, it.roles.length])).toEqual([["body", 0, 0], ["A note on the compound of two", 2, 2], ["Journal", 1, 1]]);
+        expect(page.items[1].bbox).toMatchObject({ t: 740, b: 766 });
     });
 
     it("keeps furniture rows apart", () => {

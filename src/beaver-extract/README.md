@@ -332,7 +332,8 @@ no margin text (switch `isolatedMarginRows`):
 2. margins/isolatedRows.ts   Per page: rows in the margins, outside the body area,
                              with more than line spacing between them and the text.
                              They stay out of region and column detection and
-                             become draft items of their own. A row at line
+                             become draft items of their own; rows of running text
+                             that wrap into each other share one. A row at line
                              spacing to the text is never isolated.
 3. Item-type model           Reads the isolated rows like every other item.
 4. isolatedRows pass         Rows read as furniture stay out of the text as margin

@@ -16,9 +16,9 @@ import { lineFace, lineSize, visibleLength } from "../features/style";
 import type { ItemTypeClass } from "../itemTypes/model";
 import type { ItemTypeObserver } from "../itemTypes/pass";
 import type { Rect, StructuredExtractResult } from "../schema";
-import type { DraftItem } from "./draftItems";
+import type { DraftItem, DraftPage } from "./draftItems";
 import type { ItemPass } from "./itemPasses";
-import { pairDraftItems } from "./itemsExport";
+import { pairDraftItems, publicRect } from "./itemsExport";
 
 export const HIERARCHY_EXPORT_TASK = "hierarchy";
 export const HIERARCHY_EXPORT_FORMAT = "beaver-headings-v1";
@@ -40,6 +40,12 @@ export interface HierarchyExportHeading {
     page: number;
     bbox: Rect;
     column: number;
+    /**
+     * `bbox` widened to the left and right edge of the text column it stands
+     * in (on a page set sideways, along its lines), which tells a centered
+     * heading; null where no wider text shows the column.
+     */
+    column_bbox: Rect | null;
     /** Text without the "## " marker of the structured result. */
     text: string;
     /** Printed lines. */
@@ -101,12 +107,33 @@ function headingStyle(lines: readonly PageLine[]): HierarchyExportStyle {
     };
 }
 
+/** A block of text wider than the heading by this many points shows its column. */
+const COLUMN_MARGIN = 6;
+/** Column edges may cut this many points into a heading. */
+const COLUMN_SLACK = 2;
+
+/**
+ * The left and right edge of the column a heading stands in. A heading apart
+ * from the text is a block of its own, so the nearest block above or below that
+ * spans it shows the column then.
+ */
+function columnEdges({ bbox, columnIndex }: DraftItem, { columns = [] }: DraftPage): { l: number; r: number } | null {
+    const wider = columns.filter(
+        (block) => block.l <= bbox.l + COLUMN_SLACK && block.r >= bbox.r - COLUMN_SLACK && block.r - block.l >= bbox.r - bbox.l + COLUMN_MARGIN,
+    );
+    const own = columns[columnIndex];
+    if (wider.includes(own)) return own;
+    const distance = (block: { t: number; b: number }) => Math.max(block.t - bbox.b, bbox.t - block.b, 0);
+    return wider.length > 0 ? wider.reduce((best, block) => (distance(block) < distance(best) ? block : best)) : null;
+}
+
 /** Collects what the hierarchy export needs from the item passes of one run. */
 export class HierarchyExportCollector {
     private readonly probsByLine = new Map<PageLine, readonly number[]>();
     private classes: readonly ItemTypeClass[] = [];
     /** Per page: its items after every pass, without margin items. */
     private finalItems: DraftItem[][] = [];
+    private pages: DraftPage[] = [];
 
     /** Observer for the run's item-type pass. */
     readonly itemTypes: ItemTypeObserver = {
@@ -125,6 +152,7 @@ export class HierarchyExportCollector {
             {
                 name: "hierarchyExportItems",
                 run: (doc) => {
+                    this.pages = doc.pages;
                     this.finalItems = doc.pages.map((page) => page.items.filter((item) => item.kind !== "margin"));
                 },
             },
@@ -132,17 +160,19 @@ export class HierarchyExportCollector {
     }
 
     /** The export row of a finished run and its public projection, which assigns the ids. */
-    row(internal: InternalExtractionResult, projected: StructuredExtractResult): HierarchyExportRow {
+    row(internal: InternalExtractionResult, projected: StructuredExtractResult, bboxPrecision: number): HierarchyExportRow {
         const headings = projected.document.pages.flatMap((publicPage, k) => {
             const { published, draftOf } = pairDraftItems(internal.pages[k], publicPage, this.finalItems[k] ?? []);
             return publicPage.items.flatMap((item, j): HierarchyExportHeading[] => {
                 const draft = draftOf.get(published[j]);
                 if (item.kind !== "section_header" || !draft) return [];
+                const edges = columnEdges(draft, this.pages[k]);
                 return [{
                     id: item.id,
                     page: publicPage.index,
                     bbox: item.bbox,
                     column: published[j].columnIndex,
+                    column_bbox: edges && publicRect({ ...draft.bbox, l: edges.l, r: edges.r }, this.pages[k], bboxPrecision),
                     text: draft.text,
                     lines: draft.lines.length,
                     style: headingStyle(draft.lines),

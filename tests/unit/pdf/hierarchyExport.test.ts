@@ -41,6 +41,26 @@ describe("hierarchy export", () => {
         expect(third.probs!.indexOf(Math.max(...third.probs!))).toBe(row.classes.indexOf("heading"));
     }, 60_000);
 
+    it("gives a heading the edges of its column, when it is centered in one apart from the text too", async () => {
+        const prose = (x: number, y: number, k: number) => show(x, y, 10, `The ${WORDS[k % 10]} of the ${WORDS[(k * 3 + 1) % 10]} was compared here`);
+        const pdfData = buildPagesPdf(Array.from({ length: 3 }, (_, p) => {
+            const ops: string[] = [];
+            for (let i = 0; i < 40; i++) ops.push(prose(60, 700 - i * 12, i + p));
+            for (let i = 0; i < 18; i++) ops.push(prose(330, 700 - i * 12, i * 7 + p));
+            ops.push(show(395, 455, 14, "SUMMARY"));
+            for (let i = 0; i < 16; i++) ops.push(prose(330, 425 - i * 12, i * 9 + p));
+            return ops.join("\n");
+        }));
+        const { headings } = await hierarchyExport({ pdfData, schemaVersion: "6", bboxPrecision: 1 });
+        const found = headings.filter((heading) => heading.text === "SUMMARY");
+        expect(found).toHaveLength(3);
+        for (const { bbox, column_bbox: column } of found) {
+            expect(column![0]).toBeCloseTo(330, -1);
+            expect(column![2]).toBeGreaterThan(bbox[2] + 20);
+            expect([column![1], column![3]]).toEqual([bbox[1], bbox[3]]);
+        }
+    }, 60_000);
+
     it("needs a schema with the item-type model", async () => {
         await expect(hierarchyExport({ pdfData: headingsPdf(), schemaVersion: "4" })).rejects.toThrow(/no item-type model/);
     });

@@ -245,7 +245,7 @@ export function pairDraftItems(
 }
 
 /** A box of a draft page in the page's public frame. */
-function publicRect(bbox: DraftItem["bbox"], { frame }: DraftPage, bboxPrecision: number): Rect {
+export function publicRect(bbox: DraftItem["bbox"], { frame }: DraftPage, bboxPrecision: number): Rect {
     const turned = frame && frame.rotation !== 0
         ? inverseRotateBBox(bbox, frame.rotation, frame.sourceWidth, frame.sourceHeight)
         : bbox;

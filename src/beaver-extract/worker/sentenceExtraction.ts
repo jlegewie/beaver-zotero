@@ -213,7 +213,9 @@ export function detectPageParagraphs(args: PageSentenceArgs): PageParagraphs {
     const filteredParagraphsMs = performance.now() - tFiltered;
     const draft = draftPageFromParagraphs(filteredResult.paragraphResult);
     draft.columns = filteredResult.columnResult.columns.map((col) => bboxFromXYWH(col.x, col.y, col.w, col.h, "top-left"));
-    if (isolatedRows) addIsolatedItems(draft, isolatedRows, filteredResult.pageRotation);
+    if (isolatedRows) {
+        addIsolatedItems(draft, isolatedRows, filteredResult.pageRotation, { ...args.paragraphSettings, lineJoinVocabulary: args.compoundVocabulary });
+    }
     return { detailed, filteredResult, draft, detailedWalkMs, fontBridgeMs, filteredParagraphsMs };
 }
 
