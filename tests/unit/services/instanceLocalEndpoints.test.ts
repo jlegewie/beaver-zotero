@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     connect: vi.fn(async () => {}), close: vi.fn(), httpRelease: vi.fn(), mcpRelease: vi.fn(),
-    http: vi.fn(), mcp: vi.fn(), wakeRelease: vi.fn(),
+    http: vi.fn(), mcp: vi.fn(), publish: vi.fn(async () => {}), wakeRelease: vi.fn(),
 }));
 vi.mock('@beaver/agent-core/transport/providerConnection', () => ({ ProviderConnection: class {
     connect = mocks.connect; close = mocks.close;
@@ -10,6 +10,7 @@ vi.mock('../../../src/services/zoteroDataProvider', () => ({ createZoteroDataPro
 vi.mock('../../../src/services/localEndpoints/operation', () => ({ captureInstanceOperation: vi.fn() }));
 vi.mock('../../../src/services/localEndpoints/http', () => ({ registerEndpoints: mocks.http }));
 vi.mock('../../../src/services/localEndpoints/mcp', () => ({ registerMcpServer: mocks.mcp }));
+vi.mock('../../../src/services/localEndpoints/mcp/bridge', () => ({ publishBridge: mocks.publish }));
 const prefs: Record<string, boolean> = {};
 vi.mock('../../../src/utils/prefs', () => ({ getPref: (key: string) => prefs[key] }));
 import { InstanceLocalEndpoints } from '../../../src/services/instanceLocalEndpoints';
@@ -67,6 +68,7 @@ describe('instance local ingress', () => {
     it('preserves production/staging and MCP preference gates', () => {
         vi.stubEnv('NODE_ENV', 'production'); prefs.mcpServerEnabled = false;
         const f = fixture(); expect(mocks.http).not.toHaveBeenCalled(); expect(mocks.mcp).not.toHaveBeenCalled();
+        expect(mocks.publish).toHaveBeenCalledExactlyOnceWith(null, []);
         vi.stubEnv('BUILD_ENV', 'staging'); f.pref(); expect(mocks.http).toHaveBeenCalledTimes(1);
         prefs.mcpServerEnabled = true; prefs.mcpCreateNoteToolEnabled = true; f.pref();
         expect(mocks.mcp).toHaveBeenCalledWith(true);

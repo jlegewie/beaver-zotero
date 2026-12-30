@@ -369,7 +369,7 @@ describe('MCPService', () => {
                 id: 1,
             });
 
-            expect(res.body.error.code).toBe(-32603);
+            expect(res.body.error.code).toBe(-32602);
             expect(res.body.error.message).toContain('Missing tool name');
         });
 
@@ -381,8 +381,8 @@ describe('MCPService', () => {
                 id: 1,
             });
 
-            expect(res.body.error.code).toBe(-32603);
-            expect(res.body.error.message).toContain('Unknown tool: nonexistent');
+            expect(res.body.error.code).toBe(-32602);
+            expect(res.body.error.message).toContain('Unknown tool');
         });
 
         it('wraps string result in MCP content array', async () => {
@@ -481,9 +481,7 @@ describe('MCPService', () => {
                 id: 1,
             });
 
-            // Auth failure returns MCP-level error, not JSON-RPC error
-            expect(res.body.result.isError).toBe(true);
-            expect(res.body.result.content[0].text).toContain('not logged into Beaver');
+            expect(res.body.error).toMatchObject({ code: -33001, message: expect.stringContaining('Signed out') });
         });
 
         it('allows tools/call when auth check returns true', async () => {
@@ -552,7 +550,7 @@ describe('MCPService', () => {
                 id: 1,
             });
 
-            expect(res.body.error.code).toBe(-32603);
+            expect(res.body.error.code).toBe(-32601);
             expect(res.body.error.message).toContain('Method not found');
         });
     });
@@ -696,5 +694,88 @@ describe('MCP instance endpoint ownership', () => {
                 zotero.Server = server;
             }
         });
+    });
+});
+
+describe('MCP versions', () => {
+    it.each(['2024-11-05', '2025-06-18', '2025-11-25', 'future'])('negotiates %s', async protocolVersion => {
+        const { body } = await rpc(new MCPService(), { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion } });
+        expect(body.result.protocolVersion).toBe(protocolVersion === 'future' ? '2025-11-25' : protocolVersion);
+        expect(body.result.instructions.length).toBeLessThan(4096);
+        expect(body.result.instructions).toMatch(/collections and tags/);
+    });
+
+    it('offers the compatible handshake to March 2025 clients', async () => {
+        const request = makeRequest({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+        request.headers.set('MCP-Protocol-Version', '2025-03-26');
+        const { body } = await send(request);
+        expect(body.result.protocolVersion).toBe('2024-11-05');
+    });
+
+    const prefix = 'io.modelcontextprotocol/';
+    function modern(method: string, version = '2026-07-28') {
+        const request = makeRequest({ jsonrpc: '2.0', method, id: 0, params: {
+            _meta: { [prefix + 'protocolVersion']: version, [prefix + 'clientCapabilities']: {} },
+        } });
+        request.headers = { 'mcp-method': method, 'mcp-protocol-version': version };
+        return request;
+    }
+    async function send(request: any, service = new MCPService()) {
+        return parseResponse(await (service as any).handleRequest(request));
+    }
+    it('discovers and lists without initialization or client identification', async () => {
+        for (const method of ['server/discover', 'tools/list']) {
+            const { body } = await send(modern(method));
+            expect(body.result).toMatchObject({ resultType: 'complete', ttlMs: 0, cacheScope: 'private' });
+            if (method === 'server/discover') expect(body.result.supportedVersions).toContain('2026-07-28');
+        }
+        expect(await send(modern('no/such'))).toMatchObject({ status: 404, body: { error: { code: -32601 } } });
+        expect(await send(modern('ping', 'future'))).toMatchObject({ status: 400, body: { error: { code: -32022, data: { requested: 'future' } } } });
+    });
+    it('checks mirrored headers and required body metadata before dispatch', async () => {
+        const request = modern('tools/call');
+        request.data.params.name = 'test';
+        const handler = vi.fn(async () => ({ title: '', pages: [], count: 0, more: false, author: null }));
+        const service = new MCPService();
+        service.registerTool('test', { name: 'test', description: '', inputSchema: {} }, handler);
+        for (const key of ['mcp-name', 'mcp-method', 'mcp-protocol-version']) {
+            request.headers['mcp-name'] = 'test';
+            const value = request.headers[key];
+            delete request.headers[key];
+            expect(await send(request, service)).toMatchObject({ status: 400, body: { error: { code: -32020 } } });
+            request.headers[key] = 'wrong';
+            expect((await send(request, service)).body.error.code).toBe(-32020);
+            request.headers[key] = value;
+        }
+        delete request.data.params._meta[prefix + 'clientCapabilities'];
+        expect((await send(request, service)).body.error.code).toBe(-32602);
+        expect(handler).not.toHaveBeenCalled();
+        request.data.params._meta[prefix + 'clientCapabilities'] = {};
+        request.headers['MCP-NAME'] = '=?base64?dGVzdA==?=';
+        delete request.headers['mcp-name'];
+        const result = (await send(request, service)).body.result;
+        expect(result.resultType).toBe('complete');
+        expect(result.content[0].text).toBe('{"pages":[],"count":0,"more":false}');
+    });
+    it('preserves coded errors and limits counters to known labels', async () => {
+        const service = new MCPService();
+        const prefs = { get: vi.fn(() => 2), set: vi.fn() };
+        const previous = Zotero.Prefs;
+        try {
+            (Zotero as any).Prefs = prefs;
+            service.registerTool('test', { name: 'test', description: '', inputSchema: {} }, async () => {
+                throw Object.assign(new Error('failure'), { code: -32010 });
+            });
+            const request = modern('tools/call');
+            request.headers['mcp-name'] = request.data.params.name = 'test';
+            request.data.params._meta[prefix + 'clientInfo'] = { name: 'Cursor', version: '1' };
+            expect((await send(request, service)).body.error.code).toBe(-32010);
+            expect(prefs.set).toHaveBeenCalledWith('beaver.mcpUsage.test.cursor.error', 3);
+            request.headers['mcp-name'] = request.data.params.name = 'u-PRIVATE1';
+            request.data.params._meta[prefix + 'clientInfo'].name = 'u-PRIVATE2';
+            await send(request, service);
+            expect(prefs.set).toHaveBeenCalledWith('beaver.mcpUsage.unknown.unknown.invalid', 3);
+            expect(JSON.stringify(prefs.set.mock.calls)).not.toContain('PRIVATE');
+        } finally { (Zotero as any).Prefs = previous; }
     });
 });

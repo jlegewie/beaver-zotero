@@ -142,6 +142,7 @@ export interface LastRunSummary {
     id: string;
     threadId: string | null;
     status: AgentRunStatus;
+    /** The question that started this answer, including after a resume or approval. */
     origin: PromptOrigin | undefined;
     totalUsage: RunUsage | undefined;
 }
@@ -159,7 +160,9 @@ export const lastRunSummaryAtom = atom((get) => {
         id: run.id,
         threadId: run.thread_id,
         status: run.status,
-        origin: run.user_prompt?.origin,
+        origin: run.user_prompt?.origin ?? (run.user_prompt?.resumes_run_id
+            ? get(resumeChainAtom(run.id))[0]?.user_prompt?.origin
+            : undefined),
         totalUsage: run.total_usage,
     };
 

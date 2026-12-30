@@ -1,8 +1,10 @@
 import { atom } from 'jotai';
+import { runsCountAtom } from '@beaver/agent-core/run-state/atoms';
 import { accountService } from '@beaver/agent-core/transport/clients/accountService';
-import { allLibrariesExcludedAtom, profileWithPlanAtom, isDeviceAuthorizedAtom } from './profile';
-import { hasOpenFeatureTasks } from '../utils/featureCredits';
-import { logger } from '@beaver/agent-core/platform/logger';
+import { getPref, setPref } from '../../src/utils/prefs';
+import { userIdAtom } from './auth';
+import { preferencesRevisionAtom } from './preferences';
+import { profileWithPlanAtom, isDeviceAuthorizedAtom } from './profile';
 
 /**
  * Session-only preview of the "Where should we start?" first-run page (Dev
@@ -12,39 +14,37 @@ import { logger } from '@beaver/agent-core/platform/logger';
 export const firstRunPreviewAtom = atom(false);
 
 /**
- * Session-only set of run ids whose NextStepsPanel the user has dismissed.
+ * Session-only set of run ids whose suggestions the user has closed, used or
+ * typed past.
  */
 export const firstRunNextStepsDismissedAtom = atom<Set<string>>(new Set<string>());
 
-/** A Free user, device authorized, who never completed first run on this account. */
-const isFirstRunPendingAtom = atom((get) => {
+/**
+ * Whether the account has seen the home screen on this device, or closed the
+ * hint on how to open it. Writing marks it seen.
+ */
+export const homeSeenAtom = atom(
+    (get) => {
+        get(preferencesRevisionAtom);
+        const userId = get(userIdAtom);
+        return !!userId && getPref('homeSeenBy') === userId;
+    },
+    (get) => {
+        const userId = get(userIdAtom);
+        if (userId && getPref('homeSeenBy') !== userId) setPref('homeSeenBy', userId);
+    },
+);
+
+/** Show onboarding in an empty chat or on explicit preview. A reader or quick prompt can start a chat directly. */
+export const isFirstRunVisibleAtom = atom((get) => {
+    if (get(firstRunPreviewAtom)) return true;
     const profile = get(profileWithPlanAtom);
     return (
         !!profile?.has_authorized_free_access &&
         get(isDeviceAuthorizedAtom) &&
-        !profile?.first_run_completed_at
+        !profile?.first_run_completed_at &&
+        get(runsCountAtom) === 0
     );
-});
-
-/**
- * First run for an account that can earn feature credits: the home screen
- * with the reward line and the rewards on the action buttons. It ends on the user's first choice there (see
- * `completeCreditsFirstRunAtom`). Every other account gets the first-run page.
- */
-export const isCreditsFirstRunAtom = atom((get) =>
-    get(isFirstRunPendingAtom)
-    && !get(allLibrariesExcludedAtom)
-    && hasOpenFeatureTasks(get(profileWithPlanAtom)?.feature_credits),
-);
-
-/**
- * Single source of truth for "should the first-run page be the visible page":
- * "Where should we start?", for accounts in first run that cannot earn
- * feature credits, or as a Dev Tools preview.
- */
-export const isFirstRunVisibleAtom = atom((get) => {
-    if (get(firstRunPreviewAtom)) return true;
-    return get(isFirstRunPendingAtom) && !get(isCreditsFirstRunAtom);
 });
 
 /** Completion in flight in this window, so a second choice cannot overwrite the first. */
@@ -67,25 +67,6 @@ export const markFirstRunCompleteAtom = atom(
             await completing;
         } finally {
             completing = null;
-        }
-    },
-);
-
-/**
- * End a feature-credits first run with the user's first choice: a task key
- * (they picked a task), `chat` (they sent a message of their own) or
- * `dismiss` (they closed the reward line). Recorded as `feature_credits_<choice>`.
- * Does nothing outside that first run. Never throws: a
- * failed request leaves first run open, and the next choice records it.
- */
-export const completeCreditsFirstRunAtom = atom(
-    null,
-    async (get, set, choice: string) => {
-        if (!get(isCreditsFirstRunAtom)) return;
-        try {
-            await set(markFirstRunCompleteAtom, `feature_credits_${choice}`);
-        } catch (error) {
-            logger(`completeCreditsFirstRun: failed to record ${choice}: ${error}`, 1);
         }
     },
 );

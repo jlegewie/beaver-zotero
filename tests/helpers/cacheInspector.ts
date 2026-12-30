@@ -709,7 +709,14 @@ export interface McpToolError {
     isError: true;
 }
 
-export type ReadAttachmentResult = string | McpToolError;
+export type ReadAttachmentResult = string | McpToolError | {
+    attachment_id: string;
+    total_lines: number;
+    start_line: number;
+    end_line: number;
+    next_line?: number;
+    content: string;
+};
 
 /** Returns true when a `read_attachment` result is an MCP error object. */
 export function isMcpToolError(result: ReadAttachmentResult): result is McpToolError {
@@ -724,6 +731,8 @@ export async function readAttachment(body: {
     attachment_id: string;
     start_page?: number;
     end_page?: number;
+    start_line?: number;
+    end_line?: number;
 }): Promise<ReadAttachmentResult> {
     const res = await post<{ result: ReadAttachmentResult; error?: string }>(
         '/beaver/test/read-attachment',

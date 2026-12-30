@@ -14,7 +14,7 @@ import { isFirstRunVisibleAtom } from './firstRun';
  * Suppressed without setting the pref while: (1) a first-run page is visible, or
  * (2) the active thread is a first-run thread (any run carries a first-run
  * origin — `first_run_card` or `first_run_followup`). Avoids overlapping the
- * citation popup with the NextStepsPanel / BackToSuggestions panels.
+ * citation popup with the first-run guidance.
  *
  * Zotero-only onboarding UI: set it alongside `processCitationsAtom` wherever
  * citations enter or leave the thread state. Keeping it out of the shared

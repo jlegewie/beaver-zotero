@@ -106,6 +106,10 @@ export type PromptOrigin =
         topic_label?: string | null;
     }
     | {
+        kind: 'home_action';
+        action_id: string;
+    }
+    | {
         /** The reader's "Explain" command, sent with its built-in prompt. */
         kind: 'reader_explain';
     };
@@ -196,8 +200,8 @@ export interface BeaverAgentPrompt {
     /** Whether an action message includes non-whitespace text outside its pills, when known. */
     has_user_text?: boolean;
     /**
-     * The feature-credit task this message was started for, from the task's
-     * setup card. Stored with the run, so a retry sends it again; the server
+     * The feature-credit task this message was started for, from setup or onboarding.
+     * Stored with the run so a retry sends it again. The server
      * grants the task's credits once, and only when `actions` include the
      * task's own action.
      */

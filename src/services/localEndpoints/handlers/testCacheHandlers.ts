@@ -193,8 +193,7 @@ export async function handleTestCacheStatsHttpRequest(request: any) {
  * validation, the `zotero_document_request` round-trip, and page-window
  * slicing — so tests can assert on it without a live MCP client.
  *
- * Returns the tool's raw result: a plain string on success, or an MCP
- * error object (`{ content, isError: true }`) on failure.
+ * Returns page text, a structured line range for text files, or an MCP error.
  */
 export async function handleTestReadAttachmentHttpRequest(request: any) {
     const { handleReadAttachment } = await import('../mcp');

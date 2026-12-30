@@ -323,7 +323,6 @@ export class AccountService extends ApiService {
      * page. Backend treats already-stamped as a no-op.
      *
      * @param completionKind what the user chose, e.g. `where_to_start_tidy_up`
-     *     or `feature_credits_skip`
      */
     async completeFirstRun(completionKind?: string): Promise<{ message: string }> {
         return this.post<{ message: string }>('/api/v1/account/first-run/complete', {

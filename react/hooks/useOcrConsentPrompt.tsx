@@ -1,14 +1,13 @@
 import React, { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { creditPlanAtom, ocrConsentAtom, ocrMaxPagesAtom, ocrOnReadStateAtom } from '../atoms/profile';
-import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../atoms/ui';
-import { floatingPopupMessagesAtom } from '../atoms/floatingPopup';
+import {
+    isBeaverWindowOpenAtom, isSidebarVisibleAtom, OCR_CONSENT_POPUP_ID, popupMessagesAtom, releaseNoteShowingAtom,
+} from '../atoms/ui';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import OcrConsentContent from '../components/ui/popup/OcrConsentContent';
 import { ocrConsentRequestedAtom } from '../atoms/scanOcrNotice';
 import { ocrConsentCardTitle } from '../components/cloudFeatures/cloudFeatures';
-
-export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
 
 /**
  * Ask for the OCR upload consent in the Beaver panel, once per session, when
@@ -33,14 +32,10 @@ export function useOcrConsentPrompt(): void {
     const requested = useAtomValue(ocrConsentRequestedAtom);
     const setRequested = useSetAtom(ocrConsentRequestedAtom);
     const creditPlan = useAtomValue(creditPlanAtom).plan;
-    const panelMessages = useAtomValue(popupMessagesAtom);
-    const floatingMessages = useAtomValue(floatingPopupMessagesAtom);
+    const releaseNoteShowing = useAtomValue(releaseNoteShowingAtom);
+    const queued = useAtomValue(popupMessagesAtom).some(message => message.id === OCR_CONSENT_POPUP_ID);
     const addPopup = useSetAtom(addPopupMessageAtom);
     const removePopup = useSetAtom(removePopupMessageAtom);
-
-    const releaseNoteShowing = panelMessages.some((message) => message.type === 'version_update')
-        || floatingMessages.some((message) => message.type === 'version_update');
-    const shown = panelMessages.some((message) => message.id === OCR_CONSENT_POPUP_ID);
 
     useEffect(() => {
         if (state !== 'needs_consent') {
@@ -52,7 +47,7 @@ export function useOcrConsentPrompt(): void {
             removePopup(OCR_CONSENT_POPUP_ID);
             return;
         }
-        if (shown) return;
+        if (queued) return;
         if (!requested) {
             if (!panelVisible || releaseNoteShowing) return;
             if (!Zotero.Beaver.background?.claimNotification(OCR_CONSENT_POPUP_ID)) return;
@@ -66,5 +61,5 @@ export function useOcrConsentPrompt(): void {
             cancelable: false,
             customContent: <OcrConsentContent title={title} maxPages={maxPages} />,
         });
-    }, [addPopup, removePopup, setRequested, state, consent, requested, maxPages, creditPlan, shown, panelVisible, releaseNoteShowing]);
+    }, [addPopup, removePopup, setRequested, state, consent, requested, maxPages, creditPlan, queued, panelVisible, releaseNoteShowing]);
 }

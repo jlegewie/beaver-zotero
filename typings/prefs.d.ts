@@ -45,6 +45,7 @@ declare namespace _ZoteroTypes {
       "showActionsTray": boolean;
       "homeActions": string;
       "featureCreditsCardDismissed": boolean;
+      "homeSeenBy": string;
       "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;

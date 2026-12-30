@@ -1,7 +1,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /** Register an instance-owned route and revoke retained or in-flight invocations on release. */
-export function registerEndpoint(path: string, endpoint: any): () => void {
+export function registerEndpoint(path: string, endpoint: any, options: { finishInFlight?: boolean } = {}): () => void {
     let active = true;
     const unavailable = (): [number, string, string] => [503, 'application/json', JSON.stringify({ error_code: 'endpoint_unavailable' })];
     const Registered = function (this: any) {} as any;
@@ -9,7 +9,7 @@ export function registerEndpoint(path: string, endpoint: any): () => void {
     Registered.prototype.init = async function (request: any) {
         if (!active) return unavailable();
         const result = await endpoint.prototype.init.call(this, request);
-        return active ? result : unavailable();
+        return active || options.finishInFlight ? result : unavailable();
     };
     Zotero.Server.Endpoints[path] = Registered;
     return () => {

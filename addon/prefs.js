@@ -79,6 +79,9 @@ pref("showActionsTray", true);
 pref("homeActions", "");
 // Whether the free-credit rewards on the home screen's action buttons were dismissed.
 pref("featureCreditsCardDismissed", false);
+// The user id of the account that has seen the home screen on this device: it
+// needs no hint on how to get there.
+pref("homeSeenBy", "");
 // The plan-ending home card dismissed on this device, as "<user id>:<plan end, ms since epoch>".
 pref("planEndingNoticeDismissed", "");
 // Width of the sidebar in a main window, in CSS pixels; 0 until it is first shown.

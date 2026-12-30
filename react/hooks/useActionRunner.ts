@@ -20,7 +20,7 @@ import { bindingStaging, type ActionBinding } from '../utils/actionVisibility';
  * the next message would not get is not staged; a popup says why. `isBusy` is
  * true while a run is streaming or pending.
  */
-export function useActionRunner({ replaceStaged = false }: { replaceStaged?: boolean } = {}) {
+export function useActionRunner({ replaceStaged = false, fromHome = false }: { replaceStaged?: boolean; fromHome?: boolean } = {}) {
     const isStreaming = useAtomValue(isStreamingAtom);
     const isPending = useAtomValue(isWSChatPendingAtom);
     const stageActionPill = useSetAtom(stageActionPillAtom);
@@ -38,8 +38,9 @@ export function useActionRunner({ replaceStaged = false }: { replaceStaged?: boo
             ...bindingStaging(binding),
             targetWindow: sourceWindow ?? undefined,
             replaceStaged,
+            fromHome,
         });
-    }, [allowActionStart, isBusy, replaceStaged, stageActionPill]);
+    }, [allowActionStart, fromHome, isBusy, replaceStaged, stageActionPill]);
 
     return { runAction, isBusy };
 }

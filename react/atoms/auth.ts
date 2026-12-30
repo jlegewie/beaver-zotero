@@ -3,7 +3,6 @@ import { selectAtom } from 'jotai/utils';
 import { Session } from '@supabase/supabase-js';
 import { credentials } from '@beaver/agent-core/transport/credentials';
 import { isProfileLoadedAtom, profileWithPlanAtom } from './profile';
-import { whereToStartVisibleAtom } from './whereToStart';
 import { getPref, setPref } from '../../src/utils/prefs';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { SessionRestoreState } from '../../src/services/instanceAccount';

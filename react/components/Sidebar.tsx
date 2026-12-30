@@ -45,7 +45,6 @@ import { isMigratingDataAtom } from '../atoms/profile';
 import UpdateRequiredPage from './pages/UpdateRequiredPage';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import WhereToStartPage from './pages/WhereToStartPage';
-import { whereToStartVisibleAtom } from '../atoms/whereToStart';
 import ScreenReaderRunAnnouncer from './agentRuns/ScreenReaderRunAnnouncer';
 import { FindQueryProvider } from '@beaver/agent-ui/chat/findContext';
 import { FindInChatControlsProvider, useFindInChat } from '../hooks/useFindInChat';
@@ -224,7 +223,6 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
     const creditInfoWarning = allWarnings.findLast((w) => w.type === 'credit_info');
     const pastDueNotice = useAtomValue(paymentPastDueNoticeAtom);
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
-    const isWhereToStartVisible = useAtomValue(whereToStartVisibleAtom);
 
     // Composer takeover: while the run blocks on a batch approval, a question
     // or a credit confirmation, that panel replaces the composer entirely (the
@@ -373,25 +371,10 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
         );
     }
 
-    {/* First-run page (see isFirstRunVisibleAtom in firstRun.ts): a Dev Tools
-        preview, or a Free user in first run who cannot earn feature credits.
-        An account that can starts on the home screen with the task list. */}
     if (isFirstRunVisible) {
         return (
             <SidebarShell isWindow={isWindow}>
                 <ScreenReaderRunAnnouncer inputRef={inputRef} surface={isWindow ? 'window' : 'sidebar'} />
-                {header}
-                <WhereToStartPage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* "Where should we start?" launcher shown outside the first-run gate:
-        reopened via "Back to starting points" after a launcher follow-up. */}
-    if (isWhereToStartVisible) {
-        return (
-            <SidebarShell isWindow={isWindow}>
                 {header}
                 <WhereToStartPage />
                 <DialogContainer />
@@ -494,7 +477,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                                 />
                             ) : (
                                 <DragDropWrapper>
-                                    <InputArea inputRef={inputRef} placeholder={inputPlaceholder} />
+                                    <InputArea inputRef={inputRef} placeholder={inputPlaceholder} isWindow={isWindow} />
                                 </DragDropWrapper>
                             )}
                         </div>

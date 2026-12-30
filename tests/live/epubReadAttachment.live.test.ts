@@ -8,8 +8,7 @@
  *   - page-window slicing via `start_page`/`end_page` (1-based ordinals)
  *   - markdown rendering: section headers become `#` heading lines
  *   - out-of-range start page → MCP error naming the extracted page count
- *   - text attachments (content_kind `text`) are rejected as an unsupported
- *     document format
+ *   - text attachments return line ranges and a continuation cursor
  *
  * PDF behavior of the same tool is covered in `documentCache.live.test.ts`.
  *
@@ -20,7 +19,7 @@
  *
  * Run with: `npm run test:live -- epubReadAttachment`
  */
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { assert, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import {
@@ -49,7 +48,7 @@ function expectText(result: ReadAttachmentResult): string {
     if (isMcpToolError(result)) {
         throw new Error(`Expected success, got MCP error: ${result.content[0]?.text}`);
     }
-    expect(typeof result).toBe('string');
+    assert.isString(result);
     return result;
 }
 
@@ -145,12 +144,16 @@ describe('MCP read_attachment over an EPUB', () => {
         expect(message).toContain(`attachment has ${pageCount} pages`);
     }, EXTRACT_TIMEOUT);
 
-    it('rejects a text attachment as an unsupported document format', async () => {
+    it('returns the requested text line and the next line to read', async () => {
         const result = await readAttachment({
             attachment_id: attachmentId(TEXT_ATTACHMENT),
+            start_line: 1,
+            end_line: 1,
         });
-        expect(expectErrorMessage(result)).toBe(
-            'Attachment read returned an unsupported document format.',
-        );
+        expect(result).toMatchObject({
+            attachment_id: `u-${TEXT_ATTACHMENT.zotero_key}`,
+            start_line: 1, end_line: 1, next_line: 2,
+            content: expect.stringMatching(/^[^\n]*$/),
+        });
     }, EXTRACT_TIMEOUT);
 });

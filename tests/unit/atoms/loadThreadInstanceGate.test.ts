@@ -60,6 +60,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
             set(currentMessagePillsAtom, []);
             set(composerResetTokenAtom, get(composerResetTokenAtom) + 1);
         }),
+        currentMessageQuotesAtom: atom<unknown[]>([]),
         currentMessageCollectionsAtom: atom<unknown[]>([]),
         currentMessageViewsAtom: atom<unknown[]>([]),
         currentMessageExternalFilesAtom: atom<unknown[]>([]),
@@ -72,6 +73,8 @@ vi.mock('../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
     return {
         isLibraryTabAtom: atom(true),
+        isThreadListViewAtom: atom(false),
+        popupMessagesAtom: atom<unknown[]>([]),
         isSidebarVisibleAtom: atom(false),
         isWebSearchEnabledAtom: atom(false),
         removePopupMessagesByTypeAtom: atom(null, () => {}),
@@ -192,6 +195,7 @@ import {
     isLoadingThreadAtom,
     pendingScrollToRunAtom,
 } from '../../../react/atoms/threads';
+import { isThreadListViewAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { currentMessageContentAtom, readerActionContextAtom } from '../../../react/atoms/messageComposition';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
@@ -532,6 +536,91 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(store.get(readerActionContextAtom)).toBe(context);
     });
 
+});
+
+describe('opening a deleted chat', () => {
+    const GONE = 'This chat no longer exists. It may have been deleted.';
+    const notices = (store: ReturnType<typeof createStore>) => store.get(popupMessagesAtom).map(({ text }) => text);
+    let store: ReturnType<typeof createStore>;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        attachNewLocalWindow();
+        store = withThreads(windowChatStore);
+        store.set(popupMessagesAtom, []);
+        store.set(isThreadListViewAtom, true);
+        store.set(currentThreadIdAtom, 'source');
+        store.set(currentMessageContentAtom, '');
+        getPrefMock.mockReturnValue(true);
+        currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
+        getThreadMock.mockReset().mockRejectedValue(new ApiError(404, 'Not Found'));
+        // The server answers the history of a deleted chat with an empty one.
+        getThreadRunsMock.mockReset().mockResolvedValue({ runs: [], agent_actions: [] });
+    });
+
+    it.each(['link', 'guarded'])('says so and keeps the shown chat (%s)', async (kind) => {
+        const loaded = await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), canCommit: kind === 'guarded' ? () => true : undefined,
+        });
+
+        expect(loaded).toBe(false);
+        expect(notices(store)).toEqual([GONE]);
+        // The chat list would cover the notice.
+        expect(store.get(isThreadListViewAtom)).toBe(false);
+        expect(store.get(currentThreadIdAtom)).toBe('source');
+    });
+
+    it('says so once when the same link is clicked again', async () => {
+        const threadId = nextThreadId();
+        await store.set(loadThreadAtom, { user_id: 'u1', threadId });
+        await store.set(loadThreadAtom, { user_id: 'u1', threadId });
+        expect(notices(store)).toEqual([GONE]);
+    });
+
+    it.each(['identity lookup', 'history'])('keeps the draft and does not offer to try again (%s)', async (phase) => {
+        store.set(currentMessageContentAtom, 'keep me');
+        const alert = vi.fn();
+        await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), window: { alert } as any,
+            ...(phase === 'history' ? { threadIdentity: CURRENT } : {}),
+        });
+        expect(alert).not.toHaveBeenCalled();
+        expect(notices(store)).toEqual([GONE]);
+        expect(store.get(currentThreadIdAtom)).toBe('source');
+        expect(store.get(currentMessageContentAtom)).toBe('keep me');
+    });
+
+    it.each(['before', 'after'])('says so for a chat row when the window moves to a new chat %s the load ends', async (order) => {
+        const threadId = nextThreadId();
+        let moved: Promise<unknown> | undefined;
+        getThreadMock.mockImplementation(async () => {
+            // As the window does when the chat it shows is deleted.
+            if (order === 'before') await store.set(newThreadAtom, { skipAutoPopulate: true, preserveDraft: true });
+            else moved = store.set(newThreadAtom, { skipAutoPopulate: true, preserveDraft: true });
+            throw new ApiError(404, 'Not Found');
+        });
+        expect(await store.set(loadThreadAtom, { user_id: 'u1', threadId, threadIdentity: CURRENT })).toBe(false);
+        await moved;
+        expect(notices(store)).toEqual([GONE]);
+        expect(store.get(currentThreadIdAtom)).toBeNull();
+    });
+
+    it('says nothing once the user has opened another chat', async () => {
+        let fail!: (error: unknown) => void;
+        getThreadMock.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+        const first = store.set(loadThreadAtom, { user_id: 'u1', threadId: nextThreadId() });
+        getThreadMock.mockResolvedValue({ name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId });
+        expect(await store.set(loadThreadAtom, { user_id: 'u1', threadId: nextThreadId() })).toBe(true);
+        fail(new ApiError(404, 'Not Found'));
+        expect(await first).toBe(false);
+        expect(notices(store)).toEqual([]);
+    });
+
+    it('does not call a chat gone when the lookup failed for another reason', async () => {
+        getThreadMock.mockRejectedValue(new ApiError(500, 'Server Error'));
+        expect(await store.set(loadThreadAtom, { user_id: 'u1', threadId: nextThreadId() })).toBe(false);
+        expect(notices(store)).toEqual([]);
+    });
 });
 
 describe('finished-chat staged loading', () => {

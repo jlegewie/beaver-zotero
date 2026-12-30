@@ -26,7 +26,7 @@ import { canUseReaderContentType } from '../../attachmentContentType';
 import type { ActionExecuteRequest, ActionValidateRequest } from '../operationContext';
 import { checkAborted, TimeoutContext } from '../timeout';
 import { checkLibraryExcluded, getAttachmentFileStatus, getDeferredToolPreference, validateLibraryAccess } from '../utils';
-import { toExecuteResponse } from './actionExecution';
+import { assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
 import {
     annotationBatchError,
     createdRow,
@@ -260,6 +260,7 @@ export async function validateCreateNoteAnnotationsAction(
 export async function applyCreateNoteAnnotations(
     rawData: Record<string, any>,
     ctx: TimeoutContext,
+    onProgress?: (created: number) => void,
 ): Promise<CreateNoteAnnotationsResultData> {
     const data = normalizeActionData(rawData);
     const { requested_ref, resolved_ref, items, tags } = data;
@@ -286,6 +287,7 @@ export async function applyCreateNoteAnnotations(
         for (const [position, item] of items.entries()) {
             if (stopForDeadline(ctx, `create_note_annotations:item_${item.index}`, items, position, created, failed)) break;
             try {
+                assertLibraryNotExcluded(attachment.libraryID);
                 let ref;
                 if (contentKind === 'epub') {
                     ref = await createEpubNoteAnnotation(attachment, {
@@ -334,6 +336,7 @@ export async function applyCreateNoteAnnotations(
             } catch (error) {
                 failed.push(failedRow(item, error));
             }
+            onProgress?.(created.length);
         }
     });
 
@@ -353,5 +356,5 @@ export async function executeCreateNoteAnnotationsAction(
     ctx: TimeoutContext,
 ): Promise<WSAgentActionExecuteResponse> {
     return toExecuteResponse(request.request_id, 'executeCreateNoteAnnotationsAction',
-        () => applyCreateNoteAnnotations(request.action_data ?? {}, ctx));
+        () => applyCreateNoteAnnotations(request.action_data ?? {}, ctx, request.operation?.onAnnotationProgress));
 }

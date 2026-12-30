@@ -73,17 +73,6 @@ describe('featureCreditsCardVisibleAtom', () => {
         expect(store.get(featureCreditsCardVisibleAtom)).toBe(false);
     });
 
-    it('hides at once when dismissed in a first run, before the server records its end', () => {
-        const store = createStore();
-        store.set(profileWithPlanAtom as never, { ...profile([{ key: 'organize' }]), user_id: 'user-1' });
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
-        store.set(featureCreditsCardDismissedAtom, true);
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(false);
-        // Another account signing in on this device still gets its first run.
-        store.set(profileWithPlanAtom as never, { ...profile([{ key: 'organize' }]), user_id: 'user-2' });
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
-    });
-
     it('follows the shared preference once first run is over, whichever window dismissed it', () => {
         const dismissing = createStore();
         const other = createStore();
@@ -97,14 +86,6 @@ describe('featureCreditsCardVisibleAtom', () => {
         expect(dismissing.get(featureCreditsCardVisibleAtom)).toBe(true);
     });
 
-    it('hides once dismissed, except as the first screen of a first run', () => {
-        const store = createStore();
-        store.set(featureCreditsCardDismissedAtom, true);
-        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }]));
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
-        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }], true));
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(false);
-    });
 });
 
 describe('featureCreditRewardsAtom', () => {
@@ -158,14 +139,14 @@ describe('featureCreditRewardsAtom', () => {
         delete (Zotero as any).Beaver;
     });
 
-    it('marks nothing once the tasks are dismissed, except in a first run', () => {
+    it('respects the device dismissal regardless of first run', () => {
         prefs.set('featureCreditsCardDismissed', true);
         const store = createStore();
         store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }], true));
         expect(rewards(store)).toEqual({});
         store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }]));
         store.set(preferencesRevisionAtom, 1);
-        expect(rewards(store)).toEqual({ 'builtin-tidy-up': 'organize' });
+        expect(rewards(store)).toEqual({});
     });
 });
 

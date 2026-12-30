@@ -18,7 +18,7 @@ import { useTableDetails } from '../../hooks/useTableList';
 import { useTableFillJob } from '../tables/TableFillControl';
 import { showTableInLibrary } from '../tables/tableWindowActions';
 import { openTableForUser } from '../../host/zotero/tables';
-import { notifyTableChatUnavailable } from '../../host/zotero/sourceActions';
+import { notifyTableChatLoadFailed } from '../../host/zotero/sourceActions';
 import { formatCompactTime } from '../../utils/formatCompactTime';
 import { formatTimeAgo } from '../../utils/formatTimeAgo';
 import { highlightMatch } from '../../utils/highlightMatch';
@@ -141,11 +141,10 @@ const TableHistoryRow: React.FC<TableHistoryRowProps> = ({ entry, density, actio
             });
             // Even if history failed, the session can show existing runs or Retry.
             if (loaded || store.get(currentThreadIdAtom) === threadId) onDone?.();
-            else if (Zotero.Beaver.presence.getSnapshot().deleted.includes(threadId)) {
-                notifyTableChatUnavailable();
-                onDone?.();
-            } else if (identityFailed) {
-                notifyTableChatUnavailable('load');
+            // The load itself says that a chat is deleted.
+            else if (Zotero.Beaver.presence.getSnapshot().deleted.includes(threadId)) onDone?.();
+            else if (identityFailed) {
+                notifyTableChatLoadFailed();
                 onDone?.();
             }
         } catch (error) {
