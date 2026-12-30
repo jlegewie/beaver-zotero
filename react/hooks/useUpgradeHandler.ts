@@ -20,7 +20,9 @@ export const useUpgradeHandler = () => {
 
     // Run version notification popup after upgrade — show the most recent floating
     // and the most recent in-panel version separately.
-    // Queue at startup. Both display modes wait for the home screen.
+    // Queued at startup; the popup atoms decide when each one shows.
+    // No auth guard: a floating note also shows while Beaver is closed, which
+    // re-engages lapsed or signed-out users.
     useEffect(() => {
         const pendingVersions = Zotero.Beaver.background?.claimVersionNotifications() ?? [];
         if (!pendingVersions.length) {
