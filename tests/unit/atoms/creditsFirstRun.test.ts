@@ -143,6 +143,22 @@ describe('starting points', () => {
         expect(store.get(whereToStartTopicAtom)).toBe('urban shade');
     });
 
+    it('keeps the typed topic while the user compares options', async () => {
+        store.set(libraryItemCountAtom, 10);
+        store.set(currentReaderAttachmentAtom, { ...pdf, id: 1 } as never);
+        await store.set(loadWhereToStartOptionsAtom);
+        store.set(selectStartOptionAtom, find);
+        store.set(whereToStartTopicAtom, 'urban shade');
+        store.set(selectStartOptionAtom, 'builtin-color-code');
+        // Another PDF takes the place of the chosen one, which drops the selection only.
+        store.set(currentReaderAttachmentAtom, { ...pdf, id: 2 } as never);
+        await store.set(loadWhereToStartOptionsAtom);
+        expect(store.get(canStartWhereToStartAtom)).toBe(false);
+        store.set(selectStartOptionAtom, find);
+        expect(store.get(whereToStartTopicAtom)).toBe('urban shade');
+        expect(store.get(canStartWhereToStartAtom)).toBe(true);
+    });
+
     it('prefers the best PDF over an alphabetically earlier appendix', async () => {
         store.set(libraryItemCountAtom, 10);
         recent.mockResolvedValue([signal]);

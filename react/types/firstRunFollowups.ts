@@ -12,7 +12,7 @@ export interface FirstRunFollowup {
 const FOUND_PAPERS: FirstRunFollowup[] = [
     {
         id: 'save_top_to_collection',
-        title: 'Save the top results to a new collection',
+        title: 'Create a collection from the top results',
         prompt: 'Create a new Zotero collection for this search. Save the top five results from the answer above, or all of them if there are fewer. Reuse copies already in my library.',
     },
     {
@@ -45,7 +45,7 @@ const FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
             id: 'continue_next_batch',
             title: 'Continue organizing my library',
             actionId: 'builtin-tidy-up',
-            prompt: 'Continue with the next step you suggested. If there was no next step, show me what remains before making more changes.',
+            prompt: 'Continue with the most useful task that remains from your summary, or the next step you suggested there. Tell me which one you chose. If nothing remains, show me what else needs attention before making more changes.',
         },
         {
             id: 'design_tag_vocabulary',
@@ -84,20 +84,26 @@ export function getFollowupsForWhereToStart(actionId: string): FirstRunFollowup[
 
 /**
  * What to show under the last answer of a chat started from the first-run page.
- * A finished task offers follow-ups with the home-screen hint. A follow-up, or
- * a run that was stopped, has nothing to build on and keeps just the hint. A
- * failed run has its own error card.
+ * A finished task offers follow-ups, until the user closes them or types.
+ * Otherwise, until the user has seen the home screen, a finished or stopped
+ * answer keeps the hint on how to open it, also after a message the user typed.
+ * A failed run has its own error card.
  */
 export function getFirstRunGuidance(
     lastRun: { status: AgentRunStatus; origin?: PromptOrigin } | null,
-    hasWhereToStartRun: boolean,
+    { inLauncherChat, followupsClosed, homeSeen }: {
+        /** Whether any run in the chat was started from the first-run page. */
+        inLauncherChat: boolean;
+        followupsClosed: boolean;
+        homeSeen: boolean;
+    },
 ): 'follow-ups' | 'home-hint' | null {
-    const kind = lastRun?.origin?.kind;
-    const isGuided = kind === 'where_to_start' || (kind === 'first_run_followup' && hasWhereToStartRun);
-    if (!lastRun || !isGuided) return null;
-    if (lastRun.status === 'canceled') return 'home-hint';
-    if (!isRunFinished(lastRun)) return null;
-    return kind === 'where_to_start' ? 'follow-ups' : 'home-hint';
+    const origin = lastRun?.origin;
+    if (!lastRun || !(inLauncherChat || origin?.kind === 'where_to_start')) return null;
+    if (lastRun.status !== 'canceled' && !isRunFinished(lastRun)) return null;
+    if (origin?.kind === 'where_to_start' && lastRun.status !== 'canceled' && !followupsClosed
+        && getFollowupsForWhereToStart(origin.action_id).length > 0) return 'follow-ups';
+    return homeSeen ? null : 'home-hint';
 }
 
 const CARD_KIND: Record<string, CardKind> = {

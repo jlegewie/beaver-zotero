@@ -148,6 +148,21 @@ describe('usePreferredLanguageTip', () => {
         expect(mocks.show).toHaveBeenCalledExactlyOnceWith('preferred-language');
     });
 
+    it.each([
+        ['of a first-page task, which cannot be closed', 'run-1', { kind: 'where_to_start' }],
+        ['in another chat', 'run-elsewhere', undefined],
+    ])('does not wait for the receipt %s', (_name, earnedOn, origin) => {
+        mount();
+        set(activeRunAtom, run('run-1', 'in_progress'));
+        act(() => {
+            store.set(activeRunAtom, null);
+            store.set(threadRunsAtom, [{ ...run('run-1', 'completed'), user_prompt: { origin } }]);
+            store.set(earnedFeatureCreditsAtom as any, new Map([[earnedOn, { runId: earnedOn }]]));
+        });
+        wait();
+        expect(mocks.show).toHaveBeenCalledExactlyOnceWith('preferred-language');
+    });
+
     it('waits for another popup', () => {
         store.set(panelPopupMessagesAtom as any, [{ id: 'other' }]);
         mount();

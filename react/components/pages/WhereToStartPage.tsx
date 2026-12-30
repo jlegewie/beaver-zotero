@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
+import { actionIcon } from '@beaver/agent-ui/chat/actionPopup';
 import {
     whereToStartOptionsAtom,
     whereToStartLoadingAtom,
@@ -17,6 +18,7 @@ import {
 import { libraryItemCountAtom } from '../../atoms/zoteroContext';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
 import { OnboardingFooter } from './onboarding';
+import { Icon } from '../icons/icons';
 import PopupOverlayContainer from '../PopupOverlayContainer';
 import { logger } from '@beaver/agent-core/platform/logger';
 
@@ -29,7 +31,6 @@ import { logger } from '@beaver/agent-core/platform/logger';
 const TOPIC_MAX_LENGTH = 500;
 
 interface StartOptionRowProps {
-    index: number;
     option: StartOption;
     isSelected: boolean;
     topic: string;
@@ -40,7 +41,6 @@ interface StartOptionRowProps {
 }
 
 const StartOptionRow: React.FC<StartOptionRowProps> = ({
-    index,
     option,
     isSelected,
     topic,
@@ -96,7 +96,7 @@ const StartOptionRow: React.FC<StartOptionRowProps> = ({
             className={`where-to-start-row display-flex flex-row items-start gap-3 cursor-pointer${isSelected ? ' where-to-start-row-selected' : ''}`}
         >
             <div className="where-to-start-badge display-flex items-center justify-center font-color-secondary text-base">
-                {index}
+                <Icon icon={actionIcon({ id: option.actionId, category: option.category })} aria-hidden="true" />
             </div>
             <div className="display-flex flex-col min-w-0 flex-1 where-to-start-row-copy">
                 <div className="where-to-start-option-title font-semibold">{option.title}</div>
@@ -215,13 +215,12 @@ const WhereToStartPage: React.FC = () => {
                     height: 24px;
                     border-radius: 8px;
                     background-color: var(--fill-quinary);
-                    font-size: 0.95rem;
+                    font-size: 1.1rem;
                     margin-top: 1px;
                 }
                 .where-to-start-row-selected .where-to-start-badge {
                     background-color: var(--tag-blue-quarternary);
                     color: var(--tag-blue-primary) !important;
-                    font-weight: 600;
                 }
                 .where-to-start-row-copy {
                     gap: 4px;
@@ -277,10 +276,9 @@ const WhereToStartPage: React.FC = () => {
                             </div>
                         ) : (
                             <div className="where-to-start-options" aria-label="First task options">
-                                {options.map((opt, i) => (
+                                {options.map((opt) => (
                                     <StartOptionRow
                                         key={opt.actionId}
-                                        index={i + 1}
                                         option={opt}
                                         isSelected={selectedActionId === opt.actionId}
                                         topic={topic}

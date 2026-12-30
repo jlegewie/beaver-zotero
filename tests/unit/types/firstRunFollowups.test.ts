@@ -32,24 +32,40 @@ describe('guided next steps', () => {
 
 describe('first-run guidance under an answer', () => {
     const started = { kind: 'where_to_start', action_id: 'builtin-tidy-up' } as const;
+    const unknown = { kind: 'where_to_start', action_id: 'unknown' } as const;
     const followup = { kind: 'first_run_followup', card_kind: 'organize_library', followup_id: 'x' } as const;
-    const typed = { kind: 'home_action', action_id: 'builtin-tidy-up' } as const;
+    const fresh = { inLauncherChat: true, followupsClosed: false, homeSeen: false };
 
     it.each([
-        ['a finished task', 'completed', started, false, 'follow-ups'],
-        ['a stopped task', 'canceled', started, false, 'home-hint'],
-        ['a failed task', 'error', started, false, null],
-        ['a running task', 'in_progress', started, false, null],
-        ['a finished follow-up', 'completed', followup, true, 'home-hint'],
-        ['a stopped follow-up', 'canceled', followup, true, 'home-hint'],
-        ['a follow-up outside a launcher chat', 'completed', followup, false, null],
-        ['a home-screen run', 'canceled', typed, true, null],
-        ['a typed message', 'canceled', undefined, true, null],
-    ] as const)('%s', (_name, status, origin, inLauncherChat, expected) => {
-        expect(getFirstRunGuidance({ status, origin }, inLauncherChat)).toBe(expected);
+        ['a finished task', 'completed', started, 'follow-ups'],
+        ['a finished task without follow-ups', 'completed', unknown, 'home-hint'],
+        ['a stopped task', 'canceled', started, 'home-hint'],
+        ['a failed task', 'error', started, null],
+        ['a running task', 'in_progress', started, null],
+        ['a finished follow-up', 'completed', followup, 'home-hint'],
+        ['a stopped follow-up', 'canceled', followup, 'home-hint'],
+        ['an answer to a typed message', 'completed', undefined, 'home-hint'],
+        ['a stopped answer to a typed message', 'canceled', undefined, 'home-hint'],
+        ['a failed answer to a typed message', 'error', undefined, null],
+    ] as const)('%s', (_name, status, origin, expected) => {
+        expect(getFirstRunGuidance({ status, origin }, fresh)).toBe(expected);
     });
 
-    it('shows nothing in an empty chat', () => {
-        expect(getFirstRunGuidance(null, false)).toBeNull();
+    it('keeps the home hint after the user types past the follow-ups', () => {
+        expect(getFirstRunGuidance({ status: 'completed', origin: started }, { ...fresh, followupsClosed: true })).toBe('home-hint');
+    });
+
+    it('drops the hint, not the follow-ups, once the user has seen the home screen', () => {
+        const seen = { ...fresh, homeSeen: true };
+        expect(getFirstRunGuidance({ status: 'completed', origin: started }, seen)).toBe('follow-ups');
+        expect(getFirstRunGuidance({ status: 'completed', origin: started }, { ...seen, followupsClosed: true })).toBeNull();
+        expect(getFirstRunGuidance({ status: 'completed', origin: followup }, seen)).toBeNull();
+        expect(getFirstRunGuidance({ status: 'canceled', origin: started }, seen)).toBeNull();
+    });
+
+    it('shows nothing in an empty chat or one that did not start on the first page', () => {
+        expect(getFirstRunGuidance(null, fresh)).toBeNull();
+        expect(getFirstRunGuidance({ status: 'completed', origin: followup }, { ...fresh, inLauncherChat: false })).toBeNull();
+        expect(getFirstRunGuidance({ status: 'completed', origin: undefined }, { ...fresh, inLauncherChat: false })).toBeNull();
     });
 });

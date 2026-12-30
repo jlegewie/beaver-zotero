@@ -12,7 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const calls = vi.hoisted(() => ({ start: vi.fn(), select: vi.fn() }));
 vi.mock('../../../../react/atoms/whereToStart', () => ({
-    whereToStartOptionsAtom: atom([{ actionId: 'topic', title: 'Find papers', description: '', requiresTopic: true, requiresWebSearch: false }]),
+    whereToStartOptionsAtom: atom([{ actionId: 'topic', title: 'Find papers', description: '', category: 'research', requiresTopic: true, requiresWebSearch: false }]),
     whereToStartLoadingAtom: atom(false),
     whereToStartSelectedActionIdAtom: atom('topic'),
     whereToStartTopicAtom: atom(''),
@@ -61,6 +61,12 @@ it('starts once on Enter in the topic field', () => {
     expect(press(host.querySelector('textarea')!, { key: 'Enter' })).toBe(false);
     expect(calls.start).toHaveBeenCalledOnce();
     expect(calls.select).not.toHaveBeenCalled();
+});
+
+it("shows the icon of the action's home screen button instead of a number", () => {
+    const badge = host.querySelector('.where-to-start-badge')!;
+    expect(badge.querySelector('svg')).not.toBeNull();
+    expect(badge.textContent).toBe('');
 });
 
 it('still selects the row by keyboard', () => {

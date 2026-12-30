@@ -14,7 +14,11 @@ import { ArrowRightIcon, Icon, CancelIcon, PlusSignIcon } from '../../icons/icon
 interface NextStepsPanelProps {
     /** Left out when only the home hint should show (see `getFirstRunGuidance`). */
     origin?: Extract<PromptOrigin, { kind: 'where_to_start' }>;
+    showHomeHint: boolean;
     isWindow: boolean;
+    /** The user picked a suggestion or typed a message instead. */
+    onCloseFollowups: () => void;
+    /** The user closed the panel, with everything in it. */
     onDismiss: () => void;
 }
 
@@ -31,33 +35,34 @@ const HomeHint = ({ isWindow }: { isWindow: boolean }) => {
     );
     return (
         <span className="font-color-secondary text-sm">
+            More tasks on the home screen:{' '}
             {isWindow ? (
                 <>
-                    {collapsed ? 'Show the sidebar, then click' : 'In the sidebar, click'}{' '}
-                    <span className="whitespace-nowrap">{plus} New chat</span> to open the home screen.
+                    {collapsed ? 'show the sidebar, then click' : 'in the sidebar, click'}{' '}
+                    <span className="whitespace-nowrap">{plus} New chat</span>.
                 </>
             ) : (
-                <>Click {plus} at the top left to open the home screen.</>
+                <>click {plus} (top left).</>
             )}
         </span>
     );
 };
 
-const NextStepsPanel: React.FC<NextStepsPanelProps> = ({ origin, isWindow, onDismiss }) => {
+const NextStepsPanel: React.FC<NextStepsPanelProps> = ({ origin, showHomeHint, isWindow, onCloseFollowups, onDismiss }) => {
     const sendFollowup = useSetAtom(sendFirstRunFollowupAtom);
     const followups = origin ? getFollowupsForWhereToStart(origin.action_id) : [];
     const message = useAtomValue(currentMessageContentAtom);
     const initialMessage = useRef(message);
     useEffect(() => {
-        if (message && message !== initialMessage.current) onDismiss();
-    }, [message, onDismiss]);
+        if (message && message !== initialMessage.current) onCloseFollowups();
+    }, [message, onCloseFollowups]);
 
     const handleFollowup = async (followup: FirstRunFollowup) => {
-        if (origin && await sendFollowup(origin, followup)) onDismiss();
+        if (origin && await sendFollowup(origin, followup)) onCloseFollowups();
     };
 
     const hasActions = followups.length > 0;
-    const dismissLabel = hasActions ? 'Dismiss next steps' : 'Dismiss home screen hint';
+    const dismissLabel = hasActions ? 'Dismiss suggestions' : 'Dismiss home screen hint';
     return (
         <div className="composer-docked-bar next-steps-panel display-flex flex-col gap-1 px-4 py-2">
             <div className="display-flex items-center justify-between gap-1">
@@ -91,7 +96,7 @@ const NextStepsPanel: React.FC<NextStepsPanelProps> = ({ origin, isWindow, onDis
                             </span>
                         </Button>
                     ))}
-                    <div className="mt-1"><HomeHint isWindow={isWindow} /></div>
+                    {showHomeHint && <div className="mt-1"><HomeHint isWindow={isWindow} /></div>}
                 </div>
             )}
         </div>

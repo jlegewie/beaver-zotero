@@ -2,7 +2,7 @@
  * "Where should we start?" — a static, local-only first-action launcher.
  */
 import { atom, type Getter } from 'jotai';
-import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
+import type { Action, ActionCategory, ActionTargetType } from '@beaver/agent-core/types/actions';
 import { agentItemFilterAsync } from '../../src/utils/agentItemSupport';
 import { filterPdfAttachments, isPdfDocument } from '../../src/utils/attachmentFiles';
 import { SignalItem } from '@beaver/agent-core/types/librarySuggestions';
@@ -52,6 +52,8 @@ const SKIP_COMPLETION_KIND = 'where_to_start_skip';
 export interface StartOption {
     actionId: string;
     targetType: ActionTargetType;
+    /** Picks the icon, which is the one on the action's home screen button. */
+    category?: ActionCategory;
     title: string;
     description: string;
     requiresTopic: boolean;
@@ -124,9 +126,9 @@ async function pickColorCodeTarget(reader: Zotero.Item | null, libraryIds: numbe
 // selections these same skills accept in the composer.
 const DESCRIPTION: Record<string, string> = {
     [FIND_PAPERS]: 'Search online for papers on a topic.',
-    [LITERATURE_REVIEW]: 'Compare findings from papers on a topic.',
+    [LITERATURE_REVIEW]: 'Write a cited review of a topic as a Zotero note.',
     [COLOR_CODE]: 'Highlight the question, methods and findings in color.',
-    [TIDY_UP]: 'Find and fix problems in your library.',
+    [TIDY_UP]: 'Find and fix problems in your library. You approve big changes first.',
 };
 
 function makeOption(action: Action, target: { item: Zotero.Item; label: string } | null): StartOption {
@@ -135,6 +137,7 @@ function makeOption(action: Action, target: { item: Zotero.Item; label: string }
     return {
         actionId: action.id,
         targetType: target ? 'attachment' : 'global',
+        category: action.category,
         title: target ? `${title} ${target.label}` : title,
         description: DESCRIPTION[action.id],
         requiresTopic,
@@ -174,7 +177,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
     // Choosing Annotate authorizes the named paper only.
     const previous = get(whereToStartSelectedOptionAtom);
     const next = options.find(option => option.actionId === selected);
-    if (selected && (!next || previous?.attachmentItem?.id !== next.attachmentItem?.id)) resetSelectionState(set);
+    if (selected && (!next || previous?.attachmentItem?.id !== next.attachmentItem?.id)) set(whereToStartSelectedActionIdAtom, null);
     set(whereToStartOptionsAtom, options);
     set(whereToStartLoadingAtom, false);
 });
@@ -186,7 +189,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
 /** Currently highlighted option (actionId), or null when nothing is selected. */
 export const whereToStartSelectedActionIdAtom = atom<string | null>(null);
 
-/** Topic for Find papers or Literature review. */
+/** Topic for Find papers or Literature review, kept while the user compares options. */
 export const whereToStartTopicAtom = atom<string>('');
 
 /** In-flight guard while a launch is starting the run. */
@@ -211,11 +214,9 @@ export const canStartWhereToStartAtom = atom<boolean>((get) => {
     return true;
 });
 
-/** Select an option and clear any typed topic. */
-export const selectStartOptionAtom = atom(null, (get, set, actionId: string) => {
-    if (get(whereToStartSelectedActionIdAtom) === actionId) return;
+/** Select an option. */
+export const selectStartOptionAtom = atom(null, (_get, set, actionId: string) => {
     set(whereToStartSelectedActionIdAtom, actionId);
-    set(whereToStartTopicAtom, '');
 });
 
 /** Reset the launcher's local selection/topic/in-flight state. */

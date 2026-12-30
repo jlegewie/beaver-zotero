@@ -52,7 +52,10 @@ export function usePreferredLanguageTip(): void {
     const isBusy = isStreaming || isSendPending;
     // Another popup or a reward card holds the tip back; ask again once it is gone.
     const hasOtherPopup = useAtomValue(panelPopupMessagesAtom).length + useAtomValue(visibleFloatingPopupMessagesAtom).length > 0;
-    const hasRewardCard = useAtomValue(earnedFeatureCreditsAtom).size > 0;
+    // Only this chat's cards show. The one-line receipt of a first-run page task
+    // cannot be closed, so it does not hold the tip.
+    const earned = useAtomValue(earnedFeatureCreditsAtom);
+    const hasRewardCard = runs.some((run) => earned.has(run.id) && run.user_prompt?.origin?.kind !== 'where_to_start');
     const showFeatureTip = useSetAtom(showFeatureTipAtom);
 
     useEffect(() => {

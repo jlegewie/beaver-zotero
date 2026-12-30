@@ -157,20 +157,18 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
     if (!definition) return null;
 
-    const outcome = rewardRunOutcome(runs[runs.length - 1]);
     // The launcher already offers its next steps above the composer.
     const earnedOn = runs.find(run => run.id === data.runId);
     if (earnedOn?.user_prompt?.origin?.kind === 'where_to_start') {
         return (
             <div className="display-flex items-center gap-2 text-sm">
                 <Icon icon={CheckmarkCircleSolidIcon} className="font-color-green" aria-hidden="true" />
-                <span>{outcome
-                    ? `You keep your ${data.credits} credits for trying ${definition.label}.`
-                    : `You earned ${data.credits} credits for trying ${definition.label}.`}</span>
+                <span>You earned {data.credits} credits for trying {definition.label}.</span>
             </div>
         );
     }
 
+    const outcome = rewardRunOutcome(runs[runs.length - 1]);
     // The tasks left. This one counts as done even before the profile
     // refresh says so. Trying another needs the home screen's badges.
     const others = openTasks.filter((task) => task.definition.key !== data.key);

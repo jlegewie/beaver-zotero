@@ -40,7 +40,7 @@ import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom } fro
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
 import { getFirstRunGuidance } from '../../types/firstRunFollowups';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
-import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
+import { firstRunNextStepsDismissedAtom, homeSeenAtom } from '../../atoms/firstRun';
 import { longThreadTipAtom } from '../../atoms/longThreadTip';
 import { getPref } from '../../../src/utils/prefs';
 import { LexicalEditorInput, LexicalEditorInputHandle, SlashCommandDescriptor } from '@beaver/agent-ui/composer/LexicalEditorInput';
@@ -264,13 +264,14 @@ const InputArea: React.FC<InputAreaProps> = ({
     const scanOcrNotice = useAtomValue(scanOcrNoticeAtom);
     const showScanOcrNotice = scanOcrNotice !== null && !hideScanOcrNotice;
 
-    // First-run next steps — driven by persisted origin on the last run, with
-    // session-only dismissal tracked in a Set atom. Mirrors the predicates
-    // previously used in AgentRunView.
+    // First-run guidance, driven by the persisted origins of the chat's runs.
+    // Closed suggestions are remembered for the session, a closed or no longer
+    // needed home screen hint for good.
+    const [homeSeen, markHomeSeen] = useAtom(homeSeenAtom);
     const nextStepsDismissedRunIds = useAtomValue(firstRunNextStepsDismissedAtom);
     const setNextStepsDismissedRunIds = useSetAtom(firstRunNextStepsDismissedAtom);
     const lastRunId = lastRun?.id;
-    const handleDismissNextSteps = useCallback(() => {
+    const handleCloseFollowups = useCallback(() => {
         if (!lastRunId) return;
         setNextStepsDismissedRunIds((prev) => {
             if (prev.has(lastRunId)) return prev;
@@ -279,6 +280,10 @@ const InputArea: React.FC<InputAreaProps> = ({
             return next;
         });
     }, [setNextStepsDismissedRunIds, lastRunId]);
+    const handleDismissGuidance = useCallback(() => {
+        handleCloseFollowups();
+        markHomeSeen();
+    }, [handleCloseFollowups, markHomeSeen]);
     // An offer to carry on from a run that ended unfinished — cut off, or
     // stopped waiting on a decision that never came. The backend composes it
     // and stores it on the run; only the newest run can carry one.
@@ -292,8 +297,12 @@ const InputArea: React.FC<InputAreaProps> = ({
         : false;
 
     // Guidance should not compete with a decision on a parked run.
-    const firstRunGuidance = lastRun && !isParked && !nextStepsDismissedRunIds.has(lastRun.id)
-        ? getFirstRunGuidance(lastRun, hasWhereToStartRun)
+    const firstRunGuidance = lastRun && !isParked
+        ? getFirstRunGuidance(lastRun, {
+            inLauncherChat: hasWhereToStartRun,
+            followupsClosed: nextStepsDismissedRunIds.has(lastRun.id),
+            homeSeen,
+        })
         : null;
 
     // Counted labels, so the destructive verdict states its blast radius where
@@ -309,7 +318,8 @@ const InputArea: React.FC<InputAreaProps> = ({
     // finish an unfinished response (its Continue says at the click if the
     // limit refuses it), then the limit holding Send, then what the message
     // being written cannot do (a table Beaver can only read), then the OCR notice,
-    // first-run guidance and the cost warning.
+    // first-run suggestions, the cost warning and, since it can stay for the
+    // whole chat, the home screen hint.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
@@ -329,11 +339,13 @@ const InputArea: React.FC<InputAreaProps> = ({
                             ? 'table-plus-tools'
                             : showScanOcrNotice
                                 ? 'scan-ocr'
-                                : firstRunGuidance
+                                : firstRunGuidance === 'follow-ups'
                                     ? 'next-steps'
                                     : warningThreadId
                                         ? 'high-token'
-                                        : null;
+                                        : firstRunGuidance
+                                            ? 'next-steps'
+                                            : null;
 
     const {
         isSlashMenuOpen,
@@ -719,14 +731,16 @@ const InputArea: React.FC<InputAreaProps> = ({
                 />
             )}
 
-            {/* First-run "Next steps" panel — shown after a run that originated
-                from the launcher. Auto-dismisses on type. */}
+            {/* First-run suggestions and home screen hint, in a chat that
+                started from the first-run page. */}
             {composerBand === 'next-steps' && lastRun && (
                 <NextStepsPanel
                     key={lastRun.id}
                     origin={firstRunGuidance === 'follow-ups' && lastRun.origin?.kind === 'where_to_start' ? lastRun.origin : undefined}
+                    showHomeHint={!homeSeen}
                     isWindow={isWindow}
-                    onDismiss={handleDismissNextSteps}
+                    onCloseFollowups={handleCloseFollowups}
+                    onDismiss={handleDismissGuidance}
                 />
             )}
 

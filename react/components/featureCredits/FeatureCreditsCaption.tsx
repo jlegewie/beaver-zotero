@@ -37,7 +37,7 @@ const FeatureCreditsCaption: React.FC = () => {
                 ) : (
                     <>
                         {perTask !== null ? <FeatureCreditBadge credits={perTask} /> : 'Credits'}
-                        {' '}on your first try of each marked action
+                        {' '}once for each marked action started here
                         {someLocked && `. Outlined ones unlock at ${SMALL_LIBRARY_THRESHOLD} items`}
                     </>
                 )}

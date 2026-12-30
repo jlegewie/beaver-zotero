@@ -1,6 +1,7 @@
 import React from "react";
 import { useAtomValue, useSetAtom } from 'jotai';
 import { homePageMountedAtom } from '../../atoms/ui';
+import { useMarkHomeSeen } from '../../hooks/useMarkHomeSeen';
 import { allLibrariesExcludedAtom } from "../../atoms/profile";
 import RecentChats from "../RecentChats";
 import HomeLauncher from "../HomeLauncher";
@@ -49,6 +50,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
         setHomeMounted(true);
         return () => setHomeMounted(false);
     }, [setHomeMounted]);
+    useMarkHomeSeen();
 
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
     const showActionsTray = useAtomValue(showActionsTrayAtom);

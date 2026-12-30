@@ -1,6 +1,9 @@
 import { atom } from 'jotai';
 import { runsCountAtom } from '@beaver/agent-core/run-state/atoms';
 import { accountService } from '@beaver/agent-core/transport/clients/accountService';
+import { getPref, setPref } from '../../src/utils/prefs';
+import { userIdAtom } from './auth';
+import { preferencesRevisionAtom } from './preferences';
 import { profileWithPlanAtom, isDeviceAuthorizedAtom } from './profile';
 
 /**
@@ -11,9 +14,26 @@ import { profileWithPlanAtom, isDeviceAuthorizedAtom } from './profile';
 export const firstRunPreviewAtom = atom(false);
 
 /**
- * Session-only set of run ids whose NextStepsPanel the user has dismissed.
+ * Session-only set of run ids whose suggestions the user has closed, used or
+ * typed past.
  */
 export const firstRunNextStepsDismissedAtom = atom<Set<string>>(new Set<string>());
+
+/**
+ * Whether the account has seen the home screen on this device, or closed the
+ * hint on how to open it. Writing marks it seen.
+ */
+export const homeSeenAtom = atom(
+    (get) => {
+        get(preferencesRevisionAtom);
+        const userId = get(userIdAtom);
+        return !!userId && getPref('homeSeenBy') === userId;
+    },
+    (get) => {
+        const userId = get(userIdAtom);
+        if (userId && getPref('homeSeenBy') !== userId) setPref('homeSeenBy', userId);
+    },
+);
 
 /** Show onboarding in an empty chat or on explicit preview. A reader or quick prompt can start a chat directly. */
 export const isFirstRunVisibleAtom = atom((get) => {

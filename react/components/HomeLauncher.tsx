@@ -58,7 +58,7 @@ const HomeLauncher: React.FC = () => {
                 <span className={`text-sm ${badge.locked ? 'font-color-secondary' : 'feature-credits-tooltip-reward'}`}>
                     {badge.locked
                         ? `Earns ${badge.task.credits} free credits once your library has ${SMALL_LIBRARY_THRESHOLD} items`
-                        : `Your first try earns ${badge.task.credits} free credits`}
+                        : `Start it here to earn ${badge.task.credits} free credits, once`}
                 </span>
             ),
             badge: badge && (

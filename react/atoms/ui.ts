@@ -211,7 +211,8 @@ function messagesForPage(messages: PopupMessage[], onHome: boolean) {
     return messages.filter(message => !isReleaseNote(message));
 }
 
-const onHomeAtom = atom(get => get(homePageMountedAtom) && !get(isThreadListViewAtom));
+/** Whether the home screen is what this window shows. */
+export const onHomeAtom = atom(get => get(homePageMountedAtom) && !get(isThreadListViewAtom));
 
 export const visibleFloatingPopupMessagesAtom = atom(get =>
     messagesForPage(get(floatingPopupMessagesAtom), get(onHomeAtom)),
