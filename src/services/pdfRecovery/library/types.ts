@@ -30,8 +30,15 @@ export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
  * (its redirector isn't enabled for the organisation in the link).
  * `return_failed`: the publisher didn't complete the return from the university.
  * `refused`: the university's sign-in turned the test article's publisher away.
+ * `publisher_down`: the test article's publisher answered with a server error
+ * before the sign-in started, which says nothing about the library's link.
  */
-export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'return_failed' | 'refused' | 'not_enabled' | 'closed' | 'timed_out';
+export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'publisher_down' | 'return_failed' | 'refused' | 'not_enabled' | 'closed' | 'timed_out';
+
+/** Whether papers can be tried after a sign-in ended this way: each one's own link may still sign in. */
+export function canTryPapers(outcome: SignInOutcome): boolean {
+    return outcome === 'signed_in' || outcome === 'unconfirmed' || outcome === 'publisher_down';
+}
 
 /**
  * Why a library attempt gave no PDF (`failure_reason` on the wire):

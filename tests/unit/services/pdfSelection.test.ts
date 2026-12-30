@@ -640,6 +640,18 @@ it.each([
     expect(library.openWindow).not.toHaveBeenCalled();
 });
 
+it('tries papers through their own links when the sign-in\'s test publisher is down', async () => {
+    const papers = (await check()).papers;
+    library.kind = () => 'openathens';
+    library.state = () => 'unknown';
+    library.signInLink = () => 'https://example.edu';
+    library.signInHere = vi.fn(async () => ({ outcome: 'publisher_down', window: null }));
+    const fetch = vi.fn(async () => ({ status: 'added', downloaded: true }));
+    await run(papers, fetch);
+    expect(library.signInHere).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(papers.length);
+});
+
 it('leads with saved files, keeps attempted failures visible and expands cancelled work last', async () => {
     items = Array.from({ length: 175 }, (_, i) => paper(String(i)));
     const { papers } = await check();

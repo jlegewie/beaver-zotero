@@ -32,11 +32,12 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibrarySettings } from './settings';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
-import { isCheckPageHtml, isSignInForm } from './article';
+import { isCheckPageHtml, isOpenAthensAccessDenied, isSignInForm } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryLinkKind, libraryPaperLink } from './link';
 import type { LibraryAttemptOptions, LibraryStepDetails } from './attempt';
 import {
+    canTryPapers,
     LIBRARY_DAILY_LIMIT,
     LIBRARY_RUN_LIMIT,
     type LibraryAccessSnapshot,
@@ -60,6 +61,12 @@ import {
 export const LIBRARY_TEST_DOI = '10.1038/s41586-020-2649-2';
 /** The test article's registered address, which an EZproxy server is given instead of its DOI link. */
 export const LIBRARY_TEST_URL = 'https://www.nature.com/articles/s41586-020-2649-2';
+/**
+ * The article Connect tries when the first one's publisher is down: open
+ * access at Oxford University Press, whose sign-in starts without a bot check.
+ */
+export const LIBRARY_FALLBACK_TEST_DOI = '10.1093/nar/gkaa1100';
+export const LIBRARY_FALLBACK_TEST_URL = 'https://academic.oup.com/nar/article/49/D1/D480/6006196';
 
 /** The library's cookie container. Zotero's own containers start at a random number between 100,000 and 200,000. */
 export const LIBRARY_USER_CONTEXT_ID = 4_000_001;
@@ -104,10 +111,11 @@ export interface LibraryAttemptInput extends Omit<LibraryAttemptOptions, 'userCo
     onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
 
-/** The test article, including localized paths and tracking parameters on the return. */
+/** A test article, including localized paths and tracking parameters on the return. */
 export function isLibraryTestArticle(url: string): boolean {
     const page = url.split(/[?#]/)[0].replace(/\/$/, '');
-    return page.replace(/^(https:\/\/www\.nature\.com)\/[a-z]{2}(-[a-z]{2})?\//i, '$1/') === LIBRARY_TEST_URL;
+    return page === LIBRARY_FALLBACK_TEST_URL
+        || page.replace(/^(https:\/\/www\.nature\.com)\/[a-z]{2}(-[a-z]{2})?\//i, '$1/') === LIBRARY_TEST_URL;
 }
 
 /** Connect waits for the test article after the university hand-off. PDF access is a separate question. */
@@ -124,6 +132,7 @@ function samlSignInOutcome(window: LibraryWindowHandle, chain: RedirectChain, qu
     if (chain.signedIn && isLibraryTestArticle(page)) return 'signed_in';
     // A successful intermediate page may need the user to review consent.
     if (chain.reachedIdp) return response.status >= 400 ? 'return_failed' : null;
+    if (response.status >= 500 && quiet >= UNCONFIRMED_QUIET_MS) return 'publisher_down';
     return quiet >= SAML_UNCONFIRMED_QUIET_MS ? 'unconfirmed' : null;
 }
 
@@ -517,8 +526,8 @@ export class LibraryAccess {
                 this.setState('live');
                 this.sessionSignedIn = true;
             }
-            // The article loaded without a sign-in: the next attempt finds out.
-            else if (outcome === 'unconfirmed' && this.libraryState === 'needs_sign_in') this.setState('unknown');
+            // No sign-in followed: the next attempt finds out.
+            else if (canTryPapers(outcome) && this.libraryState === 'needs_sign_in') this.setState('unknown');
             if (outcome !== 'signed_in') opened.window.close();
             return { outcome, window: outcome === 'signed_in' ? opened : null };
         } catch (error) {
@@ -546,6 +555,8 @@ export class LibraryAccess {
      * publisher session can't let the chain skip the sign-in service, then
      * sign in on the test article. The link counts as connected once that
      * sign-in went through the service; otherwise it stays saved, not connected.
+     * While the test article's publisher is down, a second publisher's article
+     * confirms the link instead.
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
         this.replaceConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
@@ -554,7 +565,14 @@ export class LibraryAccess {
         if (!link) return 'unconfirmed';
         // The account save has already succeeded. A window failure only
         // means this computer could not confirm sign-in.
-        const outcome = await this.signIn(link.url).catch(() => 'unconfirmed' as const);
+        let outcome = await this.signIn(link.url).catch(() => 'unconfirmed' as const);
+        const fallback = outcome === 'publisher_down' && session === this.session
+            ? libraryPaperLink(prefix, LIBRARY_FALLBACK_TEST_DOI, LIBRARY_FALLBACK_TEST_URL) : null;
+        if (fallback) {
+            outcome = await this.signIn(fallback.url).catch(() => 'unconfirmed' as const);
+            // Not every library has the second publisher: only the first one's outage is certain.
+            if (outcome === 'unconfirmed' || outcome === 'refused') outcome = 'publisher_down';
+        }
         const saved = this.deps.config();
         // Not after a disconnect or another Connect meanwhile, which have their own result.
         if (session === this.session && saved?.prefix === prefix) {
@@ -930,6 +948,9 @@ export class LibraryAccess {
             // The redirector's own refusal: no sign-in follows it.
             if (quiet >= SIGNED_IN_QUIET_MS && isRedirectorRefusal(window.lastResponse())
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) return 'not_enabled';
+            // The library doesn't provide the test article's publisher: OpenAthens never returns to it.
+            if (chain.gateway.kind === 'openathens' && chain.phase === 'service' && quiet >= SIGNED_IN_QUIET_MS
+                && isOpenAthensAccessDenied(await window.html())) return 'unconfirmed';
             // An EZproxy session still good: the server answers with a page of its
             // own that doesn't ask for the sign-in (the test article's site, which
             // it doesn't proxy).
@@ -946,7 +967,7 @@ export class LibraryAccess {
             // Only a page this sign-in loaded: a reused window may still show the previous one.
             if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
-                return 'unconfirmed';
+                return (window.lastResponse()?.status ?? 0) >= 500 ? 'publisher_down' : 'unconfirmed';
             }
             await this.deps.delay(POLL_MS);
         }

@@ -104,17 +104,18 @@ describe('prepared publisher test', () => {
         expect(document.body.textContent).not.toMatch(/saved|Show in Zotero|Review retries/);
     });
 
-    it.each(['signed_in', 'timed_out', 'not_enabled'])('uses the OpenAthens sign-in result (%s)', async outcome => {
+    it.each(['signed_in', 'publisher_down', 'timed_out', 'not_enabled'])('uses the OpenAthens sign-in result (%s)', async outcome => {
         const { run, library, win } = setup();
         library.kind = () => 'openathens';
+        const continues = outcome === 'signed_in' || outcome === 'publisher_down';
         library.signInHere.mockResolvedValue({ outcome, window: outcome === 'signed_in' ? { window: win } : null });
         await run();
         expect(library.signInHere).toHaveBeenCalledOnce();
-        expect(mocks.visit).toHaveBeenCalledTimes(outcome === 'signed_in' ? 14 : 0);
+        expect(mocks.visit).toHaveBeenCalledTimes(continues ? 14 : 0);
         const report = mocks.post.mock.calls[0][1];
-        expect(report.state).toBe(outcome === 'signed_in' ? 'completed' : 'stopped');
+        expect(report.state).toBe(continues ? 'completed' : 'stopped');
         expect(report.results[0].steps[0].step).toBe('sign_in');
-        if (outcome !== 'signed_in') expect(document.body.textContent).toContain('0 of 20 checked');
+        if (!continues) expect(document.body.textContent).toContain('0 of 20 checked');
     });
 
     it('records a browser deadline before the first paper as a skipped check', async () => {

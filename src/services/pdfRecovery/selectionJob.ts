@@ -10,7 +10,7 @@ import { CHECK_TIMEOUT_MS, canOpenCheckWindow, type PageWindow } from './checkWi
 import { freeMiss, localPdfHistoryEvidence } from './historyEvidence';
 import { LibraryDiscovery, nextReview, type PageChange } from './libraryDiscovery';
 import { itemDoi } from './itemPage';
-import { LIBRARY_ACCESS_CHANGED_EVENT, LIBRARY_FALLBACK_NAME } from './library/types';
+import { canTryPapers, LIBRARY_ACCESS_CHANGED_EVENT, LIBRARY_FALLBACK_NAME } from './library/types';
 import type { createLibraryAccess } from './library/zotero';
 import { isCheckPage, watchPageResponses, type PageResponse } from './pageResponses';
 import { attached, discover, recheck, revealResult, supportedPaper, unavailable, unknown, type Paper, type Selection } from './selection';
@@ -306,7 +306,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
                         const url = library.signInLink();
                         const login = url ? await library.signInHere(url) : null;
                         if (!current() || library.connectionVersion !== version) break;
-                        if (!login || !['signed_in', 'unconfirmed'].includes(login.outcome)) {
+                        if (!login || !canTryPapers(login.outcome)) {
                             const reason = login?.outcome === 'not_enabled' ? 'Institution link disabled'
                                 : login?.outcome === 'timed_out' ? 'Sign-in timed out' : signIn;
                             for (const [pending, record] of waiting) {

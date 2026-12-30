@@ -42,6 +42,7 @@ const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'uncon
     // Connect opens Springer Nature's direct link; a federation hub can refuse publishers it hasn't connected.
     refused: 'Your university’s sign-in doesn’t accept Springer Nature, where Beaver tests it. Try another access method.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
+    publisher_down: 'Couldn’t test the connection because Springer Nature’s sign-in isn’t working right now. Your settings are saved. Try again later.',
     // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
     unconfirmed_saml: 'Direct sign-in didn’t open.',
     not_enabled: 'OpenAthens disabled this library link. Check with your library.',

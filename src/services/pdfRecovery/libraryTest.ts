@@ -13,6 +13,7 @@ import { libraryResult, takeTurn } from './selectionJob';
 import { SelectionView } from './selectionView';
 import type { InstancePdfRecovery } from './service';
 import { windowSiteBrowser } from './siteBrowserSource';
+import { canTryPapers } from './library/types';
 
 type Access = ReturnType<typeof createLibraryAccess>;
 type Trace = ReturnType<typeof testTrace>;
@@ -192,7 +193,7 @@ export async function testLibraryAccess(recovery: InstancePdfRecovery, library: 
                             trace.record('sign_in');
                             const url = library.signInLink();
                             const login = url && await library.signInHere(url);
-                            if (!login || !['signed_in', 'unconfirmed'].includes(login.outcome)) {
+                            if (!login || !canTryPapers(login.outcome)) {
                                 result.outcome = 'skipped';
                                 result.reason = login && login.outcome === 'not_enabled' ? 'not_enabled'
                                     : login && login.outcome === 'timed_out' ? 'timeout' : 'needs_sign_in';

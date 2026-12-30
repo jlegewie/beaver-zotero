@@ -5,6 +5,8 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 import {
     LIBRARY_ATTEMPT_BUDGET_MS,
     LIBRARY_PACE_MS,
+    LIBRARY_FALLBACK_TEST_DOI,
+    LIBRARY_FALLBACK_TEST_URL,
     LIBRARY_TEST_DOI,
     LIBRARY_TEST_URL,
     LibraryAccess,
@@ -1279,6 +1281,102 @@ describe('LibraryAccess', () => {
             expect(library.connected()).toBe(false);
         });
 
+        it('ends Connect at once when the library doesn\'t provide the test article\'s publisher', async () => {
+            const { library, deps, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            windows[0].state.html = '<p>Error OA-AP-4032-01: Access denied</p>';
+            windows[0].visit([`${PREFIX}x`, 'https://sp.nature.com/saml/login', 'https://login.openathens.net/saml/x']);
+            await flush();
+            if (library.snapshot().activity) windows[0].end('timeout');
+            expect(await connecting).toBe('unconfirmed');
+            expect(deps.openWindow).toHaveBeenCalledTimes(1);
+        });
+
+        describe('while the test article\'s publisher is down', () => {
+            const down: [string, { status: number }] = ['https://secure.nature.com/saml2/authenticate/x', { status: 500 }];
+            const connectWhileDown = async () => {
+                const harness = setup();
+                harness.setConfig(null);
+                const connecting = harness.library.connect(PREFIX, 'Example Library');
+                await flush();
+                harness.windows[0].visit([`${PREFIX}x`, down], 3_000);
+                await flush();
+                return { ...harness, connecting };
+            };
+
+            it('confirms the link at a second publisher', async () => {
+                const { library, deps, windows, connecting } = await connectWhileDown();
+                expect(deps.openWindow).toHaveBeenLastCalledWith(libraryArticleLink(PREFIX, LIBRARY_FALLBACK_TEST_DOI), OPENATHENS_GATEWAY);
+                expect(library.connected()).toBe(false);
+                windows[1].visit([
+                    `${PREFIX}y`, 'https://oup-sp.sams-sigma.com/Shibboleth.sso/Login', 'https://login.openathens.net/saml',
+                    'https://sso.example.edu/login', 'https://login.openathens.net/saml/response', 'https://oup-sp.sams-sigma.com/Shibboleth.sso/SAML2/POST',
+                ]);
+                expect(await connecting).toBe('signed_in');
+                expect(library.snapshot()).toMatchObject({ connected: true, state: 'live', connectOutcome: null });
+            });
+
+            it.each([
+                ['is down too', 503],
+                ['opens without a sign-in', 200],
+            ])('reports the outage, not the link, when the second publisher %s', async (_case, status) => {
+                const { library, deps, windows, connecting } = await connectWhileDown();
+                windows[1].visit([`${PREFIX}y`, [LIBRARY_FALLBACK_TEST_URL, { status }]], 3_000);
+                expect(await connecting).toBe('publisher_down');
+                expect(deps.openWindow).toHaveBeenCalledTimes(2);
+                expect(deps.config()).toMatchObject({ prefix: PREFIX, confirmed: false });
+                expect(library.snapshot()).toMatchObject({ connected: false, connectOutcome: 'publisher_down', activity: null });
+            });
+
+            it('reports the outage when the library doesn\'t provide the second publisher', async () => {
+                const { library, windows, connecting } = await connectWhileDown();
+                const page = windows[1];
+                page.visit([`${PREFIX}y`, 'https://oup-sp.sams-sigma.com/Shibboleth.sso/Login', 'https://login.openathens.net/saml/x']);
+                await flush();
+                // OpenAthens's own sign-in: the user may be at it.
+                expect(library.snapshot()).toMatchObject({ activity: { step: 'sign_in' } });
+                page.state.html = '<p>Error OA-AP-4032-01: Access denied</p>';
+                await flush();
+                if (library.snapshot().activity) page.end('timeout');
+                expect(await connecting).toBe('publisher_down');
+            });
+
+            it('keeps the user\'s own closing of the second window as the result', async () => {
+                const { windows, connecting } = await connectWhileDown();
+                windows[1].end('user');
+                expect(await connecting).toBe('closed');
+            });
+
+            it('waits for a bot check that answers with a server error', async () => {
+                const { library, deps, windows, setConfig } = setup();
+                setConfig(null);
+                const connecting = library.connect(PREFIX, 'Example Library');
+                await flush();
+                windows[0].visit([`${PREFIX}x`, [down[0], { status: 503 }]], 60_000);
+                windows[0].state.title = 'Just a moment...';
+                await flush();
+                expect(deps.openWindow).toHaveBeenCalledTimes(1);
+                expect(library.snapshot()).toMatchObject({ activity: { step: 'sign_in' } });
+                windows[0].end('user');
+                expect(await connecting).toBe('closed');
+            });
+
+            it('forgets a sign-in prompt, so papers try their own publishers', async () => {
+                const { library, windows, setRespond } = setup();
+                setRespond(async () => ({ status: 'failed', reason: 'needs_sign_in', host: null }));
+                await library.fetch(ref('A'), fetchOptions());
+                expect(library.state()).toBe('needs_sign_in');
+                const signingIn = library.signIn(library.signInLink()!);
+                await flush();
+                windows[0].visit([`${PREFIX}x`, down], 3_000);
+                expect(await signingIn).toBe('publisher_down');
+                expect(library.state()).toBe('unknown');
+                expect(library.connected()).toBe(true);
+            });
+        });
+
         it('stops using a previously confirmed link when the redirector disables it', async () => {
             const { library, windows, attempts } = setup();
             const signingIn = library.signIn(library.signInLink()!);
@@ -2229,6 +2327,31 @@ describe('university sign-in (SAML)', () => {
             library.disconnect();
             setConfig({ kind: 'saml', prefix: LINK, name: 'HU Berlin', confirmed: true });
             expect((await library.fetch(ref('E'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+        });
+
+        it('signs in at a second publisher when Springer Nature is down', async () => {
+            const { library, deps, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            windows[0].visit(['https://fsso.springer.com/saml/login', ['https://fsso.springer.com/saml2/authenticate/x', { status: 500 }]], 3_000);
+            await flush();
+            expect((deps.openWindow as any).mock.lastCall[0]).toBe(samlDirectLink(IDP, LIBRARY_FALLBACK_TEST_DOI, LIBRARY_FALLBACK_TEST_URL)!.url);
+            windows[1].visit([idp, ['https://oup-sp.sams-sigma.com/shib', { status: 302 }], [`${LIBRARY_FALLBACK_TEST_URL}?login=true`, { status: 200 }]]);
+            expect(await connecting).toBe('signed_in');
+            expect(library.snapshot()).toMatchObject({ connected: true, kind: 'saml', connectOutcome: null });
+        });
+
+        it('reports the outage when the university turns only the second publisher away', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            windows[0].visit([['https://fsso.springer.com/saml/login', { status: 500 }]], 3_000);
+            await flush();
+            windows[1].visit([[`https://${SSO}/error`, { status: 400 }]], 1_000);
+            expect(await connecting).toBe('publisher_down');
+            expect(library.connected()).toBe(false);
         });
 
         it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {

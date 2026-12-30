@@ -387,6 +387,15 @@ describe('LibraryAccessSection', () => {
             expect(mocks.connect).toHaveBeenCalledWith(mocks.editor.prefix, 'Example');
         });
 
+        it('blames the publisher\'s outage, not the link, and keeps Try again', async () => {
+            mocks.editor.prefix = 'https://go.openathens.net/redirector/library.example.edu?url=';
+            mocks.snapshot = { connected: false, kind: 'openathens', name: 'Example', activity: null, connectOutcome: 'publisher_down' };
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Springer Nature’s sign-in isn’t working right now');
+            expect(container.textContent).not.toContain('check the link');
+            expect(button('Try again').disabled).toBe(false);
+        });
+
         it('explains how to retry or choose another university sign-in with a library saved', async () => {
             mocks.editor.prefix = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
             mocks.snapshot = { connected: false, kind: 'saml', name: 'University of Tübingen', activity: null, connectOutcome: 'unconfirmed' };
