@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { captureReaderSelection, selectionFromAnnotation } from '../../../src/runtime/readerSelection';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { captureReaderActionLocation, pdfPageFromIndex } from '../../../src/runtime/readerActionLocation';
 it('captures an EPUB page independently of subsequent reader movement', () => {
     let page = 7;
@@ -11,6 +11,16 @@ it('captures an EPUB page independently of subsequent reader movement', () => {
     page = 20;
     expect(location).toEqual({ contentKind: 'epub', currentPage: 8 });
 });
+it('captures the physical viewport without reading native labels', () => {
+    const view = {
+        _iframeWindow: { PDFViewerApplication: { pdfViewer: { currentPageNumber: 2 } } },
+        _getPageLabel: vi.fn(),
+    };
+    const reader = { type: 'pdf', _internalReader: { _primaryView: view } };
+    expect(captureReaderActionLocation(reader)).toEqual({ contentKind: 'pdf', currentPage: 2 });
+    expect(view._getPageLabel).not.toHaveBeenCalled();
+});
+
 it('preserves snapshot kind without inventing a PDF page', () => {
     expect(captureReaderActionLocation({ type: 'snapshot' })).toEqual({ contentKind: 'snapshot', currentPage: null });
 });
@@ -23,11 +33,11 @@ describe('captureReaderSelection', () => {
         } },
     });
 
-    it('uses the popup label for the first selected PDF page while keeping its physical number', () => {
+    it('ignores native PDF labels from both the live view and popup', () => {
         const position = { pageIndex: 0, rects: [[1, 2, 3, 4]] };
         const passage = { text: 'excerpt', position };
         const reader = pdfReader([passage], ['1739']);
-        const expected = { ...passage, page: 1, page_label: '1739' };
+        const expected = { ...passage, page: 1 };
         expect(captureReaderSelection(reader)).toEqual(expected);
         expect(captureReaderSelection(reader, { ...passage, pageLabel: '1739' })).toEqual(expected);
     });
@@ -56,7 +66,7 @@ describe('captureReaderSelection', () => {
         const popup = captureReaderSelection(reader, { text: '3 4', pageLabel: 'iv', position: { pageIndex: 3, rects, nextPageRects: rects } });
         rects[0][0] = 9;
         expect(live).toEqual({ text: '3\n\n4\n\n5', page: 4, position: { pageIndex: 3, rects: [[1,2,3,4]], nextPageRects: [[1,2,3,4]] } });
-        expect(popup).toEqual({ ...live, page_label: 'iv' });
+        expect(popup).toEqual(live);
     });
 
     it('copies PDF geometry into local arrays without calling methods in the reader iframe', () => {

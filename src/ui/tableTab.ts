@@ -179,7 +179,7 @@ export function openTableTab(
         return { tabID: existing, reused: true };
     }
 
-    const title = options.initial?.spec.title || String(item.getField('title') || '') || 'Table';
+    const title = options.initial?.spec.title || String(item.getField('title', false, true) || '') || 'Table';
     // `onRelease` is created before the entry it releases exists.
     const slot: { entry?: TableTabEntry } = {};
     const { tabID, pane } = addBeaverTab(win, {

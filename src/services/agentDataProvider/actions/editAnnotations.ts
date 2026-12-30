@@ -1,3 +1,5 @@
+import { annotationPageNumber } from "../../../runtime/readerActionLocation";
+import { createPrintedPageLookup } from "../../documentExtraction/cachedPrintedPageLabels";
 import { logger } from "@beaver/agent-core/platform/logger";
 import type {
     DeferredToolPreference,
@@ -82,6 +84,7 @@ type ResolvedTarget = {
     annotationType: string;
     ref: ZoteroItemReference;
     before: AnnotationBeforeSnapshot;
+    destinationPrintedPageLabel?: string;
     /**
      * The annotation's tags with their types, for writing back. `before.tags`
      * is names only (it is display data), and writing names back would file
@@ -475,7 +478,7 @@ function normalizeData(
  *
  * An item resolved by key carries primary data only, so reading
  * `annotationColor`/`annotationComment`/`getTags()` on a cold item throws.
- * `annotationDeferred` matters even though nothing here reads the position:
+ * Load `annotationDeferred` for the position and the native label:
  * saving an annotation rewrites the whole `itemAnnotations` row from in-memory
  * state, so an unloaded position/pageLabel would be persisted as NULL.
  */
@@ -688,6 +691,7 @@ async function partitionTargets(
     const skipped: SkippedAnnotation[] = [];
     const seen = new Set<string>();
     let relocationFailed = false;
+    const labelsFor = createPrintedPageLookup(signal);
 
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
         const { refs, relocation } = groups[groupIndex];
@@ -699,6 +703,12 @@ async function partitionTargets(
             if (typeof resolved === "string") {
                 skipped.push({ annotation_id: label, reason: resolved });
                 continue;
+            }
+            const page = annotationPageNumber(resolved.item.annotationPosition);
+            if (page) {
+                resolved.before.page_number = page;
+                const printed = (await labelsFor(resolved.attachment))?.[page - 1];
+                if (printed) resolved.before.printed_page_label = printed;
             }
             if (!relocation) {
                 targets.push(resolved);
@@ -725,6 +735,10 @@ async function partitionTargets(
                     ),
                     signal,
                 );
+                const destination = relocation.content_kind === "pdf" && annotationPageNumber(placement.position);
+                if (destination) {
+                    resolved.destinationPrintedPageLabel = (await labelsFor(resolved.attachment))?.[destination - 1];
+                }
                 targets.push(resolved);
                 placements.push(placement);
             } catch (error) {
@@ -759,7 +773,7 @@ function clip(value: string | undefined): string {
  * to the result, which is where undo reads them.
  */
 function previewSnapshot(
-    before: AnnotationBeforeSnapshot,
+    { before, destinationPrintedPageLabel }: ResolvedTarget,
 ): AnnotationPreviewSnapshot {
     return {
         annotation_id: before.annotation_id,
@@ -772,7 +786,10 @@ function previewSnapshot(
         color: before.color,
         comment: clip(before.comment),
         tags: before.tags,
-        ...(before.page_label !== undefined
+        ...(destinationPrintedPageLabel && { destination_printed_page_label: destinationPrintedPageLabel }),
+        ...(before.page_number && { page_number: before.page_number }),
+        ...(before.printed_page_label && { printed_page_label: before.printed_page_label }),
+        ...(!before.page_number && before.page_label !== undefined
             ? { page_label: before.page_label }
             : {}),
         ...(before.text !== undefined ? { text: clip(before.text) } : {}),
@@ -807,9 +824,7 @@ function survivingData(
     // as soon as the action resolves.
     const common = {
         skipped: mergeSkips(data.skipped, partition.skipped),
-        annotation_previews: partition.targets.map((target) =>
-            previewSnapshot(target.before),
-        ),
+        annotation_previews: partition.targets.map(previewSnapshot),
     };
     if (data.operation === "delete") {
         return {
@@ -1179,6 +1194,11 @@ async function refreshBeforeState(target: ResolvedTarget): Promise<void> {
     if (automatic.length) target.before.automatic_tags = automatic;
     else delete target.before.automatic_tags;
     target.before.page_label = item.annotationPageLabel ?? "";
+    const page = annotationPageNumber(item.annotationPosition);
+    if (page !== (target.before.page_number ?? null)) {
+        target.before.page_number = page ?? undefined;
+        delete target.before.printed_page_label;
+    }
     if (target.annotationType === "highlight")
         target.before.text = item.annotationText ?? "";
 }

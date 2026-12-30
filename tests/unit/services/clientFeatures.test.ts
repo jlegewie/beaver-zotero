@@ -66,6 +66,9 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // reason as list_items_include_children: they gate request fields a client
 // only honors if its handler implements them, and a build that predates them
 // drops the field and answers a narrower question without saying so.
+// zotero_search_filename is declaration-only because it gates a condition only
+// this client's search handler adds: Zotero has none for file names, so a build
+// that predates it drops the condition.
 // credit_confirmation is declaration-only because it gates an inbound event a
 // client only answers if it has the handler: a build that predates it drops the
 // event and stalls the run for the whole confirmation timeout, so the backend
@@ -139,8 +142,6 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // executes, renders and undoes edit_item_tags / edit_item_collections may be
 // offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
-    'word_context_v2',
-    'word_citation_catalogue_v1',
     'external_files',
     'pdf_candidates',
     'ask_user_question',
@@ -150,6 +151,9 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_nested_children',
     'list_items_special_collections',
     'list_items_standalone_attachments',
+    'zotero_search_filename',
+    'search_prefers_file',
+    'metadata_search_terms',
     'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',
@@ -246,7 +250,7 @@ function featuresFromVersion(version: string): string[] {
 // gates and declaration-only features mirrored in this file.
 const EXPECTED_DECLARED_FEATURES = [
     ...featuresFromVersion(CURRENT_VERSION),
-    ...DECLARATION_ONLY_FEATURES.filter(feature => !feature.startsWith('word_')),
+    ...DECLARATION_ONLY_FEATURES,
 ].sort();
 
 describe('client feature declaration (Lane C)', () => {
@@ -262,11 +266,8 @@ describe('client feature declaration (Lane C)', () => {
         expect(new Set(ZOTERO_PLUGIN_FEATURES).size).toBe(ZOTERO_PLUGIN_FEATURES.length);
     });
 
-    it('reserves document context for the Word chat connection', () => {
-        expect(CLIENT_FEATURES.WORD_CONTEXT_V2).toBe('word_context_v2');
-        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CONTEXT_V2);
-        expect(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1).toBe('word_citation_catalogue_v1');
-        expect(ZOTERO_PLUGIN_FEATURES).not.toContain(CLIENT_FEATURES.WORD_CITATION_CATALOGUE_V1);
+    it('keeps Word document access out of the plugin feature vocabulary', () => {
+        expect(ZOTERO_PLUGIN_FEATURES.some(feature => feature.startsWith('word_'))).toBe(false);
     });
 
     it('advertises the full feature set in the production handshake', async ({ onTestFinished }) => {

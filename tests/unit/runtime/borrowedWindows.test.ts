@@ -65,6 +65,7 @@ for (const name of ["beaverPreferences"]) {
         initialization = Promise.resolve(),
     ) {
         const container = {};
+        const registerRoot = vi.fn();
         const win: any = {
             closed: false,
             opener,
@@ -84,7 +85,7 @@ for (const name of ["beaverPreferences"]) {
                         ...Zotero,
                         initializationPromise: initialization,
                         uiReadyPromise: Promise.resolve(),
-                        UIProperties: { registerRoot: vi.fn() },
+                        UIProperties: { registerRoot },
                     },
                 }),
             },
@@ -93,11 +94,13 @@ for (const name of ["beaverPreferences"]) {
             readFileSync(`addon/content/${name}.js`, "utf8"),
             context,
         );
-        return { win, context, container };
+        return { win, context, container, registerRoot };
     }
     it(`${name} renders and unmounts from its explicit owner despite foreign focus and opener`, async () => {
-        const { win, context, container } = chromePage(new WeakRef(a), b);
+        const { win, context, container, registerRoot } = chromePage(new WeakRef(a), b);
         await context.onLoad();
+        // Zotero applies its font size and density to the element React renders into.
+        expect(registerRoot).toHaveBeenCalledWith(container);
         expect(win.__beaverOwnerWindowRef.deref()).toBe(a);
         const render =
             name === "beaverWindow"

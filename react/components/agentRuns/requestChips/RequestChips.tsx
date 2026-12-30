@@ -119,7 +119,7 @@ export function RequestChips({
     userPrompt,
     editing,
 }: {
-    userPrompt: BeaverAgentPrompt;
+    userPrompt: Pick<BeaverAgentPrompt, 'attachments' | 'filters'>;
     editing?: RequestChipsEditing;
 }) {
     const attachments = userPrompt.attachments ?? EMPTY_ATTACHMENTS;

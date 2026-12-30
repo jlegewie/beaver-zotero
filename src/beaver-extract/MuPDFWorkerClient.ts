@@ -1,3 +1,5 @@
+import { StaleWorkerError, WorkerSpawnError, type StaleReason } from "./workerFailure";
+export { StaleWorkerError, WorkerSpawnError } from "./workerFailure";
 import { DocumentWorkQueue } from "./DocumentWorkQueue";
 /**
  * MuPDFWorkerClient — main-thread client for the MuPDF WASM worker.
@@ -75,6 +77,7 @@ const COMPILED_WASM_WAIT_MS = 5_000;
  * second; the bound only matters if one stalls.
  */
 const WARMUP_WAIT_MS = 10_000;
+const SPAWN_RETRY_DELAY_MS = 100;
 
 export type ProactiveRecycleReason = "heap_limit" | "data_operation_limit";
 
@@ -442,6 +445,9 @@ export interface MuPDFWorkerStats {
     disposed: boolean;
     spawnCount: number;
     retryCount: number;
+    spawnRetryCount: number;
+    /** Warm-up of the current or last worker. A normal teardown interrupts a pending warm-up. */
+    prewarmStatus: "not_attempted" | "pending" | "succeeded" | "failed" | "interrupted";
     /** Ops sent with a resident reference in place of the PDF bytes. */
     residentRefCount: number;
     /** Resident references the worker no longer held (the bytes were resent). */
@@ -485,28 +491,6 @@ export interface MuPDFWorkerStats {
     lastLeaseReapTime: number | null;
     lastLeaseReapOp: string | null;
     lastLeaseReapAgeMs: number | null;
-}
-
-/**
- * Sentinel rejection thrown when the worker dies mid-flight.
- * Callers may treat this as transient and retry with a fresh worker.
- */
-export class StaleWorkerError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "StaleWorkerError";
-    }
-}
-
-/**
- * Thrown when the host window cannot currently spawn a worker.
- * This is separate from disposal, which is a permanent shutdown state.
- */
-export class WorkerSpawnError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "WorkerSpawnError";
-    }
 }
 
 /**
@@ -588,6 +572,12 @@ export class MuPDFWorkerClient {
      */
     private spawnCount = 0;
     private retryCount = 0;
+    private spawnRetryCount = 0;
+    private prewarmStatus: MuPDFWorkerStats["prewarmStatus"] = "not_attempted";
+    private readonly spawnRetryWaiters = new Set<() => void>();
+    // A worker can fail synchronously during configure or while a caller waits
+    // for its warm-up. Retain the cause only for callers holding that worker.
+    private readonly retiredFailures = new WeakMap<Worker, StaleWorkerError>();
     private residentRefCount = 0;
     private residentRefMissCount = 0;
     /**
@@ -1029,6 +1019,7 @@ export class MuPDFWorkerClient {
         this.lastLeaseReapAgeMs = ageMs;
         this.markStale(
             `busy-age lease exceeded (op=${reapedOp}, age=${ageMs}ms)`,
+            { failure: "unknown" },
         );
     }
 
@@ -1124,10 +1115,10 @@ export class MuPDFWorkerClient {
         if (this.disposed || this.worker) return;
         let worker: Worker;
         try {
-            worker = this.ensureWorker();
-        } catch (e) {
+            worker = this.ensureWorkerForWarmup();
+        } catch {
             getConfig().log(
-                `[MuPDFWorkerClient ${this.slotName}] standby spawn failed: ${e instanceof Error ? e.message : String(e)}`,
+                `[MuPDFWorkerClient ${this.slotName}] standby spawn failed`,
                 2,
             );
             return;
@@ -1151,12 +1142,24 @@ export class MuPDFWorkerClient {
             this.clearProactiveRecycleTimer();
             this.performProactiveRecycle(this.worker);
         }
-        const worker = this.ensureWorker();
+        const worker = this.ensureWorkerForWarmup();
         const warmup = this.warmUpWorker(worker);
         // An idle worker that needs no warm-up restarts its idle timeout, so a
         // worker stays up while the user keeps starting runs.
         if (this.warmup?.worker !== worker && this.inFlight === 0) this.armIdleTimer();
         await warmup;
+    }
+
+    /** Prewarm and standby have no retry, so a spawn failure is final. */
+    private ensureWorkerForWarmup(): Worker {
+        try {
+            return this.ensureWorker();
+        } catch (error) {
+            this.warmup = null;
+            this.prewarmStatus = error instanceof WorkerAbortError ? "interrupted" : "failed";
+            if (error instanceof WorkerSpawnError) this.recordStartFailure(error, error.phase);
+            throw error;
+        }
     }
 
     /**
@@ -1183,6 +1186,7 @@ export class MuPDFWorkerClient {
         ) {
             return Promise.resolve();
         }
+        this.prewarmStatus = "pending";
         this.warmupStarted.add(worker);
         this.warmupCount += 1;
         const startedAt = Date.now();
@@ -1194,6 +1198,7 @@ export class MuPDFWorkerClient {
                 {},
             ).then(
                 (result) => {
+                    if (this.warmup === entry) this.prewarmStatus = "succeeded";
                     this.warmedUp.add(worker);
                     if (!isConfigured()) return;
                     getConfig().log(
@@ -1204,10 +1209,9 @@ export class MuPDFWorkerClient {
                     );
                 },
                 (e) => {
-                    // Shutdown can unconfigure the package before a pending
-                    // warm-up is rejected; a worker torn down mid-warm-up
-                    // (dispose, idle reap, window change) is not a failure.
-                    if (!isConfigured()) return;
+                    const interrupted = e instanceof StaleWorkerError && e.reason === "worker_changed";
+                    if (this.warmup === entry) this.prewarmStatus = interrupted ? "interrupted" : "failed";
+                    if (interrupted || !isConfigured()) return;
                     getConfig().log(
                         `[MuPDFWorkerClient ${this.slotName}] warm-up failed: ${e instanceof Error ? e.message : String(e)}`,
                         e instanceof StaleWorkerError ? 3 : 2,
@@ -1470,13 +1474,7 @@ export class MuPDFWorkerClient {
         const cfg = getConfig();
         const mainWindow = cfg.createWorker ? null : cfg.getWorkerHost();
         if (!mainWindow && !cfg.createWorker) {
-            // Pre-spawn failure: no StartupEntry exists, so this never reaches
-            // markStale. Count it here so repeated hot-slot spawn failures still
-            // raise the restart prompt (this surfaces as worker_unavailable).
-            this.recordStartFailure("spawn failed: no main window available");
-            throw new WorkerSpawnError(
-                "MuPDFWorkerClient: no main window available to spawn worker",
-            );
+            throw new WorkerSpawnError("MuPDFWorkerClient: no main window available to spawn worker");
         }
 
         // If the worker was spawned from a different window, treat it as stale.
@@ -1492,39 +1490,40 @@ export class MuPDFWorkerClient {
 
         const WorkerCtor = (mainWindow as any)?.Worker as typeof Worker;
         if (!WorkerCtor && !cfg.createWorker) {
-            this.recordStartFailure("spawn failed: no Worker constructor");
-            throw new WorkerSpawnError(
-                "MuPDFWorkerClient: main window has no Worker constructor",
-            );
+            throw new WorkerSpawnError("MuPDFWorkerClient: main window has no Worker constructor");
         }
 
         let worker: Worker;
         try {
             worker = cfg.createWorker ? cfg.createWorker(cfg.workerUrl) : new WorkerCtor(cfg.workerUrl, { type: "module" });
         } catch (e) {
-            // A synchronous construction failure is also a pre-spawn failure
-            // (no StartupEntry yet). Count it and normalize to WorkerSpawnError
-            // so it classifies as worker_unavailable like the other paths.
-            const detail = e instanceof Error ? e.message : String(e);
-            this.recordStartFailure(`spawn failed: ${detail}`);
-            throw new WorkerSpawnError(
-                `MuPDFWorkerClient: worker construction failed: ${detail}`,
+            if (e instanceof WorkerAbortError) throw e;
+            const error = e instanceof WorkerSpawnError
+                ? e
+                : new WorkerSpawnError("Worker construction failed", "construction", e);
+            cfg.log(
+                `[MuPDFWorkerClient ${this.slotName}] spawn failed (${error.phase}, ${error.exceptionName ?? "unknown"})`,
+                2,
             );
+            throw error;
         }
+        // Detach any retiring warm-up before its promise settles. Its result
+        // cannot describe a fresh worker, even when this one starts cold.
+        this.warmup = null;
+        this.prewarmStatus = "not_attempted";
         this.spawnCount++;
         this.lastSpawnTime = Date.now();
         cfg.log(`[MuPDFWorkerClient ${this.slotName}] spawned new worker`, 3);
-        (worker as any).onmessage = (event: MessageEvent) =>
-            this.onWorkerMessage(worker, event);
-        (worker as any).onerror = (event: any) => {
-            const message = event?.message || "worker onerror";
-            cfg.log(`[MuPDFWorkerClient ${this.slotName}] worker.onerror: ${message}`, 1);
-            this.markStale(`worker.onerror: ${message}`, { startError: true });
+        worker.onmessage = (event) => {
+            if (this.worker === worker) this.onWorkerMessage(worker, event as MessageEvent);
         };
-        (worker as any).onmessageerror = (event: any) => {
-            const message = event?.message || "worker onmessageerror";
-            cfg.log(`[MuPDFWorkerClient ${this.slotName}] worker.onmessageerror: ${message}`, 1);
-            this.markStale(`worker.onmessageerror: ${message}`, { startError: true });
+        worker.onerror = (event) => {
+            if (this.worker !== worker) return;
+            this.markStale("worker.onerror", { startError: true, failure: "worker_error", cause: event?.error });
+        };
+        worker.onmessageerror = () => {
+            if (this.worker !== worker) return;
+            this.markStale("worker.onmessageerror", { startError: true, failure: "message_error" });
         };
 
         this.worker = worker;
@@ -1538,6 +1537,7 @@ export class MuPDFWorkerClient {
         // lost during startup, the ready handler sends a second configure
         // before any op is allowed through.
         this.resolveConfigurePayload(worker, startup);
+        if (this.worker !== worker) throw this.workerChanged(worker);
         return worker;
     }
 
@@ -1656,7 +1656,7 @@ export class MuPDFWorkerClient {
                 // retry spawn loads the binaries instead.
                 this.disableCompiledWasm("configure handshake timed out");
             }
-            this.markStale("configure handshake timed out", { startError: true });
+            this.markStale("configure handshake timed out", { startError: true, failure: "configure_timeout" });
         }, 15000);
         return entry;
     }
@@ -1688,8 +1688,8 @@ export class MuPDFWorkerClient {
                 return;
             }
             this.markStale(
-                `configure postMessage threw during ${reason}: ${e instanceof Error ? e.message : String(e)}`,
-                { startError: true },
+                `configure postMessage threw during ${reason}`,
+                { startError: true, failure: "post_failed", cause: e },
             );
         }
     }
@@ -1815,17 +1815,16 @@ export class MuPDFWorkerClient {
         } else {
             const error = rehydrateError(reply.error);
             if (isUnconfiguredWorkerError(reply.error)) {
-                this.markStale("worker received op before configure");
-                entry.reject(new StaleWorkerError("worker received op before configure"));
+                entry.reject(this.markStale("worker received op before configure", { failure: "not_configured" }));
             } else if (isFatalWorkerError(reply.error)) {
                 if (entry.fatalCandidate) {
                     this.rememberFatalOperation(
                         this.computeFatalOperationKey(entry.fatalCandidate),
                     );
                 }
-                this.markStale("fatal WASM error from worker");
+                this.markStale("fatal WASM error from worker", { failure: "worker_error" });
             } else if (isHeapExhaustionWorkerError(reply.error)) {
-                this.markStale("MuPDF WASM heap exhaustion from worker");
+                this.markStale("MuPDF WASM heap exhaustion from worker", { failure: "worker_error" });
             }
             entry.reject(error);
         }
@@ -1843,30 +1842,27 @@ export class MuPDFWorkerClient {
         }
         return startup.promise.then(() => {
             if (this.worker !== worker) {
-                throw new StaleWorkerError("stale worker: configured worker changed");
+                throw this.workerChanged(worker);
             }
         });
     }
 
-    /**
-     * Record a worker start-phase failure: bump the consecutive-failure streak
-     * and notify the host hook so it can prompt the user after repeated
-     * failures. Covers both post-spawn failures (handshake timeout, `onerror`,
-     * routed here from `markStale`) and pre-spawn failures (the
-     * `WorkerSpawnError` paths in `ensureWorker`, which never create a
-     * `StartupEntry` and so never reach `markStale`). Guarded so a host callback
-     * error can never break the caller.
-     */
-    private recordStartFailure(reason: string): void {
+    private workerChanged(worker: Worker): StaleWorkerError {
+        return this.retiredFailures.get(worker) ?? new StaleWorkerError("configured worker changed");
+    }
+
+    /** Count failed starts and ask the host to prompt after repeated failures. */
+    private recordStartFailure(error: WorkerSpawnError | StaleWorkerError, reason: string): void {
         if (this.disposed) return;
         this.consecutiveStartFailures++;
         if (!isConfigured()) return;
         try {
-            getConfig().onWorkerStartFailure?.({
+            const shown = getConfig().onWorkerStartFailure?.({
                 slotName: this.slotName,
                 consecutiveFailures: this.consecutiveStartFailures,
                 reason,
             });
+            if (typeof shown === "boolean") error.restartPromptShown ||= shown;
         } catch (e) {
             getConfig().log(
                 `[MuPDFWorkerClient ${this.slotName}] onWorkerStartFailure hook threw: ${e}`,
@@ -1881,8 +1877,8 @@ export class MuPDFWorkerClient {
      */
     private markStale(
         reason: string,
-        opts?: { startError?: boolean; proactive?: boolean },
-    ): void {
+        opts?: { startError?: boolean; proactive?: boolean; failure?: StaleReason; cause?: unknown },
+    ): StaleWorkerError {
         this.clearIdleTimer();
         this.clearBusyLeaseWatchdog();
         this.clearProactiveRecycleTimer();
@@ -1905,20 +1901,27 @@ export class MuPDFWorkerClient {
             }
         }
 
+        const stale = new StaleWorkerError(
+            `stale worker: ${reason}`,
+            startup && !startup.configured ? "configure" : "operation",
+            opts?.failure ?? "worker_changed",
+            opts?.cause,
+        );
         const pendingCount = this.pending.size;
         if (pendingCount > 0 || w) {
             // Log only when configured. markStale can be reached during
             // shutdown teardown after configure has been wiped. Proactive
             // retirement already emitted a detailed policy log above.
             if (isConfigured() && !opts?.proactive) {
+                const cause = stale.exceptionName ? `, ${stale.exceptionName}` : "";
                 getConfig().log(
-                    `[MuPDFWorkerClient ${this.slotName}] markStale (${reason}); rejecting ${pendingCount} pending`,
+                    `[MuPDFWorkerClient ${this.slotName}] markStale (${reason}${cause}); rejecting ${pendingCount} pending`,
                     2,
                 );
             }
         }
 
-        const stale = new StaleWorkerError(`stale worker: ${reason}`);
+        if (w) this.retiredFailures.set(w, stale);
         if (startup && startup.worker === w) {
             startup.reject(stale);
         }
@@ -1932,13 +1935,13 @@ export class MuPDFWorkerClient {
         // prompt the user to restart). Fired after state is cleared and pending
         // is rejected.
         if (startPhaseFailure) {
-            this.recordStartFailure(reason);
+            this.recordStartFailure(stale, reason);
         }
+        return stale;
     }
 
     /**
-     * Send an RPC to the worker. Transparently retries once if the worker
-     * went stale between dispatch and reply.
+     * Send an RPC with a single recovery attempt for transient worker failures.
      */
     async call<T>(
         op: string,
@@ -1957,7 +1960,19 @@ export class MuPDFWorkerClient {
             }
             return this.callAdmitted<T>(op, args, opts);
         };
-        return this.workQueue ? this.workQueue.run(admitted, opts.signal) : admitted();
+        try {
+            return await (this.workQueue ? this.workQueue.run(admitted, opts.signal) : admitted());
+        } catch (error) {
+            // A speculative spawn failure that recovers must never trigger a
+            // restart prompt. Count only the final failure after recovery.
+            if (error instanceof WorkerSpawnError) this.recordStartFailure(error, error.phase);
+            // Shared extraction waiters may have used a different slot for page count.
+            if (error instanceof StaleWorkerError || error instanceof WorkerSpawnError
+                || (error instanceof Error && error.name === "WorkerQueueFullError")) {
+                Object.assign(error, { slotName: this.slotName });
+            }
+            throw error;
+        }
     }
 
     private async callAdmitted<T>(
@@ -1973,29 +1988,54 @@ export class MuPDFWorkerClient {
         try {
             return await this.dispatch<T>(op, args, opts.signal, opts.timing);
         } catch (e) {
-            // Only retry on stale-worker recovery, and only when the client is
-            // still live. After dispose() the singleton slot has been cleared
-            // and respawning would orphan the new worker from shutdown
-            // cleanup — propagate the StaleWorkerError instead.
-            if (e instanceof StaleWorkerError && !this.disposed) {
-                if (opts.signal?.aborted) {
-                    throw new WorkerAbortError();
-                }
-                this.retryCount++;
-                if (opts.timing) {
-                    opts.timing.active = { phase: "worker_start", since: Date.now() };
-                    delete opts.timing.queueMs;
-                    delete opts.timing.opMs;
-                    delete opts.timing.residentDocument;
-                }
-                getConfig().log(
-                    `[MuPDFWorkerClient ${this.slotName}] retry op=${op} after stale worker`,
-                    2,
-                );
-                return await this.dispatch<T>(op, args, opts.signal, opts.timing);
+            if (this.disposed || !(e instanceof StaleWorkerError || (e instanceof WorkerSpawnError && e.retryable))) {
+                throw e;
             }
-            throw e;
+            if (opts.signal?.aborted) throw new WorkerAbortError();
+            if (e instanceof WorkerSpawnError) {
+                await this.waitForSpawnRetry(opts.signal);
+                if (opts.signal?.aborted) throw new WorkerAbortError();
+                if (this.disposed) throw e;
+                this.spawnRetryCount++;
+            } else {
+                this.retryCount++;
+            }
+            if (opts.timing) {
+                opts.timing.active = { phase: "worker_start", since: Date.now() };
+                delete opts.timing.queueMs;
+                delete opts.timing.opMs;
+                delete opts.timing.residentDocument;
+            }
+            getConfig().log(`[MuPDFWorkerClient ${this.slotName}] retry op=${op} after ${e.name}`, 2);
+            try {
+                return await this.dispatch<T>(op, args, opts.signal, opts.timing);
+            } catch (last) {
+                // The first attempt may have enqueued the prompt and the retry
+                // been debounced. Never mutate a sibling's shared stale error.
+                if (e.restartPromptShown && (last instanceof StaleWorkerError || last instanceof WorkerSpawnError)) {
+                    const copy = last instanceof StaleWorkerError
+                        ? new StaleWorkerError(last.message)
+                        : new WorkerSpawnError(last.message);
+                    throw Object.assign(copy, last, { restartPromptShown: true });
+                }
+                throw last;
+            }
         }
+    }
+
+    private waitForSpawnRetry(signal?: AbortSignal): Promise<void> {
+        return new Promise((resolve) => {
+            const finish = () => {
+                this.spawnRetryWaiters.delete(finish);
+                signal?.removeEventListener("abort", finish);
+                if (timer !== undefined) this.cancelTimer(timer);
+                resolve();
+            };
+            this.spawnRetryWaiters.add(finish);
+            signal?.addEventListener("abort", finish, { once: true });
+            const timer = this.scheduleTimer(finish, SPAWN_RETRY_DELAY_MS);
+            if (timer === undefined) finish();
+        });
     }
 
     private dispatch<T>(
@@ -2067,7 +2107,7 @@ export class MuPDFWorkerClient {
         signal?: AbortSignal,
     ): Promise<void> {
         if (signal?.aborted) {
-            this.markStale("startup aborted by caller");
+            if (this.worker === worker) this.markStale("startup aborted by caller");
             return Promise.reject(new WorkerAbortError());
         }
         if (!signal) return startup;
@@ -2082,7 +2122,7 @@ export class MuPDFWorkerClient {
                 settled = true;
                 cleanup();
                 if (signal.aborted) {
-                    this.markStale("startup aborted by caller");
+                    if (this.worker === worker) this.markStale("startup aborted by caller");
                     reject(new WorkerAbortError());
                     return;
                 }
@@ -2098,9 +2138,7 @@ export class MuPDFWorkerClient {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                if (this.worker === worker) {
-                    this.markStale("startup aborted by caller");
-                }
+                if (this.worker === worker) this.markStale("startup aborted by caller");
                 reject(new WorkerAbortError());
             };
 
@@ -2127,7 +2165,7 @@ export class MuPDFWorkerClient {
             return Promise.reject(new WorkerAbortError());
         }
         if (this.worker !== worker) {
-            return Promise.reject(new StaleWorkerError("configured worker changed"));
+            return Promise.reject(this.workerChanged(worker));
         }
         const extractions = this.extractionDispatches.get(worker) ?? 0;
         if (timing) {
@@ -2214,10 +2252,7 @@ export class MuPDFWorkerClient {
             worker.postMessage(message);
         } catch (e) {
             this.deletePending(message.id);
-            this.markStale(
-                `postMessage threw: ${e instanceof Error ? e.message : String(e)}`,
-            );
-            reject(new StaleWorkerError("postMessage threw"));
+            reject(this.markStale("postMessage threw", { failure: "post_failed", cause: e }));
         }
     }
 
@@ -2568,6 +2603,8 @@ export class MuPDFWorkerClient {
             disposed: this.disposed,
             spawnCount: this.spawnCount,
             retryCount: this.retryCount,
+            spawnRetryCount: this.spawnRetryCount,
+            prewarmStatus: this.prewarmStatus,
             residentRefCount: this.residentRefCount,
             residentRefMissCount: this.residentRefMissCount,
             consecutiveStartFailures: this.consecutiveStartFailures,
@@ -2611,6 +2648,7 @@ export class MuPDFWorkerClient {
     resetStats(): void {
         this.spawnCount = 0;
         this.retryCount = 0;
+        this.spawnRetryCount = 0;
         this.residentRefCount = 0;
         this.residentRefMissCount = 0;
         this.consecutiveStartFailures = 0;
@@ -2741,7 +2779,7 @@ export class MuPDFWorkerClient {
         args: Record<string, unknown>,
     ): Promise<T> {
         if (this.worker !== worker) {
-            return Promise.reject(new StaleWorkerError("configured worker changed"));
+            return Promise.reject(this.workerChanged(worker));
         }
         const id = this.nextId++;
         return new Promise<T>((resolve, reject) => {
@@ -2790,6 +2828,7 @@ export class MuPDFWorkerClient {
         // call (or runs synchronously inside it) sees the disposed flag and
         // refuses to retry / respawn.
         this.disposed = true;
+        for (const finish of this.spawnRetryWaiters) finish();
         this.markStale("dispose");
         if (isConfigured()) {
             const slot = getConfig().workerClientSlots[this.slotName];

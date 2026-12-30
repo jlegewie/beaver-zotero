@@ -5,7 +5,7 @@ import { resolveObjectIdReference } from '../../identity/libraryRef';
  */
 
 import type { AttachmentStub, ItemStub, ZoteroItemReference } from "../zotero";
-import type { WordSelectionAttachment } from "../../protocol/wordProtocol";
+import type { ClientExtension } from "../../protocol/agentProtocol";
 import type { TableReference } from "../../protocol/artifactProtocol";
 
 // Valid annotation types
@@ -19,10 +19,11 @@ export function isValidAnnotationType(type: string): type is ValidAnnotationType
     return VALID_ANNOTATION_TYPES.includes(type as ValidAnnotationType);
 }
 
-export type MessageAttachment =
+export type MessageAttachment = SharedAttachment | ClientExtension<'attachment'>;
+
+type SharedAttachment =
     | SourceAttachment
     | ItemMetadataAttachment
-    | WordSelectionAttachment
     | QuoteAttachment
     | AnnotationAttachment
     | NoteAttachment
@@ -38,10 +39,13 @@ export const MAX_QUOTE_TEXT_BYTES = 64_000;
 /** A reader passage is independent of both its source file and any saved annotation. */
 export interface QuoteAttachment extends TextSelection {
     type: 'quote';
+    /** Printed label for the first selected PDF page, if known. */
+    printed_page_label?: string;
     quote_id: string;
     source: ZoteroItemReference & { library_ref: string };
     content_kind: 'pdf' | 'epub' | 'snapshot';
     origin: 'manual' | 'automatic';
+    /** EPUB label, or the reader label in older saved PDF quotes. */
     page_label?: string;
     position?: QuotePosition;
     attachment?: AttachmentStub;
@@ -89,7 +93,8 @@ export interface AnnotationAttachment extends BaseMessageAttachment {
     text?: string;
     comment?: string;
     color: string;
-    page_label: string;
+    page_label?: string;
+    printed_page_label?: string;
     position: AnnotationPosition;
     date_modified: string;
     image_base64?: string;
@@ -189,6 +194,8 @@ export interface ReaderState {
     /** Device-portable library identity ("u" | "g<groupID>"). See `src/utils/libraryIdentity.ts`. */
     library_ref?: string;
     current_page: number | null;
+    /** Printed label from cached PDF metadata, if known. */
+    printed_page_label?: string;
     /** Reader type. Lets the backend route the active reader's selection to the
      *  correct locator model. Omitted only for unrecognized reader types. */
     content_kind?: 'pdf' | 'epub' | 'snapshot';
@@ -247,7 +254,8 @@ export interface Annotation {
     text?: string;
     comment?: string;
     color: string;
-    page_label: string;
+    page_label?: string;
+    printed_page_label?: string;
     position: AnnotationPosition;
     date_modified: string; // Timestamp in "YYYY-MM-DD HH:MM:SS" format (not strict ISO)
     image_base64?: string;
@@ -313,6 +321,33 @@ export function zoteroReferenceLookupKeys(ref: {
     return canonicalKey === legacyKey ? [canonicalKey] : [canonicalKey, legacyKey];
 }
 
+const sharedKinds: Record<SharedAttachment['type'], true> = {
+    source: true, item: true, annotation: true, note: true, collection: true,
+    saved_search: true, special_collection: true, quote: true, table: true, external_file: true,
+};
+
+/** Older clients can read saved chats containing attachments they cannot interpret. */
+export function isSharedAttachment(attachment: MessageAttachment): attachment is SharedAttachment {
+    return typeof attachment?.type === 'string' && Object.prototype.hasOwnProperty.call(sharedKinds, attachment.type);
+}
+
+let clientAttachmentKey: ((attachment: MessageAttachment) => string) | undefined;
+const opaqueKeys = new WeakMap<object, string>();
+let nextKey = 0;
+
+/** Return a stable, content-free key for host attachments. */
+export function setClientAttachmentKey(key?: (attachment: MessageAttachment) => string): void {
+    clientAttachmentKey = key;
+}
+
+function extensionKey(attachment: MessageAttachment): string {
+    const key = clientAttachmentKey?.(attachment);
+    if (key) return key;
+    // No trustworthy id in a foreign attachment. Keep distinct objects separate.
+    if (!opaqueKeys.has(attachment)) opaqueKeys.set(attachment, `unknown-${++nextKey}`);
+    return opaqueKeys.get(attachment)!;
+}
+
 /**
  * Stable key for any message attachment: `ext-<KEY>` for external files,
  * `<library_ref>-<zotero_key>` when portable identity is available, and the
@@ -320,12 +355,7 @@ export function zoteroReferenceLookupKeys(ref: {
  * reading identity fields off the union directly — external files have none.
  */
 export function messageAttachmentKey(attachment: MessageAttachment): string {
-    if (attachment.type === 'word_selection') {
-        // Quotes have no native handle. Keep their text out of element keys and diagnostics.
-        let hash = 0;
-        for (let i = 0; i < attachment.text.length; i++) hash = Math.imul(hash ^ attachment.text.charCodeAt(i), 16777619);
-        return `word-selection-${hash >>> 0}`;
-    }
+    if (!isSharedAttachment(attachment)) return extensionKey(attachment);
     if (attachment.type === 'quote') return `quote-${attachment.quote_id}`;
     if (attachment.type === 'table') return attachment.reference.key;
     if (isExternalFileAttachment(attachment)) {
@@ -340,7 +370,7 @@ export function messageAttachmentKey(attachment: MessageAttachment): string {
 
 /** Portable and legacy aliases used to look up an existing attachment. */
 export function messageAttachmentLookupKeys(attachment: MessageAttachment): string[] {
-    if (attachment.type === 'table' || attachment.type === 'quote' || attachment.type === 'word_selection') return [messageAttachmentKey(attachment)];
+    if (!isSharedAttachment(attachment) || attachment.type === 'table' || attachment.type === 'quote') return [messageAttachmentKey(attachment)];
     if (isExternalFileAttachment(attachment)) {
         return [`ext-${attachment.ext_key}`];
     }
@@ -360,8 +390,8 @@ export function messageAttachmentLookupKeys(attachment: MessageAttachment): stri
  * or an attached item swallows a collection that merely shares its key.
  */
 function attachmentNamespace(attachment: MessageAttachment): string {
+    if (!isSharedAttachment(attachment)) return 'client';
     switch (attachment.type) {
-        case 'word_selection': return 'word_selection';
         case 'quote': return 'quote';
         case 'collection': return 'collection';
         case 'saved_search': return 'search';
@@ -426,8 +456,8 @@ export function messageAttachmentsHaveSameIdentity(
     left: MessageAttachment,
     right: MessageAttachment,
 ): boolean {
-    if (left.type === 'word_selection' || right.type === 'word_selection') {
-        return left.type === 'word_selection' && right.type === 'word_selection' && left.text === right.text;
+    if (!isSharedAttachment(left) || !isSharedAttachment(right)) {
+        return messageAttachmentIdentity(left) === messageAttachmentIdentity(right);
     }
     if (left.type === 'quote' || right.type === 'quote') {
         return left.type === 'quote' && right.type === 'quote' && left.quote_id === right.quote_id;

@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@beaver/agent-core/platform/logger", () => ({ logger: vi.fn() }));
 vi.mock("../../../../src/services/agentDataProvider/utils", () => ({
   getAttachmentFileStatus: vi.fn(),
-  isLibrarySearchable: vi.fn(() => true),
+  checkLibraryExcluded: vi.fn(() => null),
 }));
 
+import { checkLibraryExcluded } from "../../../../src/services/agentDataProvider/utils";
 import {
   createHighlightAnnotation,
   createNoteAnnotation,
@@ -98,6 +99,27 @@ describe("createAnnotation tag application", () => {
     expect(constructedItems[0].saveTx).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["file inspection", "parent save"])("rechecks access after %s", async (phase) => {
+    const revoke = () => vi.mocked(checkLibraryExcluded).mockReturnValueOnce({ message: "Library excluded" });
+    const attachment = Object.assign(mockAttachment(), {
+      attachmentContentType: "application/octet-stream",
+      attachmentFilename: "file.pdf",
+      saveTx: vi.fn(async () => { if (phase === "parent save") revoke(); }),
+    });
+    Object.assign(Zotero, {
+      Libraries: { get: () => ({ editable: true }) },
+      File: { getSample: async () => { if (phase === "file inspection") revoke(); return "%PDF-1.4"; } },
+      MIME: { sniffForMIMEType: () => "application/pdf" },
+    });
+    await expect(createHighlightAnnotation(attachment, {
+      pageIndex: 0,
+      boxes: [{ l: 10, t: 20, r: 110, b: 50, coord_origin: CoordOrigin.TOPLEFT }],
+      text: "highlighted text",
+    })).rejects.toThrow("Library excluded");
+    expect(attachment.saveTx).toHaveBeenCalledTimes(phase === "parent save" ? 1 : 0);
+    expect(constructedItems[0].saveTx).not.toHaveBeenCalled();
+  });
+
   it("corrects a mislabelled parent PDF before saving the annotation", async () => {
     const attachment = Object.assign(mockAttachment(), {
       attachmentContentType: "application/octet-stream",
@@ -169,6 +191,21 @@ describe("createAnnotation tag application", () => {
       comment: 'A note',
     });
     expect((constructedItems[0] as any).annotationPageLabel).toBe('220');
+  });
+
+  it("keeps a cover unnumbered when another page has print", async () => {
+    const cache = (globalThis as any).Zotero.Beaver.documentCache;
+    cache.getMetadata.mockResolvedValue({
+      pages: [geometry, geometry], pageCount: 2, pageLabels: { 0: '1' }, derivedPageLabels: { 1: 'iii' },
+    });
+    await createNoteAnnotation(mockAttachment(), {
+      notePosition: { page_index: 0, x: 100, y: 100, side: 'right', coord_origin: CoordOrigin.TOPLEFT },
+      comment: 'A note',
+    });
+    const saved = constructedItems[0] as any;
+    expect(saved.annotationPageLabel).toBe('-');
+    expect(JSON.parse(saved.annotationPosition).pageIndex).toBe(0);
+    expect(cache.getMetadata).toHaveBeenCalledOnce();
   });
 
   it("applies note tags before saveTx", async () => {

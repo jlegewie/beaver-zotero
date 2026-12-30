@@ -152,7 +152,7 @@
 .beaver-root .webapp-otp-input {
     width: 3rem;
     /* Six of these and five gaps have to fit a column whose width belongs to
-       the user: a Zotero pane and a Word task pane are both dragged to taste,
+       the user: a host pane can be resized,
        and a row of fixed boxes clips the last digit rather than reflowing —
        the one box the person is about to type into. Shrink but never grow, so
        anything wide enough for six 3rem boxes renders exactly as before and

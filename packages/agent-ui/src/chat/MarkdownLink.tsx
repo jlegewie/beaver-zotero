@@ -1,86 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { atom, useAtomValue } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import { resolveObjectIdReference } from '@beaver/agent-core/identity/libraryRef';
-import { parseItemLinkHref, type ItemLinkTarget } from '@beaver/agent-core/identity/itemLinks';
+import { parseItemLinkHref } from '@beaver/agent-core/identity/itemLinks';
 import { isHttpUrl, parseWebLinkHref } from '@beaver/agent-core/identity/webPages';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { getHost } from '../host';
 import type { LinkedObject } from '../host/types';
+import { useLinkedObject } from './useLinkedObject';
 import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, Icon, NoteIcon, PdfIcon, TableIcon } from '../icons';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
-
-// =============================================================================
-// What a key names
-// =============================================================================
-
-/** Resolved kinds, by object id. A miss is retried after a while: the object may not exist yet. */
-const resolvedObjects = new Map<string, { value: LinkedObject | null; at: number }>();
-const pendingObjects = new Map<string, Promise<LinkedObject | null>>();
-const MISS_TTL_MS = 10_000;
-const MAX_RESOLVED_OBJECTS = 500;
-
-function cachedObject(objectId: string): LinkedObject | null | undefined {
-    const entry = resolvedObjects.get(objectId);
-    if (!entry) return undefined;
-    if (entry.value === null && Date.now() - entry.at > MISS_TTL_MS) {
-        resolvedObjects.delete(objectId);
-        return undefined;
-    }
-    return entry.value;
-}
-
-/** Resolve an object id through the host; null at once when the host cannot. */
-function lookUpObject(objectId: string): Promise<LinkedObject | null> | null {
-    const pending = pendingObjects.get(objectId);
-    if (pending) return pending;
-    const itemData = getHost().itemData;
-    const ref = resolveObjectIdReference(objectId);
-    if (!itemData?.resolveLinkedObject || !ref) return null;
-    const lookup = itemData
-        .resolveLinkedObject(ref)
-        .catch(() => null)
-        .then((value) => {
-            pendingObjects.delete(objectId);
-            if (resolvedObjects.size >= MAX_RESOLVED_OBJECTS) resolvedObjects.clear();
-            resolvedObjects.set(objectId, { value, at: Date.now() });
-            return value;
-        });
-    pendingObjects.set(objectId, lookup);
-    return lookup;
-}
-
-/**
- * What an object link's key names, from the host. `undefined` while it is
- * being resolved, null when the host cannot say. Results are kept per object
- * id, so a link the chat re-mounts while a response streams draws its icon at
- * once instead of resolving it again.
- */
-function useLinkedObject(link: ItemLinkTarget | null): LinkedObject | null | undefined {
-    const objectId = link?.kind === 'object' ? link.objectId : null;
-    const [resolved, setResolved] = useState(() => (objectId ? cachedObject(objectId) : undefined));
-    useEffect(() => {
-        if (!objectId) return undefined;
-        const cached = cachedObject(objectId);
-        setResolved(cached);
-        if (cached !== undefined) return undefined;
-        const lookup = lookUpObject(objectId);
-        if (!lookup) {
-            setResolved(null);
-            return undefined;
-        }
-        let cancelled = false;
-        void lookup.then((value) => {
-            if (!cancelled) setResolved(value);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [objectId]);
-    if (link?.kind === 'collection') return { kind: 'collection' };
-    return objectId ? resolved : null;
-}
 
 /** The type icon of a library object. No icon for a kind it cannot name. */
 function objectIcon(object: LinkedObject | null | undefined): IconComponent | null {
@@ -159,8 +89,10 @@ export function MarkdownLink({ href, children, title, node: _node, ...props }: M
     );
     const webUrl = useAtomValue(webUrlAtom);
     const reveal = itemLink?.kind === 'collection' ? navigation?.revealCollection : navigation?.revealObject;
-    // Only a link the host can follow asks what its object is.
-    const object = useLinkedObject(reveal ? itemLink : null);
+    // Only a link the host can follow asks what its object is; a collection URI
+    // already says.
+    const resolved = useLinkedObject(reveal && itemLink?.kind === 'object' ? itemLink.objectId : null);
+    const object: LinkedObject | null | undefined = itemLink?.kind === 'collection' ? { kind: 'collection' } : resolved;
 
     // What the link opens, and what its hover and icon say about it.
     let open: (() => void) | null = null;

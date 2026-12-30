@@ -173,8 +173,8 @@ const TASKS: TaskWords[] = [
             tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length, or send as is.',
         },
         completion: {
-            tip: 'Click a citation to open the passage it cites.',
-            reuse: 'Next time, select papers or a collection and {action}.',
+            tip: 'Click a citation to see its source.',
+            reuse: 'To review another topic, {action}.',
             noteTip: 'Your review is saved as a Zotero note. Export it to Word, PDF or LaTeX with',
             docsUrl: `${DOCS_BASE_URL}/notes`,
         },

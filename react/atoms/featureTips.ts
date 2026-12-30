@@ -5,11 +5,10 @@ import { atom } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
 import { FEATURE_TIPS, type FeatureTipId } from '../constants/featureTips';
-import { popupMessagesAtom } from './ui';
+import { panelPopupMessagesAtom, visibleFloatingPopupMessagesAtom } from './ui';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import {
     addFloatingPopupMessageAtom,
-    floatingPopupMessagesAtom,
     removeFloatingPopupMessageAtom,
 } from './floatingPopup';
 import {
@@ -53,7 +52,7 @@ export const showFeatureTipAtom = atom(
                 logger(`showFeatureTipAtom: Holding "${tipId}" (another tip was shown recently)`);
                 return false;
             }
-            if (get(floatingPopupMessagesAtom).length > 0 || get(popupMessagesAtom).length > 0) {
+            if (get(visibleFloatingPopupMessagesAtom).length > 0 || get(panelPopupMessagesAtom).length > 0) {
                 logger(`showFeatureTipAtom: Holding "${tipId}" (another popup is showing)`);
                 return false;
             }

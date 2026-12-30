@@ -38,6 +38,7 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { clientCodeErrors } from "../verify-client-code.mjs";
 
 const pkgDir = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(pkgDir, "src");
@@ -68,7 +69,7 @@ const declaredDeps = new Set([
 ]);
 const nodeBuiltins = new Set(builtinModules);
 
-const setupErrors = [];
+const setupErrors = clientCodeErrors(srcDir);
 
 // The package is never installed on its own: the repo has no workspaces, so
 // this manifest is documentation for external consumers while the typecheck
@@ -111,6 +112,14 @@ for (const name of Object.keys(manifest.peerDependencies ?? {})) {
 if (ts.sys.directoryExists(path.join(pkgDir, "node_modules"))) {
   setupErrors.push(
     "packages/agent-core/node_modules exists — the package must resolve its dependencies from the repo root, or the typecheck stops reflecting the version the plugin ships.",
+  );
+}
+
+// This repo resolves the package through path mappings, so only other clients
+// notice a wrong entry here.
+if (manifest.exports?.["./*"] !== "./src/*.ts") {
+  setupErrors.push(
+    `package.json \`exports\` must be {"./*": "./src/*.ts"}; it is ${JSON.stringify(manifest.exports)}.`,
   );
 }
 
@@ -222,6 +231,7 @@ const entryPaths = [
   "src/run-state/runStatusVisibility.ts",
   "src/run-state/streamActivity.ts",
   "src/citations/atoms.ts",
+  "src/citations/pageDisplay.ts",
   "src/citations/externalReferences.ts",
   "src/layouts/table.ts",
   "src/layouts/tableMutations.ts",

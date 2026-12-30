@@ -1,3 +1,4 @@
+import { hasTableShape, isTableAttachment } from '../artifacts/tableItemIdentity';
 /**
  * Agent Data Provider
  * 
@@ -35,7 +36,7 @@ import {
     readItemField,
     ROW_DATA_TYPES,
 } from './utils';
-import { addSearchCondition, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
+import { addSearchCondition, FILENAME_CONDITION_FIELD, findVacuousNegation, InvalidConditionError, vacuousNegationMessage } from './searchConditions';
 
 
 /**
@@ -117,7 +118,8 @@ function filterOutAnnotationItemIds(itemIds: number[]): Promise<number[]> {
  * Uses Zotero's native search API.
  */
 export async function handleZoteroSearchRequest(
-    request: WSZoteroSearchRequest
+    request: WSZoteroSearchRequest,
+    options: { filesOnly?: boolean; strict?: boolean; onNote?: (message: string) => void } = {},
 ): Promise<WSZoteroSearchResponse> {
     logger(`handleZoteroSearchRequest: Processing ${request.conditions.length} conditions`, 1);
 
@@ -189,6 +191,7 @@ export async function handleZoteroSearchRequest(
         const warnings: string[] = [];
 
         // Add search conditions
+        const itemTypeConditions: ZoteroSearchCondition[] = [];
         for (const condition of request.conditions) {
             const isScoped = scopeSearch !== null && isScopableCollectionCondition(condition);
             // Two calls rather than one call on a chosen target: forming the
@@ -202,7 +205,32 @@ export async function handleZoteroSearchRequest(
             if (added && isScoped) {
                 scopedConditionCount++;
             }
+            if (added && condition.field === 'itemType') {
+                itemTypeConditions.push(condition);
+            }
         }
+
+        // A filename condition matches attachments only, so next to a category or
+        // item type without them it selects nothing. Say so, or an empty page
+        // reads as "no such file".
+        if (request.conditions.some(condition => condition.field === FILENAME_CONDITION_FIELD)) {
+            const matchesNothing = `Condition field='${FILENAME_CONDITION_FIELD}' matches attachments only, so it matches nothing with `;
+            const excludingType = request.join_mode === 'any' ? undefined : itemTypeConditions.find(({ operator, value }) =>
+                (operator === 'is' && !!value && value !== 'attachment') || (operator === 'isNot' && value === 'attachment'));
+            if (excludingType) {
+                warnings.push(
+                    `${matchesNothing}itemType ${excludingType.operator} '${excludingType.value}'. `
+                        + "Remove that condition and use item_category='attachment'."
+                );
+            } else if ((!anyItemTypeCondition || options.strict) && (itemCategory === 'regular' || itemCategory === 'note')) {
+                warnings.push(
+                    `${matchesNothing}item_category='${itemCategory}'. `
+                        + "Use item_category='attachment', or 'all' to match other items too."
+                );
+            }
+        }
+
+        if (options.strict && warnings.length) throw new Error(warnings.join(' '));
 
         // A negated prose phrase that matches nothing excludes nothing, so the
         // results below are every item the other filters allow rather than a
@@ -214,7 +242,9 @@ export async function handleZoteroSearchRequest(
             library.libraryID, request.conditions, 'handleZoteroSearchRequest',
         );
         if (vacuous) {
-            warnings.push(vacuousNegationMessage(vacuous, 'applied'));
+            const message = vacuousNegationMessage(vacuous, 'applied');
+            if (options.onNote) options.onNote(message);
+            else warnings.push(message);
         }
 
         // Item category filter.
@@ -228,7 +258,7 @@ export async function handleZoteroSearchRequest(
         // the whole library. For 'any' the category is therefore applied as a
         // post-filter on the matched itemIDs instead; 'all' keeps the
         // condition-based filter so Zotero's SQL does the work.
-        const categoryFilter = anyItemTypeCondition ? undefined : ITEM_CATEGORY_TYPE_FILTERS.get(itemCategory);
+        const categoryFilter = anyItemTypeCondition && !options.strict ? undefined : ITEM_CATEGORY_TYPE_FILTERS.get(itemCategory);
         const categoryNeedsPostFilter = request.join_mode === 'any';
 
         if (categoryFilter && !categoryNeedsPostFilter) {
@@ -298,6 +328,15 @@ export async function handleZoteroSearchRequest(
             itemIds = await filterOutAnnotationItemIds(itemIds);
         }
 
+        // File listings exclude tables before counting or paging.
+        if (options.filesOnly && itemIds.length) {
+            const candidates = (await Zotero.Items.getAsync(itemIds)).filter(hasTableShape);
+            if (candidates.length) {
+                await Zotero.Items.loadDataTypes(candidates, ['itemData']);
+                const tables = new Set(candidates.filter(isTableAttachment).map(item => item.id));
+                itemIds = itemIds.filter(id => !tables.has(id));
+            }
+        }
         const totalCount = itemIds.length;
 
         // Apply pagination
@@ -504,6 +543,7 @@ export async function handleZoteroSearchRequest(
 
                         const resultItem: RegularSearchResultItem = {
                             result_type: 'regular',
+                            ...(options.strict && { date_added: item.dateAdded, date_modified: item.dateModified }),
                             item_id: modelObjectId(item.libraryID, item.key),
                             library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
                             item_type: item.itemType,
@@ -552,7 +592,7 @@ export async function handleZoteroSearchRequest(
             items: [],
             total_count: 0,
             error: error instanceof Error ? error.message : String(error),
-            error_code: error instanceof CollectionResolutionError ? error.code : 'search_failed',
+            error_code: error instanceof CollectionResolutionError || error instanceof InvalidConditionError ? error.code : 'search_failed',
         };
     }
 }

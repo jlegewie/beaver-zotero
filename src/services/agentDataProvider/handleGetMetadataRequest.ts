@@ -9,6 +9,7 @@ import { cleanMetadataUrl } from '../../utils/metadataUrl';
  * The Beaver agent is the primary agent that handles chat completions and tool execution.
  */
 
+import { createPrintedPageLookup } from '../documentExtraction/cachedPrintedPageLabels';
 import { logger } from '@beaver/agent-core/platform/logger';
 import {
     ItemProjectionDetail,
@@ -66,6 +67,7 @@ export async function handleGetMetadataRequest(
 
     const items: Record<string, any>[] = [];
     const notFound: string[] = [];
+    const labelsFor = createPrintedPageLookup();
 
     for (const itemId of request.item_ids) {
         try {
@@ -201,7 +203,7 @@ export async function handleGetMetadataRequest(
                 // both async so a cold cache doesn't drop the parent linkage.
                 const attachmentId = item.parentItemID;
                 const attachment = attachmentId ? await Zotero.Items.getAsync(attachmentId) : null;
-                let attachmentInfo: { item_id: string } | null = null;
+                let attachmentInfo: { item_id: string; attachment: Zotero.Item; printedLabels: Record<string, string> | null } | null = null;
                 let itemInfo: {
                     item_id: string;
                     item_type?: string | null;
@@ -210,7 +212,11 @@ export async function handleGetMetadataRequest(
                     year?: number | null;
                 } | null = null;
                 if (attachment) {
-                    attachmentInfo = { item_id: modelObjectId(attachment.libraryID, attachment.key) };
+                    attachmentInfo = {
+                        item_id: modelObjectId(attachment.libraryID, attachment.key),
+                        attachment,
+                        printedLabels: await labelsFor(attachment),
+                    };
                     const regularId = attachment.parentItemID;
                     const regular = regularId ? await Zotero.Items.getAsync(regularId) : null;
                     if (regular) {
@@ -220,7 +226,7 @@ export async function handleGetMetadataRequest(
                             item_type: regular.itemType,
                             title: regular.getDisplayTitle?.() || '',
                             creators: formatCreatorsString(regular.getCreators?.()),
-                            year: extractYear(regular.getField('date')),
+                            year: extractYear(regular.getField('date', false, true)),
                         };
                     }
                 }
@@ -241,8 +247,9 @@ export async function handleGetMetadataRequest(
             if ('url' in itemData) itemData.url = cleanMetadataUrl(itemData.url);
             itemData.library_ref = libraryRefForLibraryID(libraryId) ?? undefined;
             
-            // Return all fields (including tags and collections)
+            // Raw relations can identify the source of a copy in an excluded library.
             const result: Record<string, any> = { ...itemData };
+            delete result.relations;
 
             // The citation-shaped labels, which `toJSON` does not carry. Only
             // for regular items: a note or attachment has no reference to

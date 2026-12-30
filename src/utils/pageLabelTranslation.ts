@@ -255,6 +255,8 @@ export function translateLinkPageLabelToNumber(
     const declared = declaredReadbackLabels(pageLabels);
     const locator = locatorReadbackLabels(pageLabels);
     if (linkPage) {
+        // A repeated whole label such as A-3 is ambiguous without the URL.
+        if (locator?.[linkPage - 1] === locStr || declared?.[linkPage - 1] === locStr) return String(linkPage);
         for (const physicalFallback of [false, true]) {
             for (const labels of [locator, declared]) {
                 const translated = tryTranslatePageLabelToNumber(labels, locStr, { physicalFallback });
@@ -287,7 +289,7 @@ export function firstPageNumber(pageStr: string | null | undefined): number | un
     const match = pageStr?.match(/^\s*(\d+)/);
     if (!match) return undefined;
     const page = parseInt(match[1], 10);
-    return page > 0 ? page : undefined;
+    return Number.isSafeInteger(page) && page > 0 ? page : undefined;
 }
 
 /** Format distinct physical pages as compact ranges, using display labels when available. */

@@ -12,6 +12,7 @@ import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions'
 /** A /slash-command pill present in the editor, with the action identity it
  *  carries so the send path can resolve it back to the action's prompt. */
 export interface SlashCommandDescriptor {
+    fromHome?: boolean;
     commandName: string;
     actionId: string;
     /** UTF-16 start of this pill in the local draft. Absent on saved actions and older drafts. */
@@ -186,6 +187,7 @@ export function slashDescriptorsEqual(
     return a.length === b.length && a.every((p, i) =>
         p.commandName === b[i].commandName &&
         p.actionId === b[i].actionId &&
+        p.fromHome === b[i].fromHome &&
         p.offset === b[i].offset &&
         p.targetType === b[i].targetType &&
         p.title === b[i].title &&

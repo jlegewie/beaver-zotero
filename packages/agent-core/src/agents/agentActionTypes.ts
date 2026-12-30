@@ -391,6 +391,15 @@ function normalizeZoteroItemReference(raw: any): ZoteroItemReference {
     };
 }
 
+function annotationPageFields(row: any) {
+    const page = row?.page_number ?? row?.pageNumber;
+    const printed = row?.printed_page_label ?? row?.printedPageLabel;
+    return {
+        ...(Number.isInteger(page) && page > 0 ? { page_number: page } : {}),
+        ...(typeof printed === 'string' ? { printed_page_label: printed } : {}),
+    };
+}
+
 /** Pre-change display state of the annotations an edit_annotations action targets. */
 function normalizeAnnotationPreviews(raw: any): AnnotationPreviewSnapshot[] {
     if (!Array.isArray(raw)) return [];
@@ -403,7 +412,11 @@ function normalizeAnnotationPreviews(raw: any): AnnotationPreviewSnapshot[] {
         color: typeof row?.color === 'string' ? row.color : '',
         comment: typeof row?.comment === 'string' ? row.comment : '',
         tags: normalizeAnnotationTags(row?.tags) ?? [],
+        ...annotationPageFields(row),
         ...(typeof row?.page_label === 'string' ? { page_label: row.page_label } : {}),
+        ...(typeof (row?.destination_printed_page_label ?? row?.destinationPrintedPageLabel) === 'string'
+            ? { destination_printed_page_label: row.destination_printed_page_label ?? row.destinationPrintedPageLabel }
+            : {}),
         ...(typeof row?.text === 'string' ? { text: row.text } : {}),
     }));
 }
@@ -416,6 +429,9 @@ function normalizeCreateAnnotationBaseItem(item: any) {
         loc_raw: String(item?.loc_raw ?? item?.locRaw ?? ''),
         loc: item?.loc ?? { kind: 'unknown', value: '', raw: '' },
         page_label: item?.page_label ?? item?.pageLabel ?? null,
+        ...(typeof (item?.printed_page_label ?? item?.printedPageLabel) === 'string'
+            ? { printed_page_label: item.printed_page_label ?? item.printedPageLabel }
+            : {}),
         section_href: item?.section_href ?? item?.sectionHref ?? null,
         section_ordinal: item?.section_ordinal ?? item?.sectionOrdinal ?? null,
         anchor_id: item?.anchor_id ?? item?.anchorId ?? null,
@@ -801,6 +817,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
                     ? { annotation_type: String(snapshot.annotation_type ?? snapshot.annotationType ?? '') }
                     : {}),
                 ...(typeof snapshot.text === 'string' ? { text: snapshot.text } : {}),
+                ...annotationPageFields(snapshot),
                 ...(snapshot.page_label !== undefined || snapshot.pageLabel !== undefined
                     ? { page_label: String(snapshot.page_label ?? snapshot.pageLabel ?? '') }
                     : {}),

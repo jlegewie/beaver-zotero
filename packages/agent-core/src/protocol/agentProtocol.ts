@@ -1,9 +1,4 @@
 export type { DuplicatesRequest, DuplicatesResponse } from './duplicates';
-import { WORD_CITATION_CATALOGUE_FEATURE } from './wordProtocol';
-export {
-    WORD_CITATION_CATALOGUE_FEATURE, isWordCitationRecord, isWordCitationItem,
-    type WordCitationRecord, type WordCitationItem, type WordCitation,
-} from './wordProtocol';
 export { validateArtifactRequest } from './artifactProtocol';
 import type { ArtifactRequest } from './artifactProtocol';
 import { SubscriptionStatus, ProcessingMode, ChargeType } from '../types/profile';
@@ -42,9 +37,6 @@ export interface WSBaseEvent {
 /** Ready event sent after connection validation completes */
 export interface WSReadyEvent extends WSBaseEvent {
     thread_admission_version?: number;
-    /** Negotiated on the Word pane's chat connection only. */
-    supports_word_context?: boolean;
-    supports_word_citation_catalogue?: boolean;
     event: 'ready';
     /** Reads library_context and client_context directly from the prompt. */
     supports_prompt_context?: boolean;
@@ -474,7 +466,7 @@ export interface WSDataError {
 export interface WSPageImage {
     /** 1-indexed physical page number */
     page_number: number;
-    /** PDF page label for this physical page, when the document declares one. */
+    /** Printed page label for this physical page, when known. */
     page_label?: string;
     /** Base64-encoded image data */
     image_data: string;
@@ -833,6 +825,10 @@ export interface WSItemSearchByMetadataRequest extends WSBaseEvent {
     // Query parameters (at least one required, combined with AND)
     /** Keyword or phrase from the title (substring match) */
     title_query?: string;
+    /** All terms in any order. Single letters and small Roman numerals match as labels, and numbers are never split. */
+    title_terms?: string[];
+    /** Each term must occur in a creator name, possibly on different creators. */
+    creator_terms?: string[];
     /** Author name to search (substring match) */
     author_query?: string;
     /** Publication/journal name to search (substring match) */
@@ -874,6 +870,10 @@ export type ItemSearchErrorCode =
 
 /** Response to item metadata search request */
 export interface WSItemSearchByMetadataResponse {
+    /** Part of the scope could not be searched, a match could not be read, or a cap may have hidden matches. */
+    incomplete?: boolean;
+    /** Absolute zero-based positions of items among eligible matches when serialization skipped rows. */
+    item_offsets?: number[];
     /** Collection filters omitted from a partially successful discovery search. */
     unresolved_collections?: string[];
     type: 'item_search_by_metadata';
@@ -1196,12 +1196,8 @@ export type ZoteroDocumentErrorCode =
     | 'mode_mismatch';
 
 /**
- * Compact health snapshot of the local PDF worker slot, attached to timeout
- * error responses so backend traces can distinguish a wedged worker (lease
- * reap, respawn churn) from a merely slow operation. Only attached when the
- * timed-out request actually posted work to the worker slot — never for
- * pre-dispatch failures or non-PDF paths, whose timeouts are unrelated to
- * worker state. Counters are cumulative for the current Zotero session.
+ * Health of the PDF worker slot that failed or timed out. Counters are
+ * cumulative for the session. Failure details describe this operation only.
  */
 export interface WSWorkerDiagnostics {
     /** Worker slot that served the request. */
@@ -1218,6 +1214,21 @@ export interface WSWorkerDiagnostics {
     spawn_count: number;
     /** Stale-worker retries this session. */
     retry_count: number;
+    /** Synchronous spawn retries, counted separately from stale-worker retries. */
+    spawn_retry_count?: number;
+    failure_kind?: 'spawn' | 'stale' | 'queue_full';
+    failure_phase?: 'module_import' | 'construction' | 'configure' | 'operation' | 'queue' | 'unknown';
+    failure_reason?: 'import_failed' | 'construction_failed' | 'worker_error' | 'message_error'
+        | 'post_failed' | 'configure_timeout' | 'not_configured' | 'worker_changed' | 'queue_full' | 'unknown';
+    exception_name?: string;
+    /** Gecko failure code (nsresult) of the exception, e.g. 0x80520012 for a
+     * missing file. */
+    exception_result?: number;
+    /** Current or last worker's warm-up. Normal teardown interrupts it.
+     * A newly spawned worker starts at not_attempted. */
+    prewarm_status?: 'not_attempted' | 'pending' | 'succeeded' | 'failed' | 'interrupted';
+    /** Whether a renderer enqueued the restart prompt during this operation. */
+    restart_prompt_shown?: boolean;
     /** Consecutive worker start failures. */
     consecutive_start_failures: number;
     /** Whether a live worker exists right now. */
@@ -1327,7 +1338,7 @@ export interface WSFileDownloadReport {
      * storage has no copy. `failed`: the download failed. `timed_out`: still
      * downloading when the read stopped waiting. `unavailable`: Zotero could
      * not start a download (offline, not signed in, WebDAV not verified).
-     * `limit_reached`: the run already downloaded its share of files.
+     * `limit_reached`: the run has no download slots available.
      */
     outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
     /** Zotero had marked the file as available in remote storage before the attempt. */
@@ -1367,7 +1378,7 @@ export interface WSZoteroDocumentResponse {
     ocr_job_id?: string | null;
     /** Why a scan has no text, on a PDF's `no_text_layer` response; the backend renders the text. */
     ocr_reason?: OcrReason | null;
-    /** Worker health snapshot, attached to timeout error responses. */
+    /** Worker health snapshot on timeout or worker_unavailable. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Original PDF length in bytes, when known. */
     source_size_bytes?: number;
@@ -1494,7 +1505,7 @@ export interface WSViewImage {
     height: number;
     /** 1-indexed physical page number for PDF pages. Absent for image attachments. */
     page_number?: number | null;
-    /** PDF page label for this physical page, when the document declares one. */
+    /** Printed page label for this physical page, when known. */
     page_label?: string | null;
 }
 
@@ -1586,7 +1597,7 @@ export interface WSSearchHit {
 export interface WSPageSearchResult {
     /** 0-indexed page number */
     page_index: number;
-    /** Page label (e.g., "iv", "220") if available */
+    /** Printed page label when known. */
     label?: string;
     /** Number of matches on this page */
     match_count: number;
@@ -1679,7 +1690,10 @@ export interface WSReadNoteResponse {
 
 /** Search condition for zotero_search */
 export interface ZoteroSearchCondition {
-    /** Zotero field to search */
+    /**
+     * Zotero field to search, or `filename` for an attachment's file name (sent
+     * only to clients that declare `zotero_search_filename`)
+     */
     field: string;
     /** Comparison operator */
     operator: string;
@@ -1782,8 +1796,10 @@ export interface AnnotationResultItem {
     color?: string | null;
     /** 1-based page number of the annotation's location. */
     page?: number | null;
-    /** Document's printed page label (e.g. roman numerals); UI rendering only, not surfaced to the agent. */
+    /** Non-PDF annotation label or legacy display text. */
     page_label?: string | null;
+    /** Independently derived from the PDF margins when available. */
+    printed_page_label?: string;
     /** Tag names attached to the annotation. */
     tags?: string[];
     /** Annotation author, when Zotero stores one. */
@@ -3136,7 +3152,6 @@ export type WSEvent =
     | WSRetryEvent
     | WSAgentActionsEvent
     | WSMissingZoteroDataEvent
-    | import('./wordProtocol').WSWordRequest
     | WSZoteroDocumentRequest
     | WSZoteroAttachmentPageImagesRequest
     | WSZoteroAttachmentImageRequest
@@ -3195,7 +3210,7 @@ export interface WSAuthMessage {
     token: string;
     /** frontend version */
     frontend_version?: string;
-    /** Client identifier (e.g. 'zotero-plugin', 'word-addin'). Absent for older
+    /** Client identifier (e.g. 'zotero-plugin'). Absent for older
      * clients; the backend treats a missing value as 'zotero-plugin'. */
     client_type?: string;
     /** Features this client supports. When provided, the backend gates tools on
@@ -3278,8 +3293,6 @@ export interface ZoteroInstanceWire {
  * values MUST match the backend's `FEAT_*` constants exactly.
  */
 export const CLIENT_FEATURES = {
-    WORD_CONTEXT_V2: 'word_context_v2',
-    WORD_CITATION_CATALOGUE_V1: WORD_CITATION_CATALOGUE_FEATURE,
     ZOTERO_DUPLICATES: 'zotero_duplicates',
     LIBRARY_MANAGEMENT: 'library_management',
     MANAGE_LIBRARY_STRUCTURE: 'manage_library_structure',
@@ -3330,6 +3343,17 @@ export const CLIENT_FEATURES = {
      * to declaring clients.
      */
     LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `zotero_search` accepts a `filename` condition, matching an attachment's
+     * file name with `contains`, `doesNotContain`, `is` or `isNot`. A client
+     * without it drops the condition with a warning and searches without it,
+     * so the backend only sends it to declaring clients.
+     */
+    ZOTERO_SEARCH_FILENAME: 'zotero_search_filename',
+    /** Search already prefers a copy with a file among matching records in the chosen library. */
+    SEARCH_PREFERS_FILE: 'search_prefers_file',
+    /** Metadata search accepts title_terms and creator_terms before deduplication and paging. */
+    METADATA_SEARCH_TERMS: 'metadata_search_terms',
     /**
      * `list_items` honors `item_category: 'table'`, listing Beaver tables as
      * table rows. A client without it does not know the category and lists
@@ -3564,21 +3588,13 @@ export const CLIENT_FEATURES = {
 /** Client type identifier for the Zotero plugin. */
 export const ZOTERO_PLUGIN_CLIENT_TYPE = 'zotero-plugin';
 
-/** Client type identifier for the Word add-in. */
-export const WORD_ADDIN_CLIENT_TYPE = 'word-addin';
+/** Wire identifier registered by the host. */
+export type BeaverClientType = string;
 
-/**
- * The Beaver clients this build knows about, for code that has to branch on
- * which client it is running as. These are wire values: the handshake sends one
- * as `WSAuthMessage.client_type` and the backend keys its per-client agent
- * mapping on them, so a client cannot rename one on its own.
- *
- * `WSAuthMessage.client_type` itself stays a plain `string` — a backend may
- * know clients a given build does not.
- */
-export type BeaverClientType =
-    | typeof ZOTERO_PLUGIN_CLIENT_TYPE
-    | typeof WORD_ADDIN_CLIENT_TYPE;
+/** Clients can augment this interface with their own document, applicationState and attachment types. */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- declaration merging supplies the host types
+export interface ClientExtensions {}
+export type ClientExtension<K extends string> = K extends keyof ClientExtensions ? ClientExtensions[K] : never;
 
 /**
  * Agent the backend runs for, and stamps on threads created by, the Zotero
@@ -3591,11 +3607,7 @@ export const ZOTERO_AGENT_NAME = 'beaver';
  * Features the current Zotero plugin build always declares in the auth
  * handshake.
  */
-export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES).filter(isNotWordFeature);
-
-export function isNotWordFeature(feature: string): boolean {
-    return feature !== CLIENT_FEATURES.WORD_CONTEXT_V2 && feature !== WORD_CITATION_CATALOGUE_FEATURE;
-}
+export const ZOTERO_PLUGIN_FEATURES: string[] = Object.values(CLIENT_FEATURES);
 
 /** Current library context for application state */
 export interface CurrentLibrary {
@@ -3708,7 +3720,7 @@ export interface CurrentSpecialCollection {
     note_count?: number;
 }
 
-export type ApplicationStateInput = ZoteroApplicationStateInput | import('./wordProtocol').WordState;
+export type ApplicationStateInput = ZoteroApplicationStateInput | ClientExtension<'applicationState'>;
 
 /** Zotero UI state captured when the message was composed. */
 export interface ZoteroApplicationStateInput {
@@ -3866,6 +3878,8 @@ export interface AgentRunRequest {
     run_id: string;
     /** Thread ID (new UUID for new thread, existing UUID for continuation) */
     thread_id: string | null;
+    /** Assign a new chat to this project at admission. */
+    project_id?: string;
     /** Authoritative tail observed by the caller; null asserts an empty thread. */
     expected_tail_run_id?: string | null;
     /** The user's message */
@@ -3913,8 +3927,6 @@ export interface AgentRunRequest {
 export interface WSReadyData {
     supportsPromptContext?: boolean;
     thread_admission_version?: number;
-    supports_word_context?: boolean;
-    supports_word_citation_catalogue?: boolean;
     subscriptionStatus: SubscriptionStatus;
     processingMode: ProcessingMode;
     indexingComplete: boolean;

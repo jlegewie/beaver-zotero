@@ -1,3 +1,4 @@
+import { annotationPageNumber, epubAnnotationPageLabel } from '../runtime/readerActionLocation';
 import { isBeaverAuthoredAnnotation } from '../constants/annotations';
 import { serializeCollectionReadIdentity } from '../services/collections/collectionIdentity';
 import type { ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
@@ -116,35 +117,6 @@ export function formatZoteroCreatorsString(creators: ZoteroCreator[] | null | un
         return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
     }
     return `${names[0]} et al.`;
-}
-
-/**
- * Get collections from Zotero item
- * @param item Zotero item
- * @returns Array of collections
- */
-async function getCollectionsFromItem(item: Zotero.Item): Promise<ZoteroCollection[] | null> {
-    const collectionPromises = item.getCollections()
-        .map(async (collection_id) => {
-            const col = Zotero.Collections.get(collection_id);
-            if (!col) {
-                logger(`getCollectionsFromItem: Collection ${collection_id} not found for item ${item.libraryID}/${item.key}, skipping`, 1);
-                return null;
-            }
-            const collection = col.toJSON();
-            return {
-                library_id: item.libraryID,
-                zotero_key: collection.key,
-                ...serializeCollectionReadIdentity(col),
-                zotero_version: collection.version,
-                date_modified: await getCollectionClientDateModifiedAsISOString(collection_id),
-                parent_collection: collection.parentCollection || null,
-                relations: Object.keys(collection.relations).length > 0 ? collection.relations : null,
-            } as ZoteroCollection;
-        })
-    const collections = (await Promise.all(collectionPromises)).filter((c): c is ZoteroCollection => c !== null);
-
-    return collections.length > 0 ? collections : null;
 }
 
 /**
@@ -271,7 +243,8 @@ export async function serializeCollection(
         zotero_version: collection.version,
         date_modified: finalDateModified,
         parent_collection: collectionJSON.parentCollection || null,
-        relations: Object.keys(collectionJSON.relations).length > 0 ? collectionJSON.relations : null,
+        // A copied collection may link back to an excluded library.
+        relations: null,
     } as ZoteroCollection;
 }
 
@@ -287,7 +260,7 @@ export async function serializeItem(item: Zotero.Item, clientDateModified: strin
 
     // ------- 1. Get full item data -------
     // @ts-ignore - Returns of item.toJSON are not typed correctly
-    const {abstractNote, key, libraryID, itemType, deleted, dateAdded, dateModified, accessDate, creators, collections, tags, version, ...fullItemData } = item.toJSON();
+    const {abstractNote, key, libraryID, itemType, deleted, dateAdded, dateModified, accessDate, creators, collections, tags, version, relations, ...fullItemData } = item.toJSON();
 
     // ------- 2. Extract fields for hashing -------
     const hashedFields: ItemDataHashedFields = {
@@ -485,7 +458,7 @@ export function serializeAttachmentStub(item: Zotero.Item, contentKind?: Content
         attachment_id: modelObjectId(item.libraryID, item.key),
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
         parent_item_id: item.parentKey ? modelObjectId(item.libraryID, item.parentKey) : null,
-        title: item.getField?.('title') || item.getDisplayTitle?.() || null,
+        title: item.getField?.('title', false, true) || item.getDisplayTitle?.() || null,
         filename: safeAttachmentFilename(item),
         content_kind: contentKind ?? getContentKind(item),
     };
@@ -679,13 +652,12 @@ export function serializeNote(
  * Callers pass it in as `itemInfo`. The PDF attachment is `attachmentInfo`.
  *
  * `page` is the 1-based page number derived from the annotation's stored
- * position; the agent reasons in 1-based page numbers. `page_label` carries the
- * document's printed label (e.g. roman numerals) for UI rendering only — the
- * backend keeps it out of the agent-facing tool result.
+ * position. Keep the saved annotation label separate from any printed label
+ * derived independently from the PDF.
  */
 export function serializeAnnotation(
     annotation: Zotero.Item,
-    attachmentInfo?: { item_id: string } | null,
+    attachmentInfo?: { item_id: string; attachment?: Zotero.Item; printedLabels?: Record<string, string> | null } | null,
     itemInfo?: {
         item_id: string;
         item_type?: string | null;
@@ -704,20 +676,11 @@ export function serializeAnnotation(
         annotationPageLabel?: string;
     };
 
-    // Derive 1-based page from the annotation's position. Zotero stores
-    // annotationPosition as a JSON string with a 0-based pageIndex.
-    let page: number | null = null;
-    if (typeof ann.annotationPosition === 'string' && ann.annotationPosition) {
-        try {
-            const parsed = JSON.parse(ann.annotationPosition);
-            if (parsed && typeof parsed.pageIndex === 'number' && parsed.pageIndex >= 0) {
-                page = parsed.pageIndex + 1;
-            }
-        } catch {
-            // Malformed position is non-fatal — page stays null.
-        }
-    }
-
+    const page = annotationPageNumber(ann.annotationPosition);
+    const marker = page == null
+        ? epubAnnotationPageLabel(attachmentInfo?.attachment ?? safeStub(() => annotation.parentItem || null), ann.annotationPageLabel)
+        : undefined;
+    const printed = page != null ? attachmentInfo?.printedLabels?.[page - 1] : marker;
     const tagObjects = annotation.getTags?.() ?? [];
     const tags = tagObjects
         .map((t: any) => (typeof t === 'string' ? t : t?.tag))
@@ -732,7 +695,8 @@ export function serializeAnnotation(
         comment: ann.annotationComment ?? null,
         color: ann.annotationColor ?? null,
         page,
-        page_label: ann.annotationPageLabel ?? null,
+        ...(marker && { page_label: marker }),
+        ...(printed && { printed_page_label: printed }),
         tags,
         author: ann.annotationAuthorName || null,
         created_by: isBeaverAuthoredAnnotation(ann.annotationAuthorName) ? 'beaver' : 'user',

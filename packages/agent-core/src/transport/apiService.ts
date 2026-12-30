@@ -2,7 +2,7 @@ import { AuthApiError, AuthError, AuthSessionMissingError, isAuthRetryableFetchE
 import { isApiError, isSessionExpiredError, isSessionRefreshError, ApiError, CredentialsBlockedError, RequestTimeoutError, ServerError, SessionExpiredError, SessionRefreshError } from '../types/apiErrors';
 import { logger } from '../platform/logger';
 import { credentials, getCredentialGeneration, assertCredentialGeneration, reportSessionRejected } from './credentials';
-import { recordBackendHttpSuccess } from './backendReachability';
+import { normalizeEndpointForTelemetry, recordBackendHttpSuccess } from './backendReachability';
 import { getApiBaseUrl, getTransportConfigurationError } from './config';
 import { getRuntimeAdapter } from '../platform/runtime';
 
@@ -52,8 +52,6 @@ export interface RequestOptions {
      * cached body without re-downloading it.
      */
     etagCache?: boolean;
-    /** Withhold even malformed response bodies from diagnostics. */
-    sensitiveResponse?: boolean;
 }
 
 export interface PostOptions extends RequestOptions {
@@ -65,6 +63,15 @@ interface DispatchOptions extends PostOptions {
     rawBody?: Uint8Array;
     headers?: Record<string, string>;
     acceptNotModified?: boolean;
+}
+
+/** Native parse errors can include fragments of the response body. */
+function parseJson<T>(text: string): T {
+    try {
+        return JSON.parse(text) as T;
+    } catch {
+        throw new SyntaxError('Invalid JSON response.');
+    }
 }
 
 function checkAccount(expected: string | undefined, actual: string | undefined): void {
@@ -238,7 +245,7 @@ export class ApiService {
             const refreshResult = await credentials.refreshSession();
 
             if (refreshResult.error) {
-                logger(`${context}: session refresh failed: ${refreshResult.error?.message}`, 2);
+                logger(`${context}: session refresh failed`, 2);
                 throw this.classifyRefreshError(refreshResult.error);
             }
 
@@ -256,7 +263,7 @@ export class ApiService {
                 throw error;
             }
 
-            logger(`${context}: unexpected error during session refresh: ${error}`, 2);
+            logger(`${context}: unexpected error during session refresh`, 2);
             throw this.createSessionRefreshError('Session refresh failed');
         }
     }
@@ -292,7 +299,7 @@ export class ApiService {
         const generation = getCredentialGeneration();
         const bodyText = body === undefined ? undefined : JSON.stringify(body);
         const requestBody = options?.rawBody ?? bodyText;
-        const logMessage = `${method}: ${endpoint}`;
+        const route = normalizeEndpointForTelemetry(endpoint);
 
         // Supabase auth calls do not accept our AbortSignal. Do not let one
         // that finishes after the caller's deadline dispatch a request late.
@@ -336,27 +343,27 @@ export class ApiService {
 
         let headers = await this.getAuthHeaders(options?.expectedAccountId);
         throwIfDeadlineExpired();
-        logger(logMessage);
+        logger(`${method}: ${route}`);
 
         let response = await makeRequest(headers);
         throwIfDeadlineExpired();
         if (response.status === 401) {
-            logger(`${method}: Received 401 for ${endpoint}. Refreshing session and retrying once.`, 2);
-            const refreshedToken = await this.refreshAccessToken(`${method} ${endpoint}`, options?.expectedAccountId);
+            logger(`${method}: Received 401 for ${route}. Refreshing session and retrying once.`, 2);
+            const refreshedToken = await this.refreshAccessToken(`${method} ${route}`, options?.expectedAccountId);
             throwIfDeadlineExpired();
             headers = this.buildAuthHeaders(refreshedToken);
             response = await makeRequest(headers);
             throwIfDeadlineExpired();
 
             if (response.status === 401) {
-                logger(`${method}: Received 401 again for ${endpoint} after refresh.`, 2);
+                logger(`${method}: Received 401 again for ${route} after refresh.`, 2);
                 throw new SessionExpiredError('Session expired after retry');
             }
         }
 
         throwIfDeadlineExpired();
         if (!response.ok && !(options?.acceptNotModified && response.status === 304)) {
-            await this.handleApiError(response, generation, options?.sensitiveResponse);
+            await this.handleApiError(response, generation);
         }
 
         // Every successful REST call proves Beaver's regular HTTPS API was
@@ -369,17 +376,11 @@ export class ApiService {
         return response;
     }
 
-    private async parseJsonResponse<T>(response: Response, method: HttpMethod, sensitive = false): Promise<T> {
+    private async parseJsonResponse<T>(response: Response): Promise<T> {
         const responseText = await response.text();
         const generation = this.responseGenerations.get(response);
         if (generation !== undefined) assertCredentialGeneration(generation);
-        try {
-            return JSON.parse(responseText) as T;
-        } catch (parseError) {
-            if (sensitive) throw new Error('Invalid JSON response.');
-            logger(`${method}: JSON parse error. Response text: ${responseText}`);
-            throw parseError;
-        }
+        return parseJson<T>(responseText);
     }
     
     /**
@@ -391,7 +392,7 @@ export class ApiService {
         const { data, error } = await credentials.getSession();
 
         if (error) {
-            logger(`Error getting session: ${(error as any).message}`, 2);
+            logger('Error getting session', 2);
             throw this.classifyRefreshError(error);
         }
 
@@ -425,8 +426,8 @@ export class ApiService {
     private getVersionHeaders(): Record<string, string> {
         try {
             return getRuntimeAdapter().getVersionHeaders?.() ?? {};
-        } catch (error) {
-            logger(`ApiService: version headers unavailable: ${error}`, 2);
+        } catch {
+            logger('ApiService: version headers unavailable', 2);
             return {};
         }
     }
@@ -434,12 +435,11 @@ export class ApiService {
     /**
     * Handles API response errors and throws appropriate custom errors
     */
-    private async handleApiError(response: Response, generation: number, sensitive = false): Promise<never> {
-        let errorBody = '';
+    private async handleApiError(response: Response, generation: number): Promise<never> {
         try {
-            errorBody = await response.text();
+            const errorBody = await response.text();
             assertCredentialGeneration(generation);
-            if (!sensitive) logger(`API error ${response.status} ${response.statusText}: ${errorBody}`, 2);
+            logger(`API error ${response.status}`, 2);
             const errorJson = JSON.parse(errorBody);
             const detail = errorJson.detail;
             if (response.status === 403 && typeof detail === 'string' && CREDENTIALS_BLOCKED_DETAILS.has(detail)) {
@@ -462,7 +462,6 @@ export class ApiService {
         } catch (e) {
             assertCredentialGeneration(generation);
             if (isApiError(e)) throw e;
-            if (!sensitive) logger(`API error ${response.status} ${response.statusText} (non-JSON body: ${errorBody})`, 2);
             if (response.status >= 500) {
                 throw new ServerError(`Server error: ${response.status} - ${response.statusText}`);
             }
@@ -515,10 +514,10 @@ export class ApiService {
     */
     async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
-            const dispatch = { assertDispatch: options?.assertDispatch, sensitiveResponse: options?.sensitiveResponse };
+            const dispatch = { assertDispatch: options?.assertDispatch };
             if (!options?.etagCache) {
                 const response = await this.request(endpoint, 'GET', undefined, deadline, dispatch);
-                return await this.parseJsonResponse<T>(response, 'GET', options?.sensitiveResponse);
+                return await this.parseJsonResponse<T>(response);
             }
             const generation = getCredentialGeneration();
             const cacheKey = `${this.baseUrl}${endpoint}`;
@@ -529,19 +528,12 @@ export class ApiService {
             });
             if (response.status === 304 && cached) {
                 assertCredentialGeneration(generation);
-                return JSON.parse(cached.bodyText) as T;
+                return parseJson<T>(cached.bodyText);
             }
             const responseText = await response.text();
             const responseGen = this.responseGenerations.get(response) ?? generation;
             assertCredentialGeneration(responseGen);
-            let parsed: T;
-            try {
-                parsed = JSON.parse(responseText) as T;
-            } catch (parseError) {
-                if (options.sensitiveResponse) throw new Error('Invalid JSON response.');
-                logger(`GET: JSON parse error. Response text: ${responseText}`);
-                throw parseError;
-            }
+            const parsed = parseJson<T>(responseText);
             const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
             if (etag) this.writeEtagCache(responseGen, cacheKey, etag, responseText);
             return parsed;
@@ -556,9 +548,8 @@ export class ApiService {
             const response = await this.request(endpoint, 'POST', body, deadline, {
                 assertDispatch: options?.assertDispatch,
                 expectedAccountId: options?.expectedAccountId,
-                sensitiveResponse: options?.sensitiveResponse,
             });
-            return await this.parseJsonResponse<T>(response, 'POST', options?.sensitiveResponse);
+            return await this.parseJsonResponse<T>(response);
         });
     }
 
@@ -579,7 +570,7 @@ export class ApiService {
                 headers,
                 assertDispatch: options?.assertDispatch,
             });
-            return await this.parseJsonResponse<T>(response, 'POST');
+            return await this.parseJsonResponse<T>(response);
         });
     }
     
@@ -610,7 +601,7 @@ export class ApiService {
     async patch<T>(endpoint: string, body: any, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             const response = await this.request(endpoint, 'PATCH', body, deadline, { assertDispatch: options?.assertDispatch });
-            return await this.parseJsonResponse<T>(response, 'PATCH');
+            return await this.parseJsonResponse<T>(response);
         });
     }
     

@@ -32,6 +32,7 @@ import {
     currentMessageViewsAtom,
     currentMessageQuotesAtom,
     samePassage,
+    draftProjectIdAtom,
     readComposerDraft,
     readerActionContextAtom,
 } from './messageComposition';
@@ -45,6 +46,7 @@ const itemKey = (ref: UnsentItemRef): string => `${ref.libraryId}-${ref.key}`;
 export function toUnsentDraft(draft: ComposerDraft): UnsentDraft {
     const readerAction = draft.readerAction;
     return {
+        projectId: draft.projectId,
         content: draft.content,
         pills: [...draft.pills],
         items: draft.items.map(itemRef),
@@ -113,6 +115,9 @@ export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
  */
 export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): string | null => {
     const content = get(currentMessageContentAtom);
+    if (!get(currentThreadIdAtom) && !get(draftProjectIdAtom) && !content.trim()) {
+        set(draftProjectIdAtom, draft.projectId ?? null);
+    }
     const different = content.trim() !== draft.content.trim();
     const mergeNotice = draft.merged
         ? 'Your unsent messages were combined. Review your draft before sending.'

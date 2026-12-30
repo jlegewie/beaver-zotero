@@ -315,6 +315,24 @@ describe('retry via synchronous truncation', () => {
                 makeRun("live", { status: "in_progress" }),
             );
         });
+        it.each(['resume chain', 'edit'])('leaves a live follow-up running when the %s needs another app', async mode => {
+            const prompt = { content: 'Explain', document: { text: 'private' } } as unknown as AgentRun['user_prompt'];
+            if (mode === 'edit') {
+                await store.set(regenerateWithEditedPromptAtom, { runId: 'b', editedPrompt: prompt });
+            } else {
+                chatStore().set(threadRunsAtom, [
+                    makeRun('a', { user_prompt: prompt }),
+                    makeRun('b', { user_prompt: { content: '', is_resume: true, resumes_run_id: 'a' } }),
+                ]);
+                await store.set(regenerateFromRunAtom, { runId: 'b' });
+            }
+            expect(popupTitles()).toContain('Cannot retry this message');
+            expect(cancelMock).not.toHaveBeenCalled();
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(chatStore().get(activeRunAtom)).toMatchObject({ id: 'live', status: 'in_progress' });
+            expect(threadRunIds()).toEqual(['a', 'b']);
+        });
+
         it('keeps a canceled copy when quote access changes during retry truncation', async () => {
             const quote = {
                 type: 'quote', source: { library_id: 1, library_ref: 'u', zotero_key: 'ABCD2345' },
@@ -1601,6 +1619,32 @@ describe('retry via synchronous truncation', () => {
         expect(truncateMock).toHaveBeenCalledWith('thread-1', ['a', 'b'], null);
         expect(threadRunIds()).toEqual([]);
         expect(sentRequest().user_prompt.content).toBe('prompt for a');
+    });
+
+    describe.each([
+        ['an unknown attachment', { attachments: [{ type: 'excerpt', text: 'private' }] }],
+        ['a document', { document: { text: 'private' } }],
+        ['foreign application state', { application_state: { kind: 'editor' } }],
+    ] as const)('retry with %s', (_, context) => {
+        it.each(['automatic', 'manual', 'edit'])('preserves history and actions on %s retry', async mode => {
+            const prompt = { content: 'Explain', ...context } as unknown as AgentRun['user_prompt'];
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('failed', {
+                status: 'error', user_prompt: mode === 'edit' ? { content: 'original' } : prompt,
+            })]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
+
+            if (mode === 'automatic') await store.set(autoRetryErroredRunAtom, 'failed');
+            else if (mode === 'edit') await store.set(regenerateWithEditedPromptAtom, { runId: 'failed', editedPrompt: prompt });
+            else await store.set(regenerateFromRunAtom, { runId: 'failed' });
+
+            expect(popupTitles()).toContain('Cannot retry this message');
+            expect(threadRunIds()).toEqual(['a', 'failed']);
+            expect(promptConfirmMock).not.toHaveBeenCalled();
+            expect(undoEditMetadataMock).not.toHaveBeenCalled();
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(store.get(isWSChatPendingAtom)).toBe(false);
+        });
     });
 
     it.each(['automatic', 'manual'])('keeps the original turn on %s retry when the quoted group is unavailable', async mode => {

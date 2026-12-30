@@ -1,6 +1,13 @@
 import type { BeaverAgentPrompt } from '../agents/types';
 import type { ZoteroApplicationStateInput, ClientContextInput, LibraryContextInput } from './agentProtocol';
-import type { MessageAttachment } from '../types/attachments/apiTypes';
+import { isSharedAttachment, type MessageAttachment } from '../types/attachments/apiTypes';
+
+/** Check before replacing saved history as well as before sending a prompt. */
+export function requiresDocumentClient(prompt: BeaverAgentPrompt): boolean {
+    const kind = prompt?.application_state?.kind;
+    return prompt?.document != null || (!!kind && kind !== 'zotero')
+        || !!prompt?.attachments?.some(attachment => !isSharedAttachment(attachment));
+}
 
 /** Retried sources can still carry obsolete content requests from saved history. */
 function attachmentForServer(attachment: MessageAttachment): MessageAttachment {

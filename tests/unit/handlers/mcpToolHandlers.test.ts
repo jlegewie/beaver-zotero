@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const mockHandleItemSearchByTopicRequest = vi.fn();
 const mockHandleItemSearchByMetadataRequest = vi.fn();
 const mockHandleZoteroDocumentRequest = vi.fn();
+const mockSearchConditions = vi.fn();
 const mockHandleGetMetadataRequest = vi.fn();
 const mockHandleListCollectionsRequest = vi.fn();
 const mockHandleListTagsRequest = vi.fn();
@@ -41,6 +42,7 @@ vi.mock('../../../src/services/agentDataProvider', () => ({
     handleItemSearchByTopicRequest: (...args: any[]) => mockHandleItemSearchByTopicRequest(...args),
     handleItemSearchByMetadataRequest: (...args: any[]) => mockHandleItemSearchByMetadataRequest(...args),
     handleZoteroDocumentRequest: (...args: any[]) => mockHandleZoteroDocumentRequest(...args),
+    handleZoteroSearchRequest: (...args: any[]) => mockSearchConditions(...args),
     handleGetMetadataRequest: (...args: any[]) => mockHandleGetMetadataRequest(...args),
     handleListCollectionsRequest: (...args: any[]) => mockHandleListCollectionsRequest(...args),
     handleListTagsRequest: (...args: any[]) => mockHandleListTagsRequest(...args),
@@ -76,7 +78,7 @@ beforeEach(() => {
     zotero.Utilities = { randomString: vi.fn(() => 'test-request-id') };
     zotero.DataDirectory = { dir: '/mock/data' };
     zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
+    zotero.Beaver = { libraryScopeInitialized: true, searchableLibraryIds: [1, 7, 12345], account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
     zotero.Items = { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(null) };
     zotero.Libraries = { get: vi.fn(() => ({ libraryType: 'user' })) };
 });
@@ -85,6 +87,9 @@ beforeEach(() => {
 // Import useMcpServer — mocks are already wired
 // ---------------------------------------------------------------------------
 
+import { TOOL_BASE_LABELS } from '@beaver/agent-core/run-state/toolCallRequest';
+import { catalog } from '../../../src/services/localEndpoints/mcp/catalog';
+import { CollectionResolutionError } from '../../../src/services/collections/collectionIdentity';
 import { registerMcpServer, getMcpBridgeScriptPath, ensureMcpBridgeScript } from '../../../src/services/localEndpoints/mcp';
 
 // ---------------------------------------------------------------------------
@@ -179,7 +184,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
         // Re-setup Zotero globals
         zotero.Utilities = { randomString: vi.fn(() => 'test-request-id') };
         zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
         zotero.Items = { getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(null) };
         zotero.Libraries = { get: vi.fn(() => ({ libraryType: 'user' })) };
 
@@ -204,7 +208,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(names).toContain('list_collections');
             expect(names).toContain('list_tags');
             expect(names).toContain('list_items');
-            expect(result.tools).toHaveLength(10);
+            expect(result.tools).toHaveLength(16);
         });
 
         it('registers every write tool when enabled by preference', async () => {
@@ -219,7 +223,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 'create_highlight_annotations',
                 'create_note_annotations',
             ]));
-            expect(result.tools).toHaveLength(13);
+            expect(result.tools).toHaveLength(19);
         });
 
         it('each tool has name, description, and inputSchema', async () => {
@@ -234,15 +238,17 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             }
         });
 
-        it('describes read_attachment as supporting PDFs and EPUB sections', async () => {
+        it('describes read_attachment as supporting PDFs, EPUB pages and snapshots', async () => {
             const result = await listTools(endpoint);
             const readAttachmentTool = result.tools.find((tool: any) => tool.name === 'read_attachment');
 
-            expect(readAttachmentTool?.description).toContain('PDF or EPUB');
-            expect(readAttachmentTool?.description).toContain('EPUB sections');
+            expect(readAttachmentTool?.description).toContain('HTML snapshot');
+            expect(readAttachmentTool?.description).toContain('physical or synthetic extraction pages');
+            expect(readAttachmentTool?.description).toContain('“p. N” is the printed label');
+            expect(readAttachmentTool?.description).toContain('“PDF p. N”, page arguments and <pageN> tags use 1-based physical pages');
             expect(readAttachmentTool?.description).not.toContain('Only PDF attachments');
-            expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('section ordinal');
-            expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('section ordinal');
+            expect(readAttachmentTool?.inputSchema.properties.start_page.description).toContain('extraction pages');
+            expect(readAttachmentTool?.inputSchema.properties.end_page.description).toContain('extraction pages');
         });
 
         it('advertises MCP tool annotations', async () => {
@@ -276,6 +282,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 'note',
                 'attachment',
                 'standalone_attachment',
+                'table',
                 'all',
             ]);
             expect(listItemsTool?.description).not.toContain('annotations');
@@ -871,6 +878,21 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(result.content[0].text).toContain('Search failed');
         });
 
+        it('resumes at the extra metadata result when a skipped row leaves a gap', async () => {
+            mockHandleItemSearchByMetadataRequest.mockResolvedValue({
+                type: 'item_search_by_metadata',
+                items: [makeSearchResultItem(), makeSearchResultItem()],
+                incomplete: true,
+                item_offsets: [4, 6],
+            });
+            const result = await callTool(endpoint, 'search_by_metadata', {
+                author_query: 'Smith', limit: 1, offset: 4,
+            });
+            expect(JSON.parse(result.content[0].text)).toMatchObject({
+                has_more: true, next_offset: 6, incomplete: true,
+            });
+        });
+
         it('handles has_more pagination correctly', async () => {
             const items = Array.from({ length: 4 }, () => makeSearchResultItem());
             mockHandleItemSearchByMetadataRequest.mockResolvedValue({
@@ -909,6 +931,38 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 },
             },
             error,
+        });
+
+        it('keeps physical page tags and shows only derived PDF labels', async () => {
+            const getMetadata = vi.fn().mockResolvedValue({
+                pageCount: 3, pageLabels: { 0: 'i' }, derivedPageLabels: { 1: '2', 2: '105' },
+            });
+            zotero.Beaver.documentCache = { getMetadata };
+            zotero.Items.getByLibraryAndKeyAsync.mockResolvedValue({
+                isAttachment: () => true, attachmentContentType: 'application/pdf',
+                getFilePathAsync: async () => '/mock/paper.pdf',
+            });
+            mockHandleZoteroDocumentRequest.mockResolvedValue({ resolved_attachment: {
+                library_id: 1, zotero_key: 'ATTACH01',
+            }, result: {
+                content_kind: 'pdf', mode: 'markdown', document: {
+                    pageCount: 3, pageLabels: { 0: 'i', 1: 'ii' },
+                    pages: [0, 1, 2].map(index => ({ index, label: 'declared', markdown: 'Text' })),
+                },
+            } });
+            const response = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
+            const text = response.content[0].text;
+            expect(text).toContain('<page1>\nPDF p. 1\nText');
+            expect(text).toContain('<page2>\np. 2\nText');
+            expect(text).toContain('<page3>\np. 105\nText');
+            expect(text).not.toContain('declared');
+            expect(getMetadata).toHaveBeenCalledWith({ libraryId: 1, zoteroKey: 'ATTACH01' }, '/mock/paper.pdf', { keepOtherSource: true });
+            expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledOnce();
+            getMetadata.mockResolvedValue(null);
+            const miss = await callTool(endpoint, 'read_attachment', { attachment_id: '1-ABC12345' });
+            expect(miss.content[0].text).toContain('<page2>\nPDF p. 2\nText');
+            expect(miss.content[0].text).not.toContain('Printed');
+            expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledTimes(2);
         });
 
         it('parses attachment_id correctly', async () => {
@@ -1397,6 +1451,25 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             });
         });
 
+        it('omits excluded lookup records from a saved note with citation examples in code', async () => {
+            mockValidateCreateNoteAction.mockResolvedValueOnce({ valid: true });
+            const missing = { error_code: 'not_found', error: 'Missing reference' };
+            mockExecuteCreateNoteAction.mockResolvedValueOnce({
+                success: true,
+                result_data: {
+                    library_id: 1, zotero_key: 'NOTEKEY1',
+                    cited_items_data: { errors: [
+                        { error_code: 'library_excluded', error: 'The library "private" is excluded from Beaver.', reference: { library_id: 2 } },
+                        missing,
+                    ] },
+                },
+            });
+            const result = await callTool(endpoint, 'create_note', {
+                title: 'Example', content: '`<citation id="2-ABCD1234"/>`',
+            });
+            expect(JSON.parse(result.content[0].text).citation_issues.errors).toEqual([missing]);
+        });
+
         it('omits collection when creating a child note', async () => {
             mockValidateCreateNoteAction.mockResolvedValue({ valid: true });
             mockExecuteCreateNoteAction.mockResolvedValue({
@@ -1492,7 +1565,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(data.items[0]).toMatchObject({
                 is_table: true,
-                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+                item_type: 'table',
             });
         });
 
@@ -1636,7 +1709,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(att.filename).toBe('paper.pdf');
             expect(att.content_type).toBe('application/pdf');
             expect(att.status).toBe('available');
-            expect(att.page_count).toBeNull();
+            expect(att.page_count).toBeUndefined();
             expect(att.annotations_count).toBe(4);
         });
 
@@ -1675,6 +1748,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                         filename: 'paper.pdf',
                         contentType: 'application/pdf',
                         path: null,
+                        file_status: { status: 'unreadable', status_reason: 'File missing' },
                     }],
                 }],
                 not_found: [],
@@ -1683,7 +1757,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             const result = await callTool(endpoint, 'get_item_details', { item_ids: ['1-KEY1'] });
             const data = JSON.parse(result.content[0].text);
 
-            expect(data.items[0].attachments[0].status).toBe('unavailable');
+            expect(data.items[0].attachments[0]).toMatchObject({ status: 'unavailable', status_reason: 'File missing' });
         });
 
         it('transforms child notes when requested', async () => {
@@ -1710,7 +1784,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(data.items[0].notes).toEqual([{
                 item_id: '1-NOTE1',
-                title: null,
                 parent_item_id: '1-KEY1',
                 parent_title: 'Parent Paper',
                 date_modified: '2026-06-05T10:00:00Z',
@@ -1793,7 +1866,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID when parseable', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListCollectionsRequest.mockResolvedValue({
                 type: 'list_collections',
                 collections: [],
@@ -1803,7 +1876,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_collections', { library: '42' });
 
             const req = mockHandleListCollectionsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(42);
+            expect(req.library_id).toBe('42');
         });
 
         it('passes library as string when not numeric', async () => {
@@ -1978,7 +2051,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListTagsRequest.mockResolvedValue({
                 type: 'list_tags',
                 tags: [],
@@ -1988,7 +2061,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_tags', { library: '7' });
 
             const req = mockHandleListTagsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(7);
+            expect(req.library_id).toBe('7');
         });
 
         it('passes library as string name', async () => {
@@ -2156,7 +2229,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.limit).toBe(100);
         });
 
-        it('passes library as numeric ID', async () => {
+        it('passes numeric strings to the shared library resolver', async () => {
             mockHandleListItemsRequest.mockResolvedValue({
                 type: 'list_items',
                 items: [],
@@ -2166,7 +2239,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             await callTool(endpoint, 'list_items', { library: '1' });
 
             const req = mockHandleListItemsRequest.mock.calls[0][0];
-            expect(req.library_id).toBe(1);
+            expect(req.library_id).toBe('1');
         });
 
         it('passes library as string name', async () => {
@@ -2251,7 +2324,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             for (const itemCategory of ['regular', 'note', 'attachment', 'standalone_attachment', 'all']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
                 endpoint = setupMcpEndpoint();
 
                 mockHandleListItemsRequest.mockResolvedValue({
@@ -2271,7 +2343,6 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             for (const sortBy of ['dateAdded', 'dateModified', 'title', 'creator', 'year']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
-    zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
                 endpoint = setupMcpEndpoint();
 
                 mockHandleListItemsRequest.mockResolvedValue({
@@ -2453,7 +2524,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(data.items[0]).toMatchObject({
                 item_id: '1-TABLE1',
                 is_table: true,
-                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+                item_type: 'table',
             });
         });
 
@@ -2857,6 +2928,21 @@ describe('MCP libraries and annotations', () => {
         expect(result.annotations[0].zotero_uri).toContain('ANNOT001');
     });
 
+    it('returns only the printed label for PDF annotation results while preserving EPUB labels', async () => {
+        mockHandleFindAnnotationsRequest.mockResolvedValue({ annotations: [
+            { annotation_id: 'u-ANNOT001', page: 2, page_label: 'native', printed_page_label: 'ii' },
+            { annotation_id: 'u-ANNOT002', page: 4, page_label: 'native' },
+            { annotation_id: 'u-ANNOT003', page: null, page_label: 'chapter', printed_page_label: 'iv' },
+            { annotation_id: 'u-ANNOT004', page: null, page_label: 'native' },
+        ], total_count: 4 });
+        const result = JSON.parse((await callTool(endpoint, 'find_annotations', {})).content[0].text);
+        expect(result.annotations[0]).toMatchObject({ page: 2, page_label: 'ii' });
+        expect(result.annotations[0]).not.toHaveProperty('printed_page_label');
+        expect(result.annotations[1]).not.toHaveProperty('page_label');
+        expect(result.annotations[2].page_label).toBe('iv');
+        expect(result.annotations[3]).not.toHaveProperty('page_label');
+    });
+
     it('supplies search defaults and terminates pagination on an empty page', async () => {
         mockHandleFindAnnotationsRequest.mockResolvedValue({ annotations: [], total_count: 0 });
         const result = JSON.parse((await callTool(endpoint, 'find_annotations', { tag: 'missing' })).content[0].text);
@@ -2909,6 +2995,26 @@ describe('MCP libraries and annotations', () => {
                 const result = await callTool(endpoint, name, { attachment_id: 'u-ATT00001', items: [item, item] });
                 expect(result.isError).toBe(true);
                 expect(JSON.parse(result.content[0].text)).toMatchObject({ total_created: 1, total_failed: 1, failed: [{ index: 1, error: 'Missing geometry' }] });
+            });
+
+            it('reports partial writes without identifiers across a change in access', async () => {
+                execute.mockImplementationOnce(async () => {
+                    Zotero.Beaver.searchableLibraryIds = [999];
+                    return { success: true, result_data: { created: [created], failed: [{ index: 1, error: 'private' }], total_created: 1, total_failed: 1 } };
+                });
+                const result = await callTool(endpoint, name, { attachment_id: 'u-ATT00001', items: [item, item] });
+                expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 1, warning: expect.stringContaining('access changed') });
+                expect(result.isError).toBe(true);
+            });
+
+            it('acknowledges saved items even when the executor aborts the rest of the batch', async () => {
+                execute.mockImplementationOnce(async request => {
+                    request.operation.onAnnotationProgress(1);
+                    zotero.Beaver.account.getGeneration = () => 2;
+                    return { success: false, error: 'Account changed' };
+                });
+                const result = await callTool(endpoint, name, { attachment_id: 'u-ATT00001', items: [item, item] });
+                expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 1, warning: expect.stringContaining('access changed') });
             });
 
             it('reports execution errors without pretending annotations were created', async () => {
@@ -2973,10 +3079,29 @@ describe('MCP libraries and annotations', () => {
         expect(mockExecuteAnnotationNotes).not.toHaveBeenCalled();
     });
 
+    it.each([undefined, { 0: '1' }])('keeps native labels confined to highlight locations (derived %j)', async derivedPageLabels => {
+        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: {
+            pageCount: 2, derivedPageLabels, pages: [
+                { index: 0, items: [] },
+                { index: 1, label: 'iv', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30] }] },
+            ],
+        } } });
+        const response = await callTool(endpoint, 'read_attachment', {
+            attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true,
+        });
+        const page = JSON.parse(response.content[0].text).pages[0];
+        expect(page.page).toBe(2);
+        expect(page).not.toHaveProperty('page_label');
+        expect(page.passages[0]).not.toHaveProperty('page_label');
+        expect(page.passages[0].page_locations[0]).toEqual({
+            page_idx: 1, boxes: [box], page_label: derivedPageLabels ? '-' : 'iv',
+        });
+    });
+
     it('returns copyable PDF geometry from read_attachment', async () => {
-        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: { pageCount: 2, pages: [
+        mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf', mode: 'structured', document: { pageCount: 2, derivedPageLabels: { 1: 'iii' }, pages: [
             { index: 0, items: [] },
-            { index: 1, label: 'iii', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
+            { index: 1, label: 'declared', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
         ] } } });
         const result = JSON.parse((await callTool(endpoint, 'read_attachment', { attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true })).content[0].text);
         expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(
@@ -2984,8 +3109,24 @@ describe('MCP libraries and annotations', () => {
             { fileDownloadRunId: expect.stringMatching(/^mcp-/) },
         );
         expect(result.pages).toHaveLength(1);
+        expect(result.pages[0]).toMatchObject({ page: 2, page_label: 'iii' });
         expect(result.pages[0].passages[0]).toEqual({ text: 'Source.', page_label: 'iii', page_locations: [{ page_idx: 1, page_label: 'iii', boxes: [box] }], note_position: { ...note.note_position, page_index: 1 } });
     });
+});
+
+it('keeps discovery available but blocks tool calls until library access is ready', async () => {
+    const endpoint = setupMcpEndpoint();
+    Zotero.Beaver.libraryScopeInitialized = false;
+    Zotero.Beaver.searchableLibraryIds = [];
+    expect((await listTools(endpoint)).tools.length).toBeGreaterThan(0);
+    mockHandleListItemsRequest.mockClear().mockResolvedValueOnce({ items: [], total_count: 0 });
+    const blocked = await callTool(endpoint, 'list_items');
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content[0].text).toContain('Library access is not ready');
+    expect(mockHandleListItemsRequest).not.toHaveBeenCalled();
+    Zotero.Beaver.libraryScopeInitialized = true;
+    expect((await callTool(endpoint, 'list_items')).isError).toBeUndefined();
+    expect(mockHandleListItemsRequest).toHaveBeenCalledOnce();
 });
 
 it('discards an MCP read that completes after library access is revoked', async () => {
@@ -2998,4 +3139,324 @@ it('discards an MCP read that completes after library access is revoked', async 
     const result = await callTool(endpoint, 'list_libraries');
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('MCP access changed');
+});
+
+it.each([
+    ['list_items', mockHandleListItemsRequest],
+    ['list_tags', mockHandleListTagsRequest],
+    ['list_collections', mockHandleListCollectionsRequest],
+] as const)('preserves digit-prefixed names in %s', async (name, handler) => {
+    const endpoint = setupMcpEndpoint();
+    for (const library of ['2024 Papers', '2 Projects', '2', 2]) {
+        handler.mockResolvedValueOnce({ error: 'The library "private" is excluded from Beaver' });
+        const result = await callTool(endpoint, name, { library });
+        expect(handler.mock.lastCall?.[0]).toMatchObject({ library_id: library });
+        expect(result.content[0].text).not.toContain('private');
+    }
+});
+
+it.each([
+    ['collection_not_found', 'Collection not found: "Excluded studies". Call list_collections.'],
+    ['library_not_searchable', 'Library access is still loading. Retry after initialization.'],
+])('preserves collection recovery guidance for %s', async (code, message) => {
+    mockMcpWriteToolsEnabled.value = true;
+    mockValidateCreateNoteAction.mockRejectedValueOnce(new CollectionResolutionError(code as CollectionResolutionError['code'], message));
+    const result = await callTool(setupMcpEndpoint(), 'create_note', { title: 'title', content: 'body', collection: 'Excluded studies' });
+    expect(result.content[0].text).toBe(message);
+});
+
+it('reports a committed note across account change and endpoint shutdown without returning content', async () => {
+    const stop = registerMcpServer(true);
+    const endpoint = new zotero.Server.Endpoints['/beaver/mcp']();
+    mockValidateCreateNoteAction.mockResolvedValueOnce({ valid: true });
+    mockExecuteCreateNoteAction.mockImplementationOnce(async () => {
+        stop();
+        zotero.Beaver.account.getGeneration = () => 2;
+        return { success: true, result_data: { library_id: 1, zotero_key: 'PRIVATE1', note_content: 'private' } };
+    });
+    const result = await callTool(endpoint, 'create_note', { title: 'title', content: 'body' });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(result.content[0].text)).toEqual({ total_created: 1, total_failed: 0, warning: expect.stringContaining('access changed') });
+});
+
+
+it('accounts for every named agent tool with an MCP equivalent or an omission reason', () => {
+    const aliases: Record<string, string> = {
+        item_search_by_topic: 'search_by_topic', item_search_by_metadata: 'search_by_metadata',
+        read: 'read_attachment', read_pages: 'read_attachment', get_metadata: 'get_item_details',
+        get_annotations: 'find_annotations', add_highlight_annotations: 'create_highlight_annotations',
+        zotero_search: 'search_by_conditions', view: 'view_attachment', view_pages: 'view_attachment', view_page_images: 'view_attachment',
+        search_in_documents: 'find_in_attachments', search_in_attachment: 'find_in_attachments', search_in_attachments: 'find_in_attachments',
+        add_note_annotations: 'create_note_annotations',
+    };
+    const omitted = {
+        'Chat interaction and orchestration': ['load_capability', 'search_tools', 'return_suggestions', 'ask_user_question', 'load_tool_results', 'batch_start', 'batch_resolve', 'batch_digest', 'batch_results'],
+        'Internal files and help': ['read_documentation', 'read_file'],
+        'Requires external research services': ['fulltext_search', 'fulltext_search_keywords', 'search_external_references', 'external_search', 'web_search', 'lookup_work', 'find_related_works', 'find_book_chapters', 'pubmed_search', 'openalex_search_by_topic', 'openalex_search_by_keywords', 'openalex_resolve_names', 'trials_search', 'search_trials', 'get_trial'],
+        'Generic search': ['item_search'],
+        'Requires table or extraction jobs': ['create_table', 'edit_table', 'fill_table', 'extract', 'find_highlight_passages'],
+        'Outside note and annotation creation permissions': ['edit_metadata', 'edit_annotations', 'delete_annotations', 'edit_note', 'organize_items', 'edit_item_tags', 'edit_item_collections', 'create_collection', 'merge_items', 'manage_tags', 'manage_collections', 'create_zotero_item', 'create_items'],
+    };
+    const names = new Set(catalog.map(entry => entry.def.name));
+    expect(names.size).toBe(19);
+    const uncovered = Object.keys(TOOL_BASE_LABELS).filter(name => !names.has(aliases[name] ?? name));
+    expect(uncovered.sort()).toEqual(Object.values(omitted).flat().sort());
+    for (const { def, group } of catalog) expect(def.annotations.readOnlyHint).toBe(group === 'research');
+});
+
+it('preserves the supplied citation ID while removing the excluded library name', async () => {
+    mockMcpWriteToolsEnabled.value = true;
+    mockValidateCreateNoteAction.mockResolvedValueOnce({
+        valid: false, error: 'Cannot cite id="2-ABCD1234": The library "private "name"\n" is excluded from Beaver.',
+    });
+    const result = await callTool(setupMcpEndpoint(), 'create_note', { title: 'title', content: 'body' });
+    expect(result.content[0].text).toBe('Cannot cite id="2-ABCD1234": This library is excluded from Beaver.');
+});
+
+describe('MCP read tools', () => {
+    beforeEach(() => {
+        zotero.Libraries.userLibraryID = 1;
+        vi.clearAllMocks();
+    });
+
+    it('rejects unsupported, ambiguous and malformed conditions before searching', async () => {
+        const endpoint = setupMcpEndpoint();
+        for (const condition of [
+            { field: 'savedSearch', operator: 'is', value: 'u-ABCDEFGH' },
+            { field: 'note', operator: 'is', value: 'keyword' },
+            { field: 'itemType', operator: 'is', value: 'annotation' },
+            { field: 'dateAdded', operator: 'isInTheLast', value: 'yesterday' },
+            { field: 'DOI', operator: 'is' },
+            { field: 'unfiled', operator: 'true', value: 'no' },
+        ]) {
+            const result = await callTool(endpoint, 'search_by_conditions', { conditions: [condition] });
+            expect(result.isError).toBe(true);
+            expect(result.content[0].text).not.toContain('MCP tool failed');
+        }
+    });
+
+    it('does not return a broadened result page after a dropped condition', async () => {
+        mockSearchConditions.mockResolvedValueOnce({ warnings: ['Dropped condition field=author'], items: [{ title: 'unfiltered' }] });
+        const result = await callTool(setupMcpEndpoint(), 'search_by_conditions', { conditions: [{ field: 'author', operator: 'contains', value: 'Doe' }] });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('author');
+        expect(result.content[0].text).not.toContain('unfiltered');
+    });
+
+    it('ranks matching paragraphs and preserves their IDs and labels across reads', async () => {
+        const endpoint = setupMcpEndpoint();
+        const attachment_id = 'ABC23456';
+        const result = { content_kind: 'pdf', mode: 'structured', document: { pageCount: 2, derivedPageLabels: { 0: 'i', 1: 'ii' },
+            pages: ['cohort background', 'cohort attrition'].map((text, index) => ({ index, items: [
+                { kind: 'text', sentences: [{ id: 's' + (index + 1) + '.1', text, bboxes: [[1,1,2,2]] }] },
+            ] })) } };
+        mockHandleZoteroDocumentRequest.mockResolvedValue({ result });
+        const search = await callTool(endpoint, 'find_in_attachments', { attachment_ids: [attachment_id, '2-PRIVATE1'], query: 'cohort attrition' });
+        const [file, denied] = JSON.parse(search.content[0].text).results;
+        expect(denied.error).toMatch(/excluded/);
+        expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledTimes(1);
+        expect(file.passages[0]).toMatchObject({ page: 2, loc: 's2.1', page_label: 'ii' });
+        expect(file.passages[0]).not.toHaveProperty('truncated');
+        const read = await callTool(endpoint, 'read_attachment', { attachment_id, start_page: 2, include_sentence_ids: true });
+        expect(JSON.parse(read.content[0].text).pages[0].passages[0].sentence_id).toBe(file.passages[0].loc);
+    });
+
+    it('keeps the strongest matching sentence and marks omitted context', async () => {
+        const sentences = ['Cohort background.', 'Details. '.repeat(150), 'Cohort attrition fell.', 'See appendix.']
+            .map((text, i) => ({ id: 's' + (i + 1), text }));
+        mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'snapshot', sections: [
+            { index: 0, items: [{ kind: 'text', sentences }] },
+        ] } });
+        const search = await callTool(setupMcpEndpoint(), 'find_in_attachments', {
+            attachment_ids: ['ABC23456'], query: 'cohort attrition',
+        });
+        expect(JSON.parse(search.content[0].text).results[0].passages[0]).toMatchObject({
+            text: 'Cohort attrition fell. See appendix.', truncated: true, sentence_ids: ['s3', 's4'], loc: 's3-s4',
+        });
+    });
+
+    it('reports just the lines shown when the best line is longer than the snippet', async () => {
+        const lines = ['Cohort', 'Background '.repeat(140) + 'cohort attrition', 'Appendix']
+            .map((text, i) => ({ line: i + 1, text }));
+        mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'text', document: { lines, lineCount: 3 } } });
+        const search = await callTool(setupMcpEndpoint(), 'find_in_attachments', {
+            attachment_ids: ['ABC23456'], query: 'cohort attrition',
+        });
+        const passage = JSON.parse(search.content[0].text).results[0].passages[0];
+        expect(passage).toMatchObject({ start_line: 2, end_line: 2, truncated: true, text: expect.stringContaining('cohort attrition') });
+        expect(passage.text.length).toBeLessThanOrEqual(1200);
+    });
+
+    it('rejects unknown, reversed and mismatched sentence anchors without a write', async () => {
+        mockMcpWriteToolsEnabled.value = true;
+        mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'snapshot', sections: [
+            { index: 0, items: [{ kind: 'text', sentences: [{ id: 's1', text: 'Now' }, { id: 's2', text: 'Next' }] }] },
+        ] } });
+        const result = await callTool(setupMcpEndpoint(), 'create_highlight_annotations', { attachment_id: 'ABC23456',
+            items: [{ loc: 's9' }, { loc: 's2-s1' }, { loc: 's1', text: 'Old' }] });
+        expect(JSON.parse(result.content[0].text).total_failed).toBe(3);
+        expect(mockExecuteHighlights).not.toHaveBeenCalled();
+    });
+
+    it('uses a frontmost reader window and checks access before loading its attachment', async () => {
+        const reader = { itemID: 42, type: 'pdf', _internalReader: { _primaryView: {
+            _iframeWindow: { PDFViewerApplication: { pdfViewer: { currentPageNumber: 7 } } },
+        } } };
+        const main = { ZoteroPane: { getSelectedItems: () => [] } };
+        const detached = { reader };
+        let front: typeof main | typeof detached = detached;
+        vi.stubGlobal('Services', { wm: { getMostRecentWindow: (type: string) =>
+            type === 'navigator:browser' ? main : type === 'zotero:reader' ? detached : front } });
+        zotero.Items.getLibraryAndKeyFromID = () => ({ libraryID: 1, key: 'ABC23456' });
+        zotero.Items.getAsync = vi.fn().mockResolvedValue([{
+            libraryID: 1, key: 'ABC23456', itemType: 'attachment', isNote: () => false,
+            isAttachment: () => true, getDisplayTitle: () => 'Study',
+        }]);
+        zotero.Items.loadDataTypes = vi.fn();
+        try {
+            const endpoint = setupMcpEndpoint();
+            const result = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(result.content[0].text)).toMatchObject({
+                view: 'file_reader', page: 7, attachment: { attachment_id: 'u-ABC23456' },
+            });
+            zotero.Beaver.searchableLibraryIds = [7];
+            const denied = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(denied.content[0].text)).toEqual({ view: 'none' });
+            expect(zotero.Items.getAsync).toHaveBeenCalledTimes(1);
+            front = main;
+            const library = await callTool(endpoint, 'get_context');
+            expect(JSON.parse(library.content[0].text).view).toBe('library');
+        } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('returns empty context when all main windows have closed', async () => {
+        vi.stubGlobal('Services', { wm: { getMostRecentWindow: () => null } });
+        try {
+            const result = await callTool(setupMcpEndpoint(), 'get_context');
+            expect(JSON.parse(result.content[0].text)).toEqual({ view: 'none' });
+        } finally { vi.unstubAllGlobals(); }
+    });
+});
+
+it('does not guess a location when DOM sentences repeat in one section', async () => {
+    zotero.Libraries.userLibraryID = 1;
+    mockMcpWriteToolsEnabled.value = true;
+    mockHandleZoteroDocumentRequest.mockResolvedValueOnce({ result: { content_kind: 'snapshot', sections: [
+        { index: 0, items: [{ kind: 'text', sentences: [{ id: 's1', text: 'Repeat.' }, { id: 's2', text: 'Repeat.' }] }] },
+    ] } });
+    const result = await callTool(setupMcpEndpoint(), 'create_highlight_annotations', { attachment_id: 'ABC23456', items: [{ loc: 's2', text: 'Repeat.' }] });
+    expect(JSON.parse(result.content[0].text).failed[0].error).toContain('more than once');
+});
+
+it('uses only searchable library identities before loading context records', async () => {
+    const pane = { getSelectedLibraryID: () => 2, getSelectedCollection: () => null, getSelectedItems: () => [42] };
+    vi.stubGlobal('Services', { wm: { getMostRecentWindow: () => ({ ZoteroPane: pane }) } });
+    zotero.Items.getLibraryAndKeyFromID = () => ({ libraryID: 2, key: 'PRIVATE1' });
+    zotero.Items.getAsync = vi.fn();
+    try {
+        const result = await callTool(setupMcpEndpoint(), 'get_context');
+        expect(JSON.parse(result.content[0].text)).toMatchObject({ libraries: [], selected_items: [] });
+        expect(zotero.Items.getAsync).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+});
+
+it('keeps the five-page image limit and per-file count limit at the MCP boundary', async () => {
+    const endpoint = setupMcpEndpoint();
+    for (const [name, args] of [
+        ['view_attachment', { attachment_id: 'ABC23456', start_page: 1, end_page: 6 }],
+        ['find_in_attachments', { attachment_ids: Array(6).fill('ABC23456'), query: 'cohort' }],
+    ] as const) {
+        const result = await callTool(endpoint, name, args);
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).not.toContain('MCP tool failed');
+    }
+});
+
+it('keeps evidence opt-in and checks library references embedded in table answers', async () => {
+    zotero.Libraries.userLibraryID = 1;
+    const identity = await import('../../../src/services/artifacts/tableItemIdentity');
+    const spec = {
+        columns: [{ id: 'finding', header: 'Finding' }],
+        rows: [{ id: 'r1', failure: 'Source missing', cells: { finding: { stale: true,
+            outcome: 'answered', value: { kind: 'text', text: 'answer' },
+            evidence: [{ document: 'u-ABC23456', locator: 's2.1', page: 1, quote: 'private evidence' }],
+        } } }],
+    };
+    const read = vi.spyOn(identity, 'readTable').mockResolvedValue({ spec, version: 1 } as any);
+    try {
+        const endpoint = setupMcpEndpoint();
+        const args = { item_id: 'TABLE123' };
+        const summary = await callTool(endpoint, 'read_table', args);
+        expect(summary.content[0].text).not.toContain('private evidence');
+        expect(JSON.parse(summary.content[0].text).rows[0]).toMatchObject({
+            failure: 'Source missing', cells: { finding: { stale_reason: 'question' } },
+        });
+        expect(JSON.parse(summary.content[0].text).rows[0].cells.finding.citations[0]).toMatchObject({ loc: 's2.1', pages: [{ page_number: 2 }] });
+        const full = await callTool(endpoint, 'read_table', { ...args, include_evidence: true });
+        expect(full.content[0].text).toContain('private evidence');
+        zotero.Libraries.get.mockImplementation((id: number) => id === 2020 ? false : { libraryType: 'user' });
+        spec.rows[0].cells.finding.value.text = 'Registration 2020-12345678';
+        expect((await callTool(endpoint, 'read_table', args)).isError).not.toBe(true);
+        zotero.Groups = { getLibraryIDFromGroupID: (id: number) => id === 123 ? 2 : id === 456 ? 7 : false };
+        zotero.Items.getLibraryAndKeyFromID = (id: number) => id === 42 ? { libraryID: 2, key: 'PRIVATE1' } : false;
+        const answer = spec.rows[0].cells.finding.value;
+        answer.text = '[Allowed](zotero://select/groups/456/items/ABC23456)';
+        expect((await callTool(endpoint, 'read_table', args)).isError).not.toBe(true);
+        answer.text = '[Unknown](zotero://select/groups/999/items/ABC23456)';
+        expect((await callTool(endpoint, 'read_table', args)).content[0].text).toBe('Library unavailable.');
+        for (const text of [
+            '<citation id="2-PRIVATE1"/>',
+            '[Private title](zotero://select/groups/123/items/PRIVATE1)',
+            'zotero://select/groups/123/items?itemKey=PRIVATE1,PRIVATE2',
+            'zotero://select/groups/123/searches/SEARCH01/items/PRIVATE1',
+            'zotero://attachment/groups/123/items/PRIVATE1',
+            'zotero://open/groups/123/items/PRIVATE1?page=4',
+            'zotero://open-pdf/groups/123/items/PRIVATE1?annotation=ABC23456',
+            'zotero://select/items/2_PRIVATE1',
+            '_zotero://select/items/2_PRIVATE1_',
+            '[Private](zotero://open-pdf/2\\_PRIVATE1/4)',
+            'zotero://report/items/2_PRIVATE1/html/report.html',
+            'zotero://open-pdf/2_PRIVATE1/4',
+            'zotero://select/items/42',
+        ]) {
+            answer.text = text;
+            const denied = await callTool(endpoint, 'read_table', args);
+            expect(denied.isError).toBe(true);
+            expect(denied.content[0].text).toBe('Table unavailable.');
+        }
+        answer.text = '[Personal](zotero://select/library/items/ABC23456)';
+        zotero.Beaver.searchableLibraryIds = [7];
+        const personal = await callTool(endpoint, 'read_table', { item_id: 'g456-TABLE123' });
+        expect(personal.content[0].text).toBe('Table unavailable.');
+    } finally { read.mockRestore(); }
+});
+
+it('keeps old sentence IDs unverified after a second client reads a replacement file', async () => {
+    zotero.Libraries.userLibraryID = 1;
+    const source = await import('../../../src/services/documentExtraction/sourceObservation');
+    const observe = vi.spyOn(source, 'observeAttachmentSource');
+    const { extract } = await import('../../../src/services/localEndpoints/mcp/documents');
+    zotero.Items.getByLibraryAndKeyAsync.mockResolvedValue({});
+    mockHandleZoteroDocumentRequest.mockResolvedValue({ result: { content_kind: 'pdf' } });
+    const id = 'u-NEWFILE1';
+    try {
+        observe.mockResolvedValue({ identity: 'original', signature: null });
+        await extract(id, true, 'read');
+        expect((await extract(id, true, 'annotate')).verified).toBe(true);
+        observe.mockResolvedValue({ identity: 'replacement', signature: null });
+        await extract(id, true, 'read');
+        expect((await extract(id, true, 'annotate')).verified).toBe(false);
+    } finally { observe.mockRestore(); }
+});
+
+it('anchors a unique DOM range even when the first sentence repeats', async () => {
+    const { sentenceResolver } = await import('../../../src/services/localEndpoints/mcp/passages');
+    const resolve = sentenceResolver({ content_kind: 'snapshot', sections: [{ index: 0, items: [
+        { kind: 'section_header', text: 'Specifically here.' },
+        { kind: 'text', sentences: [{ id: 's1', text: 'Yes.' }] },
+        { kind: 'text', sentences: [{ id: 's2', text: 'Yes.' }, { id: 's3', text: 'Specifically here.' }] },
+    ] }] } as any, false);
+    expect(resolve({ loc: 's2-s3' }, true).text).toBe('Yes. Specifically here.');
+    expect(() => resolve({ loc: 's3' }, true)).toThrow(/more than once/);
+    expect(() => resolve({ loc: 's1-s2' }, true)).toThrow(/separate loc/);
 });

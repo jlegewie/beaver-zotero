@@ -24,6 +24,7 @@ import {
     ExtractionErrorCode,
     isWorkerDeadlineError,
 } from '../../beaver-extract';
+import { printedPageLabelsFromMetadata } from '../documentExtraction/pageLabels';
 import { makeRemoteFilePath } from '../documentFileIdentity';
 import { createWorkerDispatchFlag, withWorkerDiagnostics } from './workerDiagnostics';
 import { PdfRequestWorker } from '../documentExtraction/pdfRequestWorker';
@@ -48,7 +49,7 @@ import {
     createTimeoutController,
 } from './timeout';
 import { effectiveMaxFileSizeMB, effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
-import { isPdfDocument } from '../../utils/attachmentFiles';
+import { isPdfDocument, safeFileExists } from '../../utils/attachmentFiles';
 
 
 /**
@@ -159,7 +160,7 @@ export async function handleZoteroAttachmentSearchRequest(
 
         // 4. Verify file exists (skip for remote files)
         if (!isRemoteOnly) {
-            const fileExists = await zoteroItem.fileExists();
+            const fileExists = await safeFileExists(zoteroItem);
             throwIfTimedOut('file_exists_check');
             if (!fileExists) {
                 throwIfTimedOut('file_missing_response');
@@ -292,9 +293,10 @@ export async function handleZoteroAttachmentSearchRequest(
         totalPages = searchResult.totalPages;
 
         // 9. Convert to response format
+        const printed = printedPageLabelsFromMetadata(cachedMeta);
         const pages: WSPageSearchResult[] = searchResult.pages.map((page) => ({
             page_index: page.pageIndex,
-            label: page.label,
+            label: printed?.[page.pageIndex],
             match_count: page.matchCount,
             score: page.score,
             text_length: page.textLength,

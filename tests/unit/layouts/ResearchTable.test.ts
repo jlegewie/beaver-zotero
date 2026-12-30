@@ -129,7 +129,7 @@ describe('the grid', () => {
 
     it('draws each cell state with its tags', () => {
         mount();
-        expect(cell('r1', 'effect').querySelector('.rt-tag-page')?.textContent).toBe('p. 14');
+        expect(cell('r1', 'effect').querySelector('.rt-tag-page')?.textContent).toBe('PDF p. 14');
         expect(cell('r1', 'design').querySelector('.bt-pill')?.textContent).toBe('RCT');
         expect(cell('r2', 'effect').querySelector('.rt-tag-edited')).not.toBeNull();
         expect(cell('r2', 'effect').querySelector('.rt-tag-page')).toBeNull();
@@ -339,6 +339,28 @@ describe('the grid', () => {
         expect(activation.readerTarget).toBeUndefined();
         // The tag opens the passage; it does not open the inspector.
         expect(inspector()).toBeNull();
+    });
+
+    it.each([
+        { locator: 's1-s3', page: 0 },
+        { locator: 's1,s3', page: 0 },
+        { locator: 's3,s1', page: 1 },
+    ])('shows all pages of $locator while activating the original boxes', ({ locator, page }) => {
+        const spec = table();
+        spec.rows[0].cells.effect = model('Span', { evidence: [{
+            ...passage, locator, page, cited_pages: [
+                { page_number: 1, page_label: null }, { page_number: 2, page_label: 'S50' },
+            ],
+        }] });
+        mount({ table: spec });
+        const tag = cell('r1', 'effect').querySelector('.rt-tag-page')!;
+        expect(tag.textContent).toBe('PDF p. 1, p. S50');
+        click(tag);
+        expect(activateCitation.mock.calls[0][0].metadata).toMatchObject({
+            pages: [1, 2], page_labels: { 1: 'S50' },
+            locations: [{ part_id: locator, page_idx: page, boxes: passage.boxes }],
+            raw_tag: `<citation id="u-PDFKEY01" loc="${locator}"/>`,
+        });
     });
 
     it('opens the passage where the surface around the table asks', () => {
@@ -723,7 +745,7 @@ describe('the paper view', () => {
         expect(blocks().map((b) => b.textContent)).toEqual(['Headline effect', 'Design', 'Amount']);
         const values = Array.from(panel.querySelectorAll('.rt-paper-question-value'));
         expect(values[0].querySelector('.rt-clamp')?.textContent).toBe('Conditional transfers raised enrollment.');
-        expect(values[0].querySelector('.rt-tag-page')?.textContent).toBe('p. 14');
+        expect(values[0].querySelector('.rt-tag-page')?.textContent).toBe('PDF p. 14');
         expect(values[2].textContent).toBe('Not filled yet. The next Fill answers it.');
         expect(panel.querySelector('.rt-inspector-body')!.lastElementChild!.className).toBe('rt-inspector-document');
     });

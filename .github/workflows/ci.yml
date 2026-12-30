@@ -59,10 +59,45 @@ jobs:
       - name: Typecheck agent-export
         run: npm run typecheck:export
 
+      # The plugin bundle may hold only the allowlisted react/ modules and name
+      # only globals its sandbox has. Either mistake typechecks, passes every
+      # unit test and builds, and then the plugin does not start.
+      - name: Check plugin bundle
+        run: npm run check:bundle
+
       # eslint directly rather than lint:check — the prettier half of that
-      # script is a separate, repo-wide formatting decision.
+      # script is a separate, repo-wide formatting decision. Violations older
+      # than a rule are counted in eslint-suppressions.json; a new one fails,
+      # and so does a count that is higher than what is left.
       - name: Lint
         run: npx eslint .
+
+  # The release workflow is otherwise the first place a production build runs.
+  # Placeholder settings are enough to build both bundles and pack the add-on.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Production build
+        env:
+          SUPABASE_URL: https://ci.invalid
+          SUPABASE_ANON_KEY: ci
+          API_BASE_URL: https://ci.invalid
+          WEBAPP_BASE_URL: https://ci.invalid
+        run: npm run build:plugin
 
   # Runs alongside the typecheck/lint job, split across shards so the slowest
   # shard, not the whole suite, sets the wall time.

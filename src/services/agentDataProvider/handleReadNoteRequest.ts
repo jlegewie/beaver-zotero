@@ -197,7 +197,7 @@ async function resolveCitedItems(
                 library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
                 // A Beaver table is read with read_table, not as a document.
                 item_type: attachment.is_table ? 'table' : 'attachment',
-                title: item.getField('title') || item.attachmentFilename || 'Attachment',
+                title: item.getField('title', false, true) || item.attachmentFilename || 'Attachment',
                 parent_key: item.parentKey || null,
                 attachments: [attachment],
             });
@@ -331,7 +331,7 @@ export async function handleReadNoteRequest(
         if (parentItem) {
             await Zotero.Items.loadDataTypes([parentItem], ['primaryData', 'itemData', 'creators']);
             parentItemId = modelObjectId(parentItem.libraryID, parentItem.key);
-            parentTitle = parentItem.getField('title') as string;
+            parentTitle = parentItem.getField('title', false, true) as string;
             parentSummary = serializeItemStub(parentItem);
         }
 

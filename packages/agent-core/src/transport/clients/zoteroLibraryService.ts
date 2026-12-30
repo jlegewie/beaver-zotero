@@ -1,7 +1,7 @@
 /**
  * Reads library data from the signed-in user's running Zotero.
  *
- * Used by hosts without a local library (e.g. the Word add-in). The Zotero
+ * Used by hosts without a local library. The Zotero
  * plugin reads its own library directly and should not use this. When Zotero
  * is not running, the request fails with `zotero_offline` — branch on
  * `isZoteroOffline` rather than treating that as a generic error.
@@ -17,6 +17,7 @@ import { ApiService, type PostOptions, type RequestOptions } from '../apiService
 import {
     isPrepareCitationParams, isPreparedCitation, type PrepareCitationParams, type PreparedCitation,
 } from '../../protocol/prepareCitation';
+import type { RefreshCitationsParams, RefreshedCitations } from '../../protocol/refreshCitations';
 import { isApiError } from '../../types/apiErrors';
 import type {
     CollectionInfo,
@@ -271,6 +272,11 @@ export interface ZoteroLibraryOpMap {
         params: PrepareCitationParams;
         data: PreparedCitation;
     };
+    /** Run Zotero's own Refresh on the active document of the word processor beside it. */
+    refresh_citations: {
+        params: RefreshCitationsParams;
+        data: RefreshedCitations;
+    };
     /** Search the user's library by metadata */
     item_search_by_metadata: {
         params: ItemSearchByMetadataParams;
@@ -339,12 +345,10 @@ export function isZoteroOffline(error: unknown): boolean {
 // Connection state
 // =============================================================================
 
-/** Provider state and backend capabilities returned by both `getStatus` and `keepAlive`. */
+/** Provider state returned by both `getStatus` and `keepAlive`. */
 export interface ZoteroProviderStatus {
     /** Whether a Zotero is currently connected to the backend for this user. */
     provider: 'connected' | 'absent';
-    /** Whether the backend enables `prepare_citation`, independent of provider connectivity. */
-    prepare_citation_enabled?: boolean;
     /**
      * Discriminates the Zotero install serving this user, so a client can tell
      * "still the same one" from "a different machine answered". Null when
@@ -391,7 +395,7 @@ export class ZoteroLibraryService extends ApiService {
         const response = await this.post<ZoteroLibraryResponse<Op>>(
             ZOTERO_REQUEST_ENDPOINT,
             { op, params },
-            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options, sensitiveResponse: citation },
+            { timeoutMs: ZOTERO_REQUEST_TIMEOUT_MS, ...options },
         );
         if (citation && (response?.op !== op || Object.keys(response).length !== 2
             || !isPreparedCitation(response.data, params as PrepareCitationParams))) {

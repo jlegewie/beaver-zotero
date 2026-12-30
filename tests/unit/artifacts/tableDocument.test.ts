@@ -643,9 +643,41 @@ describe("citations", () => {
             ],
         };
         const html = renderTableHtml(located);
-        expect(html).toContain('title="r1 — Page 3" href="zotero://open/library/items/K1?page=3"');
+        expect(html).toContain('title="r1 — PDF page 3" href="zotero://open/library/items/K1?page=3"');
         expect(html).not.toContain("22.5");
         expect(html).not.toContain("data-cite-");
+    });
+
+    it("describes a PDF span in full, links its start, and omits synthetic section ordinals", () => {
+        const html = renderTableHtml({
+            id: "t", columns, rows: [
+                citedRow("pdf", itemRow("P1", "K1"), [
+                    { locator: "s1-s3", quote: "span", page: 0, cited_pages: [
+                        { page_number: 1, page_label: null }, { page_number: 2, page_label: "S50" },
+                    ] },
+                ]),
+                citedRow("epub", itemRow("P2", "K2"), [{ locator: "s3.1", quote: "section" }]),
+            ],
+        });
+        expect(html).toContain('title="pdf — PDF page 1, page S50" href="zotero://open/library/items/K1?page=1"');
+        expect(html).toContain('title="epub" href="zotero://open/library/items/K2?page=3"');
+    });
+
+    it.each([
+        { locator: "s1,s3", anchor: 1 },
+        { locator: "s3,s1", anchor: 3 },
+        { locator: "s3.1,s1.1", anchor: 3 },
+    ])("shows all pages of $locator and links the original anchor", ({ locator, anchor }) => {
+        const html = renderTableHtml({
+            id: "t", columns, rows: [
+                citedRow("pdf", itemRow("P1", "K1"), [
+                    { locator, quote: "list", page: anchor - 1, cited_pages: [
+                        { page_number: 3, page_label: "S50" }, { page_number: 1, page_label: null },
+                    ] },
+                ]),
+            ],
+        });
+        expect(html).toContain(`title="pdf — PDF page 1, page S50" href="zotero://open/library/items/K1?page=${anchor}"`);
     });
 
     it("marks an answer taken from title and abstract, which cites nothing", () => {
@@ -676,7 +708,7 @@ describe("citations", () => {
     it("opens the cited page, and names the source and the page in its tooltip", () => {
         const html = renderTableHtml(cited);
         expect(cellHtml(html, "r1", "finding")).toContain(
-            '<a class="bt-cite bt-cite--locator" title="Bloom 2015 — Page 4" href="zotero://open/library/items/K1?page=4">1</a>',
+            '<a class="bt-cite bt-cite--locator" title="Bloom 2015 — PDF page 4" href="zotero://open/library/items/K1?page=4">1</a>',
         );
     });
 

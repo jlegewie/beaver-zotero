@@ -1,9 +1,9 @@
-import { getContextWindow } from '../runtime/windowRuntime';
+import { getContextWindow, tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { getPref, setPref } from '../../src/utils/prefs';
-import { isBeaverUIVisibleAtom, isLibraryTabAtom } from '../atoms/ui';
-import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom } from '../atoms/floatingPopup';
+import { isBeaverUIVisibleAtom, isLibraryTabAtom, visibleFloatingPopupMessagesAtom } from '../atoms/ui';
+import { addFloatingPopupMessageAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { currentNoteItemAtom } from '../atoms/zoteroContext';
 import { getCurrentReader } from '../utils/readerUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -12,6 +12,9 @@ import { INTERRUPTED_THREAD_POPUP_ID } from './useInterruptedThreadPopup';
 const WELCOME_POPUP_ID = 'onboarding-welcome';
 const READER_TIP_POPUP_ID = 'onboarding-reader-tip';
 const NOTE_TIP_POPUP_ID = 'onboarding-note-tip';
+/** Tips that point the user to Beaver, so they close once it opens. */
+const CLOSE_WHEN_OPENED = [WELCOME_POPUP_ID, READER_TIP_POPUP_ID];
+const BEAVER_OPENED_EVENT = 'onboarding:beaver-opened';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const READER_TIP_DELAY_MS = 500;
 const NOTE_TIP_DELAY_MS = 500;
@@ -24,21 +27,32 @@ const NOTE_TIP_DELAY_MS = 500;
  * 3. Note tip popup on first note tab open (shown to all users once)
  */
 export function useOnboardingPopups() {
-    // Covers both surfaces: no tip when the sidebar OR the separate window is open
     const isBeaverUIVisible = useAtomValue(isBeaverUIVisibleAtom);
     const isLibraryTab = useAtomValue(isLibraryTabAtom);
     const noteItem = useAtomValue(currentNoteItemAtom);
-    const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
+    const floatingPopupMessages = useAtomValue(visibleFloatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
+    const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
+
+    // Each window has its own store. Only a window showing one of these tips
+    // needs to listen for Beaver opening here or in another window.
+    const hasTipToClose = floatingPopupMessages.some(msg => CLOSE_WHEN_OPENED.includes(msg.id));
+    useEffect(() => {
+        if (!hasTipToClose) return;
+        const runtime = tryGetWindowRuntime();
+        if (!runtime) return;
+        return Zotero.Beaver.runtime.subscribeWindow(runtime, BEAVER_OPENED_EVENT, () => {
+            CLOSE_WHEN_OPENED.forEach(id => removeFloatingPopupMessage(id));
+        });
+    }, [hasTipToClose, removeFloatingPopupMessage]);
 
     // === Popup 1: Welcome popup on first install ===
     useEffect(() => {
-
-        const alreadyShown = getPref('onboardingWelcomeShown');
-        if (alreadyShown) return;
-
-        // Don't show if Beaver is already open
-        if (isBeaverUIVisible) return;
+        if (isBeaverUIVisible) {
+            Zotero.Beaver.runtime.publish(BEAVER_OPENED_EVENT, undefined);
+            return;
+        }
+        if (getPref('onboardingWelcomeShown')) return;
 
         if (!Zotero.Beaver.background?.claimNotification(WELCOME_POPUP_ID)) return;
         setPref('onboardingWelcomeShown', true);

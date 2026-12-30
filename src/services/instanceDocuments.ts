@@ -1,4 +1,4 @@
-import { MuPDFWorkerClient } from "../beaver-extract/MuPDFWorkerClient";
+import { MuPDFWorkerClient, WorkerAbortError, WorkerSpawnError } from "../beaver-extract/MuPDFWorkerClient";
 import type {
     PDFCompiledWasm,
     PDFWorkerSlotName,
@@ -141,10 +141,15 @@ export class InstanceDocuments {
         return this.compiledWasmLoad;
     }
     createWorker(url: string): Worker {
-        if (this.closed) throw new Error("Document runtime disposed");
-        const { createDocumentWorker } = ChromeUtils.importESModule(
-            "chrome://beaver/content/scripts/documentWorker.sys.mjs",
-        );
+        if (this.closed) throw new WorkerAbortError();
+        let createDocumentWorker: (url: string) => Worker;
+        try {
+            ({ createDocumentWorker } = ChromeUtils.importESModule(
+                "chrome://beaver/content/scripts/documentWorker.sys.mjs",
+            ));
+        } catch (error) {
+            throw new WorkerSpawnError("Document worker import failed", "module_import", error);
+        }
         return createDocumentWorker(url);
     }
     dispose(): void {

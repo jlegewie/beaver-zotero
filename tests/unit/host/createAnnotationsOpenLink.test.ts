@@ -4,6 +4,9 @@
  * opens the attachment at the annotation's page.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import React from 'react';
+import { toAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 declare const Zotero: any;
 
@@ -29,6 +32,13 @@ vi.mock('../../../src/services/documentExtraction/attachmentResolution', () => (
 vi.mock('../../../src/utils/libraryIdentity', () => ({ resolveLibraryRef }));
 vi.mock('../../../react/host/zotero/sourceActions', () => ({ notifyReferenceUnavailable }));
 
+vi.mock('@beaver/agent-ui/chat/useItemContextMenu', () => ({ useItemContextMenu: () => ({}) }));
+vi.mock('../../../react/components/agentRuns/AnnotationTooltip', () => ({
+    AnnotationTooltip: ({ children }: { children: React.ReactNode }) => children,
+    getAnnotationTooltipIcon: vi.fn(),
+}));
+
+import { CreateAnnotationsPreview } from '../../../react/host/zotero/components/CreateAnnotationsPreview';
 import { getCreateAnnotationsOpenLink } from '../../../react/host/zotero/components/createAnnotationsNavigation';
 
 const attachmentRef = { library_id: 1, zotero_key: 'ATTACH01' };
@@ -56,6 +66,34 @@ beforeEach(() => {
                 key === 'ATTACH01' ? attachment : key === 'ANNOT00B' ? annotation : false),
         },
     };
+});
+
+it.each(['highlight', 'note'] as const)('displays only the printed label for a %s', kind => {
+    const action = toAgentAction({
+        action_type: 'create_' + kind + '_annotations', status: 'pending',
+        proposed_data: { ...proposed, items: [{
+            ...item('a', 2), page_label: 'native', printed_page_label: 'A-3',
+            note_position: { page_index: 2, side: 'right' },
+            page_locations: [{ page_idx: 2, page_label: 'declared', boxes: [] }],
+        }] },
+    });
+    const html = renderToStaticMarkup(React.createElement(CreateAnnotationsPreview, {
+        kind, status: 'pending', actionData: action.proposed_data as any,
+    }));
+    expect(html).toContain('p. A-3');
+    expect(html).not.toMatch(/native|declared|PDF p. 3/);
+});
+
+it.each(['highlight', 'note'] as const)('shows the PDF page for a placeholder %s label', kind => {
+    const html = renderToStaticMarkup(React.createElement(CreateAnnotationsPreview, {
+        kind, status: 'pending',
+        actionData: { ...proposed, items: [{
+            ...item('a', 2), page_label: '-', note_position: { page_index: 2 },
+            page_locations: [{ page_idx: 2, page_label: ' - ', boxes: [] }],
+        }] } as any,
+    }));
+    expect(html).toContain('PDF p. 3');
+    expect(html).not.toContain('Page -');
 });
 
 describe('create-annotations open link', () => {

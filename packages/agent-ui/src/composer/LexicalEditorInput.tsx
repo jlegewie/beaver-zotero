@@ -100,6 +100,7 @@ function $collectSlashCommandDescriptors(): SlashCommandDescriptor[] {
             result.push({
                 commandName: node.getCommandName(),
                 actionId: node.getActionId(),
+                fromHome: node.__fromHome,
                 offset: $nodeFlatStart(node) ?? undefined,
                 targetType: node.getTargetType(),
                 title: node.getTitle(),
@@ -246,6 +247,7 @@ function $createUniqueSlashCommandNode(descriptor: SlashCommandDescriptor, ignor
         descriptor.argumentHint,
         descriptor.missing,
         descriptor.persisted,
+        descriptor.fromHome,
     );
 }
 
@@ -291,7 +293,7 @@ function $buildContentNodes(text: string, pills: SlashCommandDescriptor[]): Lexi
             if (!pill) return $createTextNode(text);
             return $createSlashCommandNode(
                 pill.commandName, pill.actionId, pill.targetType, pill.title,
-                pill.argumentHint, pill.missing, pill.persisted,
+                pill.argumentHint, pill.missing, pill.persisted, pill.fromHome,
             );
         });
 }

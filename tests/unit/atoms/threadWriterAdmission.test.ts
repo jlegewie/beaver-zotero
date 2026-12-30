@@ -101,6 +101,7 @@ import {
 } from "../../../react/atoms/agentRunAtoms";
 import { popupMessagesAtom } from "../../../react/atoms/ui";
 import { selectedModelAtom } from "../../../react/atoms/models";
+import { projectsAtom, projectsFailedAtom } from "../../../react/atoms/threadList";
 import { sessionAtom } from "../../../react/atoms/auth";
 
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
@@ -112,7 +113,9 @@ import {
     threadRunsAtom,
 } from "@beaver/agent-core/run-state/atoms";
 import {
+    draftProjectIdAtom,
     currentMessageContentAtom,
+    currentMessagePillsAtom,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
     currentMessageExternalFilesAtom,
@@ -160,6 +163,11 @@ beforeEach(() => {
     chatStore().set(isWSChatPendingAtom, false);
     chatStore().set(wsErrorAtom, null);
     store.set(sessionAtom, { user: { id: "user-1" } } as any);
+    store.set(draftProjectIdAtom, null);
+    store.set(projectsFailedAtom, false);
+    store.set(projectsAtom, ["research", "deleted"].map(id => ({
+        id, data: { version: 1, name: id, description: null, attachments: [] }, created_at: "", updated_at: "",
+    })));
     store.set(currentMessageContentAtom, "my draft");
     store.set(currentMessageItemsAtom, []);
     store.set(currentMessageCollectionsAtom, []);
@@ -190,12 +198,14 @@ describe("writer admission at the real send entry point", () => {
         },
     );
 
-    it("resumes a failed first run with the persisted server tail", async () => {
+    it("sends the project only on the first request and resumes with the persisted server tail", async () => {
+        store.set(draftProjectIdAtom, "research");
         chatStore().set(currentThreadIdAtom, null);
         store.set(selectedModelAtom, { name: "test-model", provider: "test" } as any);
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
         await store.set(sendWSMessageAtom, "hello");
+        expect(connectMock.mock.calls[0][0].project_id).toBe("research");
         const firstRun = store.get(activeRunAtom)!;
         callbacks.onRequestAck({ runId: firstRun.id });
         callbacks.onThread("new-thread");
@@ -208,6 +218,7 @@ describe("writer admission at the real send entry point", () => {
         await store.set(resumeFromRunAtom, firstRun.id);
 
         expect(connectMock).toHaveBeenCalledTimes(2);
+        expect(connectMock.mock.calls[1][0]).not.toHaveProperty("project_id");
         expect(connectMock.mock.calls[1][0]).toMatchObject({
             thread_id: "new-thread", expected_tail_run_id: firstRun.id,
             user_prompt: { is_resume: true, resumes_run_id: firstRun.id },
@@ -918,6 +929,32 @@ describe("a message sent just before the window opens another chat", () => {
         expect(refused).toHaveBeenCalledExactlyOnceWith("This server does not support safe concurrent chats. Update the server before continuing");
     });
 
+    it.each(["cold", "cached"])("keeps a %s draft out of a backend that cannot confirm the project", async state => {
+        chatStore().set(currentThreadIdAtom, null);
+        const id = state === "cached" ? "research" : "unavailable";
+        store.set(projectsFailedAtom, state === "cached");
+        store.set(draftProjectIdAtom, id);
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe(id);
+        expect(store.get(popupMessagesAtom)).toContainEqual(expect.objectContaining({ title: "Project unavailable" }));
+    });
+
+    it.each(["project_not_found", "project_unavailable"])("returns the draft to the project picker on %s", async type => {
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        chatStore().set(currentThreadIdAtom, null);
+        store.set(draftProjectIdAtom, "deleted");
+        await store.set(sendWSMessageAtom, "my draft");
+        expect(store.get(draftProjectIdAtom)).toBeNull();
+        callbacks.onError({ event: "error", type, run_id: store.get(activeRunAtom)!.id, message: "Gone" });
+        await settle();
+        expect(store.get(threadConflictAtom)).toBeNull();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(draftProjectIdAtom)).toBe("deleted");
+    });
+
     it("does not block a chat the server never named when it could not admit its first message", async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
@@ -1218,6 +1255,19 @@ describe("a message sent just before the window opens another chat", () => {
         expect(keep).not.toHaveBeenCalled();
     });
 
+    it("restores the skill when a guided follow-up is refused", async () => {
+        store.set(currentMessageContentAtom, "");
+        presence.claim("b", "t", getCredentialGeneration());
+        const message = "/find-papers More on this topic";
+        expect(await store.set(sendWSMessageAtom, message, {
+            fromComposer: false,
+            actions: [{ command: "find-papers", action_id: "builtin-find-papers", target_type: "global", prompt: "Search" }],
+            origin: { kind: "first_run_followup", card_kind: "literature_review", followup_id: "expand_review" },
+        })).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe(message);
+        expect(store.get(currentMessagePillsAtom)).toMatchObject([{ commandName: "find-papers", actionId: "builtin-find-papers" }]);
+    });
+
     it("puts a refused message that was not the message box's own (a suggestion) in the empty box", async () => {
         store.set(currentMessageContentAtom, "");
         presence.claim("b", "t", getCredentialGeneration());
@@ -1332,6 +1382,42 @@ describe("whose a message is, decided once at the click", () => {
     }
 
     const sentRequest = () => connectMock.mock.calls.at(-1)![0];
+
+    it("sends only the chosen PDF when a different document has selected text", async () => {
+        const atoms = await fillBox("empty");
+        const { currentReaderAttachmentAtom } = await import("../../../react/atoms/messageComposition");
+        const items = Zotero.Items;
+        (Zotero as any).Items = { ...items, loadDataTypes: vi.fn() };
+        onTestFinished(() => { (Zotero as any).Items = items; });
+        const pdf = { ...item, isRegularItem: () => false, isAttachment: () => true, attachmentContentType: "application/pdf" };
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => {
+            (Zotero as any).Libraries = libraries;
+            store.set(currentReaderAttachmentAtom, null);
+        });
+        Object.assign(Zotero.Beaver!, { libraryScopeInitialized: true, searchableLibraryIds: [1] });
+        store.set(currentReaderAttachmentAtom, { ...pdf, id: 17, key: quote.source.zotero_key });
+        store.set(atoms.updateLiveQuoteAtom, { ...quote, origin: "automatic" });
+        store.set(currentMessageItemsAtom, [pdf]);
+        expect(await store.set(sendWSMessageAtom, "/color-code", {
+            origin: { kind: "where_to_start", action_id: "builtin-color-code" },
+        })).toBe(true);
+        expect(sentRequest().user_prompt.attachments).toMatchObject([{ type: "source", zotero_key: pdf.key }]);
+    });
+
+    it("does not attach an unrelated open PDF to a guided follow-up", async () => {
+        await fillBox("a draft with a staged reader selection");
+        const { currentReaderAttachmentAtom } = await import("../../../react/atoms/messageComposition");
+        store.set(currentReaderAttachmentAtom, { id: 17, libraryID: 1, key: "OTHERPDF" } as Zotero.Item);
+        onTestFinished(() => store.set(currentReaderAttachmentAtom, null));
+        expect(await store.set(sendWSMessageAtom, "Identify gaps", {
+            fromComposer: false,
+            origin: { kind: "first_run_followup", card_kind: "literature_review", followup_id: "research_gaps" },
+        })).toBe(true);
+        expect(sentRequest().user_prompt.attachments).toBeUndefined();
+        expect(store.get(currentMessageItemsAtom)).toEqual([item]);
+    });
 
     describe.each([
         ["a suggestion", (text: string) => store.set(sendWSMessageAtom, text)],

@@ -93,17 +93,18 @@ function compactQuoteSource(source: string): string {
 }
 
 /** A transient selection can be kept. A saved excerpt may have no navigation target. */
-export function QuoteChip({ text, source, page, onAttach, open, remove }: {
+export function QuoteChip({ text, source, page, locator, onAttach, open, remove }: {
     text: string;
     source: string;
     page?: string | number | null;
+    locator?: string;
     onAttach?: () => void;
     open?: { label: string; onClick: () => void };
     remove?: ChipRemoveConfig;
 }) {
     const passage = text.trim().replace(/\s+/g, ' ');
     const excerpt = truncateText(passage, 22);
-    const pageLabel = page ? `(p.${page})` : '';
+    const pageLabel = locator ? `(${locator})` : page ? `(p.${page})` : '';
     const heading = onAttach ? 'Text Selection' : `From ${compactQuoteSource(source)}`;
     const pageSuffix = pageLabel ? ` ${pageLabel}` : '';
     const icon = <span className="quote-glyph" aria-hidden="true">“</span>;

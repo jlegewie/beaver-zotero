@@ -1,3 +1,4 @@
+import { projectEditorAtom } from "../atoms/threadList";
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
 import { EMPTY_STACK_MEMORY, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
@@ -50,7 +51,6 @@ import {
 } from "../atoms/firstRun";
 import { deletedDraftsAtom } from "../atoms/threadList";
 import { parkComposer } from "../atoms/chatDrafts";
-import { whereToStartVisibleAtom } from "../atoms/whereToStart";
 
 /** Hydrate before mounting and synchronously revoke account-scoped UI state. */
 export function attachAccountProjection(runtime: WindowRuntime): void {
@@ -106,6 +106,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
             // A table window has no chat to clear.
             if (runtime.kind !== "table") store.set(clearThreadAtom);
             if (generation !== -1) store.set(resetUserModelStateAtom);
+            store.set(projectEditorAtom, null);
             store.set(clearComposerAtom);
             store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
             store.set(clearMessageContextAtom);
@@ -117,7 +118,6 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
                 resetLoginFormState(store.set);
             store.set(firstRunNextStepsDismissedAtom, new Set());
             store.set(firstRunPreviewAtom, false);
-            store.set(whereToStartVisibleAtom, false);
         }
         generation = snapshot.generation;
         revision = snapshot.revision;

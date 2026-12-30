@@ -119,6 +119,15 @@ describe('the reader a citation opens in', () => {
         expect(flashHighlightBoundingBoxes).toHaveBeenCalledWith(windowReader, expect.any(Array));
     });
 
+    it.each([
+        { locations: [{ part_id: 's3.1,s1.1', page_idx: 2 }], pageIndex: 2 },
+        { locations: [], pageIndex: 0 },
+    ])('opens and navigates to the passage anchor or first available page without boxes ($pageIndex)', async ({ locations, pageIndex }) => {
+        await activate('window', { ...pdfCitation, locations, pages: [1, 3] });
+        expect(openReader).toHaveBeenCalledWith(10, { pageIndex }, { openInWindow: true, allowDuplicate: true });
+        expect(windowReader.navigate).toHaveBeenCalledWith({ pageIndex });
+    });
+
     it('opens a separate reader window when Zotero opens PDFs in new windows, even when a tab shows the PDF', async () => {
         openReaderInNewWindow = true;
         getCurrentReaderAndWaitForView.mockResolvedValue(tabReader);

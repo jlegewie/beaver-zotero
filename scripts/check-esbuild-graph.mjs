@@ -21,12 +21,14 @@
  * Run: `npm run check:bundle`.
  */
 
-import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { build, transform } from 'esbuild';
+import { Linter } from 'eslint';
 import { loadBuildEnvironment } from '../build-env.mjs';
 
 const { mode, definitions } = loadBuildEnvironment();
-import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -62,6 +64,64 @@ const WEBPACK_ONLY_INPUTS = [
     'src/utils/sync.ts',
 ];
 
+/**
+ * Every global first-party code may name in the plugin realm. The bundle runs
+ * in the sandbox Zotero builds in `xpcom/plugins.js`, not in a window, so a web
+ * API missing from this list is a ReferenceError at runtime even though
+ * TypeScript's DOM lib and Node's test runner both provide it.
+ *
+ * Each group says where the name comes from in every supported Zotero (7-11).
+ * Before adding one, find it in that sandbox definition at the oldest supported
+ * tag, or provide it in `prepareServiceRealm()` (src/runtime/realm.ts).
+ */
+const PLUGIN_REALM_GLOBALS = new Set([
+    // Sandbox `wantGlobalProperties`.
+    'atob', 'btoa', 'Blob', 'crypto', 'CSS', 'ChromeUtils', 'DOMParser', 'fetch', 'File', 'FileReader',
+    'TextDecoder', 'TextEncoder', 'URL', 'URLSearchParams', 'XMLHttpRequest',
+    // Assigned to the sandbox by Zotero.
+    'Zotero', 'ChromeWorker', 'IOUtils', 'Localization', 'PathUtils', 'Services', 'Worker', 'XMLSerializer',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestIdleCallback', 'cancelIdleCallback',
+    // Present in every system-principal sandbox.
+    'Components', 'Cc', 'Ci', 'Cu', 'Cr', 'WebAssembly',
+    // Installed by prepareServiceRealm() before any service is constructed.
+    'WebSocket', 'AbortController', 'console',
+    // Set up by bootstrap.js and src/index.ts.
+    'rootURI', '_globalThis', 'addon', 'ztoolkit',
+]);
+
+/** Modules that name another realm's global on purpose: they test for it first or run only where it exists. */
+const REALM_EXCEPTIONS = {
+    'packages/agent-core/src/transport/apiService.ts': ['navigator'],
+    'packages/agent-core/src/transport/connectionFailure.ts': ['navigator'],
+    'packages/agent-core/src/transport/clients/diagnosticsService.ts': ['navigator'],
+    'src/beaver-extract/FilteredParagraphPipeline.ts': ['performance'], // runs in the MuPDF worker
+    'src/beaver-extract/MuPDFWorkerClient.ts': ['window'],
+    'src/prosemirror/dom.ts': ['document'],
+    'src/services/annotations/snapshot/vendor/readerSelectors.ts': ['navigator'],
+    'src/services/busyContext.ts': ['window'],
+    'src/services/threads/chatLoadError.ts': ['navigator'],
+};
+
+/** Undeclared names in each first-party module, after types are stripped and dead branches removed. */
+async function undeclaredGlobals(paths, define) {
+    const linter = new Linter({ configType: 'flat' });
+    const config = [{
+        languageOptions: { ecmaVersion: 2023, sourceType: 'module' },
+        linterOptions: { noInlineConfig: true },
+        rules: { 'no-undef': 'error' },
+    }];
+    const uses = await Promise.all(paths.map(async (path) => {
+        const { code } = await transform(readFileSync(resolve(root, path), 'utf8'), {
+            loader: path.endsWith('x') ? 'tsx' : 'ts', define, minifySyntax: true, target: 'firefox115',
+        });
+        const messages = linter.verify(code, config);
+        const fatal = messages.find((message) => message.fatal);
+        if (fatal) throw new Error(`check:bundle could not parse ${path}: ${fatal.message}`);
+        return [...new Set(messages.map((message) => /^'(.+?)'/.exec(message.message)[1]))].map((name) => ({ path, name }));
+    }));
+    return uses.flat();
+}
+
 const HELP = `
 What this means in practice:
 
@@ -82,6 +142,8 @@ How to fix it:
      out of the shared module (as \`tableItem.ts\` /
      \`tableItemIdentity.ts\` do) and have the esbuild-side caller import
      the react-free half.
+     A global that does not exist in the plugin realm: use Zotero's own API,
+     or provide it in prepareServiceRealm() and list it in PLUGIN_REALM_GLOBALS.
   3. Only if the new module is genuinely react-free — no React, no Jotai
      store, no \`process\`, nothing transitively reaching them — add it to
      ALLOWED_REACT_INPUTS in scripts/check-esbuild-graph.mjs.
@@ -94,6 +156,13 @@ function fail(lines) {
     process.exit(1);
 }
 
+const define = {
+    ...definitions,
+    __env__: JSON.stringify(mode),
+    'process.env.NODE_ENV': JSON.stringify(mode),
+    'process.env.BUILD_ENV': JSON.stringify(process.env.BUILD_ENV ?? ''),
+};
+
 const result = await build({
     entryPoints: [resolve(root, 'src/index.ts')],
     absWorkingDir: root,
@@ -105,12 +174,7 @@ const result = await build({
     // matters: a `process.env.NODE_ENV` branch that survives undefined is the
     // very thing this checks for.
     target: 'firefox115',
-    define: {
-        ...definitions,
-        __env__: JSON.stringify(mode),
-        'process.env.NODE_ENV': JSON.stringify(mode),
-        'process.env.BUILD_ENV': JSON.stringify(process.env.BUILD_ENV ?? ''),
-    },
+    define,
     outfile: resolve(root, '.scaffold/check-bundle/beaver.js'),
     logLevel: 'error',
 });
@@ -134,6 +198,15 @@ const processEnvHits = [...bundleText.matchAll(/process\.env/g)].map((match) =>
     bundleText.slice(Math.max(0, match.index - 80), match.index + 40).replace(/\s+/g, ' ')
 );
 
+const ownInputs = inputs.filter((p) => /^(src|react|packages)\/.*\.tsx?$/.test(p));
+const globalUses = await undeclaredGlobals(ownInputs, define);
+const unknownGlobals = globalUses.filter(
+    ({ path, name }) => !PLUGIN_REALM_GLOBALS.has(name) && !REALM_EXCEPTIONS[path]?.includes(name)
+);
+const staleExceptions = Object.entries(REALM_EXCEPTIONS).flatMap(([path, names]) =>
+    names.filter((name) => !globalUses.some((use) => use.path === path && use.name === name)).map((name) => `${path}: ${name}`)
+);
+
 const webpackOnly = WEBPACK_ONLY_INPUTS.filter((p) => inputs.includes(p));
 
 const problems = [];
@@ -146,6 +219,16 @@ if (webpackOnly.length) {
     problems.push(
         '  graph, so beaver.js throws on load. Import ./tableItemIdentity instead.'
     );
+    problems.push('');
+}
+if (unknownGlobals.length) {
+    problems.push('Global(s) that do not exist in the plugin realm:');
+    for (const { path, name } of unknownGlobals) problems.push(`  - ${name} in ${path}`);
+    problems.push('');
+}
+if (staleExceptions.length) {
+    problems.push('REALM_EXCEPTIONS entries no longer needed (remove them):');
+    for (const entry of staleExceptions) problems.push(`  - ${entry}`);
     problems.push('');
 }
 if (processEnvHits.length) {
@@ -177,5 +260,5 @@ if (problems.length) fail(problems);
 
 console.log(
     `\u2713 check:bundle — esbuild bundle contains exactly the ${reactInputs.length} allowlisted ` +
-        'react/ modules, no surviving `process.env`, and no webpack-only module.'
+        'react/ modules, no surviving `process.env`, no webpack-only module, and only globals the plugin realm has.'
 );

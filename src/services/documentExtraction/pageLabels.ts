@@ -14,9 +14,7 @@
  *   are proposed by the backend, which has the structured document even when
  *   this computer never extracted it, and stored as proposed.
  * - **Declared** labels are the PDF's own `/PageLabels`. Native note citations
- *   without Beaver's metadata are read back in them, model page references
- *   fall back to them, and the page suffix of a link citation that cannot
- *   carry its page is written in them (`linkCitationPageLabelNamespace`).
+ *   without Beaver's metadata and legacy links may be read back in them.
  *
  * This module is the only reader of the cache record's label fields outside
  * the document cache. Every consumer picks a namespace here, so a policy change
@@ -78,6 +76,22 @@ export function zoteroLocatorPageLabelsFromMetadata(
         derived: record.derivedPageLabels,
         embedded: record.pageLabels,
     }));
+}
+
+/** A gap in a numbered document needs a native placeholder to suppress Zotero's physical fallback. */
+export function annotationPageLabels(
+    record: Pick<DocumentCacheMetadata, 'pageCount' | 'derivedPageLabels' | 'pageLabels'> | null | undefined,
+) {
+    const source = {
+        pageCount: record?.pageCount ?? null, derived: record?.derivedPageLabels, embedded: record?.pageLabels,
+    };
+    const printed = resolvePrintedPageLabels(source);
+    const numbered = Object.keys(printed).length > 0;
+    const locators = numbered ? printed : resolveZoteroLocatorPageLabels(source);
+    return {
+        printed,
+        locator: (index: number) => locators[index] ?? (numbered ? '-' : undefined),
+    };
 }
 
 /** Labels the PDF declares (its `/PageLabels`) from a cache record. */

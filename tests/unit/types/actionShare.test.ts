@@ -190,8 +190,8 @@ describe('actionShare — schema', () => {
     });
 
     it('leaves a client with no legacy spelling as its runtime id', () => {
-        expect(toShareableActionFile({ ...fullAction, client: ['word-addin'] }).action.client)
-            .toEqual(['word-addin']);
+        expect(toShareableActionFile({ ...fullAction, client: ['editor-client'] }).action.client)
+            .toEqual(['editor-client']);
     });
 
     // A legacy file imported and re-exported must come back out unchanged, or
@@ -242,7 +242,7 @@ describe('actionShare — schema', () => {
         });
         expect(parseShareableAction(json, 'zotero-plugin').ok).toBe(true);
         // Another client is not in the list → rejected.
-        expect(parseShareableAction(json, 'word-addin').ok).toBe(false);
+        expect(parseShareableAction(json, 'editor-client').ok).toBe(false);
     });
 
     it('preserves an empty-string id (importer regenerates as needed)', () => {

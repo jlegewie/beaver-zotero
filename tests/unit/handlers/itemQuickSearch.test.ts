@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
+    deduplicateRankedItems: vi.fn(async (items: any[]) => items.map((item) => ({ kept: item, copies: [item] }))),
 }));
 
 vi.mock('../../../src/utils/agentItemSupport', () => ({
@@ -88,6 +88,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
     processAttachmentInfoBatch: vi.fn(async () => []),
 }));
 
+import { deduplicateRankedItems } from '../../../src/utils/zoteroUtils';
 import { handleItemQuickSearchRequest } from '../../../src/services/agentDataProvider/handleItemQuickSearchRequest';
 import { formatItemReference } from '../../../src/utils/itemReference';
 
@@ -218,6 +219,24 @@ describe('handleItemQuickSearchRequest ranking', () => {
 
         expect((res.items as any[]).map((hit) => hit.zotero_key)).toEqual(['TOPSCORE', 'LOWSCORE']);
         expect((res.items as any[]).map((hit) => hit.score)).toEqual([900, 100]);
+    });
+
+    it('ranks a work by its best-matching record', async () => {
+        const [abbreviated, match, other, copy] = ['SHORTNAM', 'BESTNAME', 'OTHERXXX', 'WITHFILE'].map((key) => searchHit(1, key));
+        quickSearchItems.mockImplementation(async (libraryId: number) =>
+            searchResult(libraryId === 1 ? [abbreviated, match, other, copy] : [])
+        );
+        vi.mocked(deduplicateRankedItems).mockResolvedValueOnce([
+            { kept: copy, copies: [abbreviated, match, copy] },
+            { kept: other, copies: [other] },
+        ] as any);
+        const scores: Record<string, number> = { SHORTNAM: 50, BESTNAME: 900, OTHERXXX: 100, WITHFILE: 0 };
+        scoreSearchResult.mockImplementation((item: any) => scores[item.key]);
+
+        const res = await handleItemQuickSearchRequest(request());
+
+        expect((res.items as any[]).map((hit) => [hit.zotero_key, hit.score]))
+            .toEqual([['WITHFILE', 900], ['OTHERXXX', 100]]);
     });
 
     it('keeps zero-score matches, ranked last, instead of discarding them', async () => {

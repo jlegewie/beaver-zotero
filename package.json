@@ -1,7 +1,7 @@
 {
     "name": "beaver-zotero",
     "type": "module",
-    "version": "0.33.0",
+    "version": "0.34.0",
     "description": "Academic research agent that lives in Zotero, instantly searching through all your documents and explaining complex concepts as you read.",
     "config": {
         "addonName": "Beaver",
@@ -22,12 +22,14 @@
     "license": "AGPL-3.0-or-later",
     "scripts": {
         "start": "npm run copy:agent-ui-css && concurrently \"zotero-plugin serve\" \"npm run watch-react\" \"npm run watch:agent-ui-css\"",
-        "build": "npm run copy:agent-ui-css && NODE_ENV=production npm run build-react:prod && NODE_ENV=production zotero-plugin build && tsc --noEmit && npm run typecheck:core && npm run typecheck:ui && npm run typecheck:export && npm run check:bundle",
+        "build": "npm run build:plugin && tsc --noEmit && npm run typecheck:core && npm run typecheck:ui && npm run typecheck:export && npm run check:bundle",
+        "build:plugin": "npm run copy:agent-ui-css && NODE_ENV=production npm run build-react:prod && NODE_ENV=production zotero-plugin build",
         "build:dev": "npm run copy:agent-ui-css && NODE_ENV=development npm run build-react:dev && NODE_ENV=development zotero-plugin build --dev && npm run pack:xpi && tsc --noEmit && npm run typecheck:core && npm run typecheck:ui && npm run typecheck:export && npm run check:bundle",
         "build:staging": "npm run copy:agent-ui-css && BUILD_ENV=staging npm run build-react:staging && BUILD_ENV=staging zotero-plugin build && tsc --noEmit && npm run typecheck:core && npm run typecheck:ui && npm run typecheck:export && npm run check:bundle",
         "check:bundle": "node scripts/check-esbuild-graph.mjs",
         "lint:check": "prettier --check . && eslint .",
         "lint:fix": "prettier --write . && eslint . --fix",
+        "lint:prune": "eslint . --prune-suppressions",
         "release": "zotero-plugin release",
         "test": "vitest run",
         "test:live": "vitest run --config vitest.live.config.ts",
@@ -101,6 +103,7 @@
         "concurrently": "^9.1.2",
         "esbuild": "^0.28.2",
         "eslint": "^9.19.0",
+        "eslint-plugin-react-hooks": "^5.2.0",
         "jsdom": "^27.0.1",
         "prettier": "^3.10.1",
         "sharp": "^0.35.5",

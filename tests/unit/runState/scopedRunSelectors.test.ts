@@ -328,6 +328,21 @@ describe('scoped run selectors', () => {
             expect(after?.status).toBe('completed');
         });
 
+        it('keeps guidance across approval and resume, then clears it for a new question', () => {
+            const origin = { kind: 'where_to_start', action_id: 'builtin-tidy-up' } as const;
+            const runs = [
+                run('start', [], { user_prompt: { content: 'q', is_resume: false, origin } }),
+                run('approve', [], { user_prompt: { content: '', resumes_run_id: 'start', is_resume: false } }),
+                run('resume', [], { user_prompt: { content: '', resumes_run_id: 'approve', is_resume: true } }),
+            ];
+            store.set(activeRunAtom, null);
+            store.set(threadRunsAtom, runs);
+            expect(store.get(lastRunSummaryAtom)).toMatchObject({ id: 'resume', origin });
+            expect(runs[2].user_prompt.origin).toBeUndefined();
+            store.set(threadRunsAtom, [...runs, run('typed', [])]);
+            expect(store.get(lastRunSummaryAtom)?.origin).toBeUndefined();
+        });
+
         it('is null with no runs at all', () => {
             store.set(threadRunsAtom, []);
             store.set(activeRunAtom, null);

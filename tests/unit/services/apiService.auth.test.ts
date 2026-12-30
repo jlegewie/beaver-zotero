@@ -20,6 +20,10 @@ import {
     SessionExpiredError,
     SessionRefreshError,
 } from '@beaver/agent-core/types/apiErrors';
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+
+import { logger } from '@beaver/agent-core/platform/logger';
+import { ThreadService } from '@beaver/agent-core/transport/threadService';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { AgentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { ThreadRepository } from '../../../src/services/threads/threadRepository';
@@ -31,6 +35,7 @@ describe('ApiService authentication recovery', () => {
     let fetchMock: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
+        vi.mocked(logger).mockClear();
         service = new ApiService('https://api.example.com');
         fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
@@ -52,6 +57,41 @@ describe('ApiService authentication recovery', () => {
     afterEach(() => {
         setCredentialAdapter(undefined);
         vi.unstubAllGlobals();
+    });
+
+    it.each(['retry', 'refresh failure'])('keeps search terms private during a 401 %s', async outcome => {
+        const threads = new ThreadService('https://api.example.com');
+        fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
+        mockSupabase.auth.refreshSession.mockResolvedValue(outcome === 'retry'
+            ? { data: { session: { access_token: 'fresh' } } }
+            : { error: new AuthRetryableFetchError('private error', 503) });
+
+        await expect(threads.searchThreads('private query', 10, 'private cursor')).rejects.toBeInstanceOf(
+            outcome === 'retry' ? SessionExpiredError : SessionRefreshError,
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(outcome === 'retry' ? 2 : 1);
+        for (const [url] of fetchMock.mock.calls) expect(url).toContain('q=private+query');
+        expect(logger).toHaveBeenCalledWith('GET: /api/v1/threads/search');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+    });
+
+    it('preserves API error details for callers and omits them from logs', async () => {
+        const threads = new ThreadService('https://api.example.com');
+        const detail = { code: 'rename_failed', message: 'private detail' };
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status: 424, statusText: 'private status' }));
+        await expect(threads.renameThread('private-123', 'private name')).rejects.toMatchObject(detail);
+        expect(logger).toHaveBeenCalledWith('PATCH: /api/v1/threads/:id/rename');
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
+    });
+
+    it.each(['search', 'cached list', 'rename'])('omits malformed %s response bodies from logs and exceptions', async op => {
+        const threads = new ThreadService('https://api.example.com');
+        fetchMock.mockResolvedValueOnce(new Response('private response', { headers: { ETag: 'private tag' } }));
+        const result = op === 'search' ? threads.searchThreads('private query')
+            : op === 'cached list' ? threads.getPaginatedThreads(10, 'private cursor')
+            : threads.renameThread('private-123', 'private name');
+        await expect(result).rejects.toMatchObject({ name: 'SyntaxError', message: 'Invalid JSON response.' });
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
     });
 
     it.each([true, false])('rejects a refreshed token for another account (proactive=%s)', async proactive => {
@@ -331,6 +371,7 @@ describe('ApiService blocked-credentials classification', () => {
     let fetchMock: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
+        vi.mocked(logger).mockClear();
         service = new ApiService('https://api.example.com');
         fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
@@ -648,11 +689,12 @@ describe('ApiService version headers', () => {
         setRuntimeAdapter({
             ...originalAdapter,
             getVersionHeaders: () => {
-                throw new Error('host unavailable');
+                throw new Error('private host failure');
             },
         });
 
         const headers = await sentHeaders();
+        expect(JSON.stringify(vi.mocked(logger).mock.calls)).not.toContain('private');
         expect(headers['Authorization']).toBe('Bearer stale-token');
         expect(headers['X-Zotero-Version']).toBeUndefined();
         expect(headers['X-Beaver-Version']).toBeUndefined();

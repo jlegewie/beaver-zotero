@@ -71,6 +71,8 @@ vi.mock('../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
     return {
         isLibraryTabAtom: atom(true),
+        isThreadListViewAtom: atom(false),
+        popupMessagesAtom: atom<unknown[]>([]),
         isSidebarVisibleAtom: atom(false),
         isWebSearchEnabledAtom: atom(false),
         removePopupMessagesByTypeAtom: atom(null, () => {}),
@@ -191,10 +193,6 @@ vi.mock('../../../react/types/attachments/converters', () => ({
     enrichMessageAttachmentStub: vi.fn(),
 }));
 
-vi.mock('@beaver/agent-core/types/attachments/apiTypes', () => ({
-    zoteroReferenceKey: vi.fn(() => 'key'),
-}));
-
 vi.mock('../../../src/utils/libraryIdentity', () => ({
     resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),
 }));
@@ -208,7 +206,7 @@ import {
 import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { historyLoadedAtom } from '../../../src/services/agentRuns/threadAdmission';
-import { isLibraryTabAtom, isWebSearchEnabledAtom } from '../../../react/atoms/ui';
+import { isLibraryTabAtom, isWebSearchEnabledAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { threadAgentActionsAtom, validateAppliedAgentAction } from '../../../react/agents/agentActions';
 import { upsertAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
@@ -218,6 +216,7 @@ import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
+import { resolveItemReference } from '../../../src/utils/libraryIdentity';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
 
 const run = (status: string) => ({ id: 'run-1', status });
@@ -368,6 +367,18 @@ describe('chat navigation', () => {
             expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(false);
 
             expect(store.get(currentThreadIdAtom)).toBe('thread-0');
+            expect(store.get(popupMessagesAtom)).toMatchObject([{ id: 'chat-gone' }]);
+        });
+
+        it('loads foreign attachments without resolving them as local items', async () => {
+            store.set(currentThreadIdAtom, 'thread-0');
+            const attachment = { type: 'excerpt', text: 'private', library_id: 1, zotero_key: 'ITEM0001' };
+            const run = { ...saved, user_prompt: { content: 'Question', attachments: [attachment] } };
+            getThreadRunsMock.mockResolvedValue({ runs: [run], agent_actions: [], tail_run_id: run.id, activity: { state: 'idle', run_id: null } });
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+            expect(store.get(threadRunsAtom)[0].user_prompt.attachments).toEqual([attachment]);
+            expect(resolveItemReference).not.toHaveBeenCalled();
         });
 
         it('shows only the saved history of a chat it did not hold', async () => {
@@ -617,6 +628,7 @@ describe('chat navigation', () => {
             expect((Zotero as any).Beaver.presence.isDeleted('thread-1')).toBe(true);
             expect(store.get(currentThreadIdAtom)).toBeNull();
             expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+            expect(store.get(popupMessagesAtom)).toMatchObject([{ id: 'chat-gone' }]);
         });
 
         it('shows the failure for a chat whose history is empty when the server cannot say whether it exists', async () => {

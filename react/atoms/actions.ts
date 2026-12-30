@@ -46,6 +46,7 @@ import { searchableLibraryIdsAtom } from './profile';
 import { getActionCommand, toSlashToken, type SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { PromptAction } from '@beaver/agent-core/agents/types';
 import { MessageAttachment, ViewAttachment, isViewAttachment, messageAttachmentIdentityKeys, messageAttachmentKey, messageAttachmentLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
+import { createPrintedPageLookup } from '../../src/services/documentExtraction/cachedPrintedPageLabels';
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
@@ -566,6 +567,7 @@ export const stageActionPillAtom = atom(
          *  inserted, which are dropped. What they attached and this one does
          *  not bind is removed. */
         replaceStaged?: boolean;
+        fromHome?: boolean;
         /** The selection was larger than what the binding kept (see `ActionBinding`). */
         selectionCap?: { kept: number; total: number };
     }): boolean => {
@@ -593,7 +595,7 @@ export const stageActionPillAtom = atom(
             // reach the editor.
             ...(payload.replaceStaged ? [] : queued),
             {
-                descriptor,
+                descriptor: payload.fromHome ? { ...descriptor, fromHome: true } : descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
                 replaceActionIds: payload.replaceActionIds,
@@ -902,10 +904,12 @@ export const sendComposedMessageAtom = atom(
             }
 
             if (!(await parkResumeForMessage(ticket))) return;
+            const home = pills.find(pill => pill.fromHome && promptActions.some(action => action.action_id === pill.actionId));
             const featureTask = featureTaskForMessage(setupTask, promptActions);
             await set(sendWSMessageAtom, baseText.trim(), {
                 actions: promptActions,
                 hasUserText: payload.hasUserText,
+                ...(home ? { origin: { kind: 'home_action' as const, action_id: home.actionId } } : {}),
                 ...(featureTask ? { featureTask } : {}),
                 ticket,
             });
@@ -980,10 +984,11 @@ export const buildEditedPromptActionsAtom = atom(
             const noteItems = resolved.items.filter(i => i.isNote());
             await Promise.all(noteItems.map(i => i.loadDataType('note')));
 
+            const labelsFor = createPrintedPageLookup();
             for (const item of resolved.items) {
                 let attachment: MessageAttachment | null;
                 try {
-                    attachment = await toValidatedMessageAttachment(item);
+                    attachment = await toValidatedMessageAttachment(item, labelsFor);
                 } catch (error) {
                     set(addPopupMessageAtom, {
                         type: 'error',

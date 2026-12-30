@@ -1,6 +1,6 @@
 /* global process, console */
 // Gate for the @beaver/agent-ui package — the React layer shared between the
-// Zotero plugin and the Word add-in. Same shape as agent-core's gate, with one
+// Zotero plugin and other clients. Same shape as agent-core's gate, with one
 // structural difference: agent-core proves it has no host surface by starving
 // its program of `lib` and `types`, and this package cannot do that, because
 // React needs @types/react and a shared component renders into a real DOM. So
@@ -27,7 +27,7 @@
 //    is what catches a component reaching back into the host repo.
 // 3. Every bare import specifier written by a package file names a dependency
 //    the package declares, and never a Node builtin — the package runs in a
-//    Zotero chrome window and in an Office task pane, neither of which is
+//    Zotero chrome window and in an embedded pane, neither of which is
 //    Node. Because the declared set is deliberately small — react, react-dom,
 //    jotai, lexical with @lexical/react and @lexical/utils, and
 //    @beaver/agent-core — this is also what enforces "no external import
@@ -60,12 +60,13 @@
 //    orphan module cannot sit in the package outside this gate's typecheck.
 //    Stylesheets under src/theme/ are excluded from that scan: they are shipped
 //    assets, not part of the TS program (the Zotero build copies them into
-//    addon/content/styles/, Word imports them through css-loader).
+//    addon/content/styles/, other hosts import them through css-loader).
 import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { clientCodeErrors } from "../verify-client-code.mjs";
 
 const pkgDir = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(pkgDir, "src");
@@ -114,7 +115,7 @@ const declaredDeps = new Set([
 ]);
 const nodeBuiltins = new Set(builtinModules);
 
-const setupErrors = [];
+const setupErrors = clientCodeErrors(srcDir);
 
 // The package is never installed on its own: the repo has no workspaces, so
 // this manifest is documentation for external consumers while the typecheck
@@ -500,7 +501,7 @@ for (const sourceFile of sourceFiles) {
     // A relative specifier must stay inside the package. Reaching a sibling
     // package by relative path resolves to a real file, so the escapee check
     // above passes it — but the specifier is then one no consumer's alias
-    // remaps, and `exports` publishes only `./src/*`, so the Word add-in would
+    // remaps, and `exports` publishes only `./src/*`, so an external client would
     // resolve a path outside the package tree it installed. agent-core is
     // reachable, by its package specifier, like any other dependency.
     if (specifier.startsWith(".") || path.isAbsolute(specifier)) {
@@ -552,7 +553,7 @@ const declarationDiagnostics =
 // orphan would be typechecked (and lint-guarded) only loosely, never by this
 // gate. Stylesheets are intentionally not matched: src/theme/*.css is shipped
 // as an asset (copied into addon/content/styles/ for Zotero, imported through
-// css-loader by Word) and is not part of any TypeScript program.
+// css-loader by other hosts) and is not part of any TypeScript program.
 const onDisk = readdirSync(srcDir, {
   recursive: true,
   withFileTypes: true,
@@ -602,7 +603,7 @@ if (
   }
   for (const { file, specifier } of builtinImports) {
     console.error(
-      `${file} imports the Node builtin '${specifier}' — the package runs in a Zotero chrome window and an Office task pane, neither of which is Node.`,
+      `${file} imports the Node builtin '${specifier}' — the package runs in a Zotero chrome window and an embedded pane, neither of which is Node.`,
     );
   }
   for (const { file, kind, name } of ambientReferences) {

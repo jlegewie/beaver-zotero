@@ -4,6 +4,7 @@ import type { InstanceAccount } from './instanceAccount';
 import type { InstancePreferences } from './instancePreferences';
 import { getPref } from '../utils/prefs';
 import { registerEndpoints } from './localEndpoints/http';
+import { publishBridge } from './localEndpoints/mcp/bridge';
 import { registerMcpServer } from './localEndpoints/mcp';
 import { captureInstanceOperation } from './localEndpoints/operation';
 
@@ -17,7 +18,7 @@ export class InstanceLocalEndpoints {
     private mcp?: () => void;
     private wake?: () => void;
     private wakeKey = '';
-    private mcpKey = '';
+    private mcpKey?: string;
     private generation = -1;
     private scope: number[] = [];
     private disposed = false;
@@ -39,6 +40,7 @@ export class InstanceLocalEndpoints {
             if (mcpKey !== this.mcpKey) {
                 this.mcp?.(); this.mcp = undefined; this.mcpKey = mcpKey;
                 if (mcpKey) this.mcp = registerMcpServer(mcpKey === 'true');
+                else publishBridge(null, []).catch(error => Zotero.logError(error));
             }
             const wakeKey = snapshot.session && snapshot.data && snapshot.scopeReady && getPref('dataProviderEnabled')
                 ? `${snapshot.generation}:${snapshot.session.user.id}` : '';

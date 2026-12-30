@@ -196,7 +196,8 @@ async function readDisplayedTable(key: string): Promise<DisplayedTable> {
             status: "read",
             ref,
             title: String(
-                item.getField("title") || result.spec.title || "Untitled table",
+                // eslint-disable-next-line beaver/loaded-item-data -- readTableItemSpec loaded its fields
+                item.getField("title", false, true) || result.spec.title || "Untitled table",
             ),
             spec: result.spec,
         };

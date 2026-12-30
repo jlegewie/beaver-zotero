@@ -22,6 +22,7 @@ vi.mock('../../../react/atoms/profile', async () => {
     return { libraryScopeInitializedAtom: atom(true), searchableLibraryIdsAtom: atom([1, 3]), excludedLibraryIdsAtom: atom([2]), processingModeAtom: atom(ProcessingMode.BACKEND) };
 });
 vi.mock('../../../react/atoms/embeddingIndex', async () => ({ embeddingIndexStateAtom: (await import('jotai')).atom({}) }));
+vi.mock('../../../src/services/documentExtraction/attachmentSource', () => ({ isRemoteAccessAvailable: () => false }));
 vi.mock('../../../src/services/database', () => ({ BeaverDB: class {} }));
 vi.mock('../../../src/services/embeddingIndexer', () => ({ EmbeddingIndexer: class { shouldRunFullDiff = mocks.diffCheck; } }));
 vi.mock('../../../src/services/agentDataProvider/libraryCounts', () => ({ getLibrarySummaries: mocks.summaries }));
@@ -110,6 +111,13 @@ it('keeps the viewport page without duplicating quote text in application state'
     });
     const state = getReaderState(store.get, new Set([1]));
     expect(state?.current_page).toBe(5);
+    const labelsFor = vi.fn().mockResolvedValue({ 4: 'v' });
+    const app = await buildZoteroApplicationState(store.get, labelsFor);
+    expect(app.reader_state).toMatchObject({ current_page: 5, printed_page_label: 'v' });
+    expect(labelsFor).toHaveBeenCalledOnce();
+    expect(app.reader_state).not.toHaveProperty('text_selection');
+    labelsFor.mockResolvedValue(null);
+    expect((await buildZoteroApplicationState(store.get, labelsFor)).reader_state).not.toHaveProperty('printed_page_label');
     expect(state).not.toHaveProperty('text_selection');
 });
 

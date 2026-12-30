@@ -925,9 +925,11 @@ export class OcrExecutor implements JobExecutor {
         const db = Zotero.Beaver?.db;
         if (!db) return;
         try {
-            // Make the parked row claimable now; the next claim resumes the
-            // backend job (resume hint) and runs the download + re-extract.
-            await db.releaseBackgroundJob(hint.recordId, Date.now());
+            // Make the parked row claimable; the next claim resumes the backend
+            // job (resume hint) and runs the download + re-extract. Claims order
+            // by priority, then `available_at`, so 0 puts a finished result ahead
+            // of same-priority scans that still wait for their upload.
+            await db.releaseBackgroundJob(hint.recordId, 0);
         } catch (error) {
             logger(`OcrExecutor: ${sourceKey} wake release failed: ${error}`, 2);
             return;

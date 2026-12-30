@@ -79,6 +79,9 @@ pref("showActionsTray", true);
 pref("homeActions", "");
 // Whether the free-credit rewards on the home screen's action buttons were dismissed.
 pref("featureCreditsCardDismissed", false);
+// The user id of the account that has seen the home screen on this device: it
+// needs no hint on how to get there.
+pref("homeSeenBy", "");
 // The plan-ending home card dismissed on this device, as "<user id>:<plan end, ms since epoch>".
 pref("planEndingNoticeDismissed", "");
 // Width of the sidebar in a main window, in CSS pixels; 0 until it is first shown.
@@ -109,9 +112,6 @@ pref("citationLocale", "en-US");
 // When true, citation clicks create temporary PDF highlight annotations
 // instead of using Zotero's native transient position highlight.
 pref("useTemporaryCitationAnnotations", false);
-// When true, in-text citations display PDF page labels (e.g., Roman numerals
-// for front matter) instead of raw 1-based page numbers.
-pref("usePageLabels", true);
 
 // Custom Prompts (versioned format: { version, prompts }; each prompt has a stable id)
 // Variables supported in prompt text: {{recent_items}}, {{recent_item}}, {{open_attachment}}, {{active_item}}, {{selected_items}}, {{current_collection}}

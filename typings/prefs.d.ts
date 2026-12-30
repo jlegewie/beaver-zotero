@@ -45,6 +45,7 @@ declare namespace _ZoteroTypes {
       "showActionsTray": boolean;
       "homeActions": string;
       "featureCreditsCardDismissed": boolean;
+      "homeSeenBy": string;
       "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;
@@ -60,7 +61,6 @@ declare namespace _ZoteroTypes {
       "citationStyle": string;
       "citationLocale": string;
       "useTemporaryCitationAnnotations": boolean;
-      "usePageLabels": boolean;
       "customPrompts": string;
       "customPromptsLastUsed": string;
       "actions": string;

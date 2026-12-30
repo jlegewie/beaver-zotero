@@ -43,6 +43,7 @@ vi.mock('../../../react/atoms/profile', async () => {
 import { getDefaultStore } from 'jotai';
 import * as profile from '../../../react/atoms/profile';
 import { preferencesRevisionAtom } from '../../../react/atoms/preferences';
+import { committedFillCreditsAtom } from '../../../react/atoms/tableChatFills';
 import {
     TableFillBanner,
     TableFillButton,
@@ -458,6 +459,16 @@ describe('TableFillBanner', () => {
         expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
         setBalance(4);
         expect(buttonNamed('Add credits')).toBeDefined();
+    });
+
+    // Another fill may hold every credit that is left; the account still has some.
+    it('offers to add credits, not get the first ones, while another fill holds the balance', () => {
+        setBalance(4);
+        act(() => getDefaultStore().set(committedFillCreditsAtom, 4));
+        render(React.createElement(TableFillBanner, { job: outOfCredits, showingFailed: false, onShowFailed: vi.fn(), onDismiss: vi.fn() }));
+        expect(buttonNamed('Add credits')).toBeDefined();
+        expect(buttonNamed('Get credits')).toBeUndefined();
+        act(() => getDefaultStore().set(committedFillCreditsAtom, 0));
     });
 
     it('states the result, filters to the failed rows and dismisses', () => {

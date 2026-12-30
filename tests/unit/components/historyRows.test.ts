@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
     details: null as any,
     loadThread: vi.fn(),
     current: null as string | null,
-    unavailable: vi.fn(),
+    loadFailed: vi.fn(),
     deleted: [] as string[],
     confirm: vi.fn(),
     deleteTable: vi.fn(),
@@ -48,13 +48,13 @@ vi.mock('../../../react/hooks/useTableList', () => ({ useTableDetails: () => moc
 vi.mock('../../../react/components/tables/TableFillControl', () => ({ useTableFillJob: () => null }));
 vi.mock('../../../react/components/tables/tableWindowActions', () => ({ showTableInLibrary: mocks.showTableInLibrary }));
 vi.mock('../../../react/host/zotero/tables', () => ({ openTableForUser: mocks.openTableForUser }));
-vi.mock('../../../react/host/zotero/sourceActions', () => ({ notifyTableChatUnavailable: mocks.unavailable }));
+vi.mock('../../../react/host/zotero/sourceActions', () => ({ notifyTableChatLoadFailed: mocks.loadFailed }));
 vi.mock('../../../src/services/artifacts/tableStore', () => ({ deleteTable: mocks.deleteTable }));
 vi.mock('../../../src/runtime/navigation', () => ({ isMainWindow: () => false }));
 vi.mock('../../../src/ui/tableDocumentActions', () => ({ tableActionErrorMessage: (error: any) => String(error?.message ?? error) }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    const names = ['Icon', 'BubbleChatQuestionIcon', 'ChattingIcon', 'DeleteIcon', 'EditIcon', 'LibraryIcon', 'LinkIcon',
+    const names = ['Folder02Icon', 'PlusSignIcon', 'CancelIcon', 'Icon', 'BubbleChatQuestionIcon', 'ChattingIcon', 'DeleteIcon', 'EditIcon', 'LibraryIcon', 'LinkIcon',
         'PictureInPictureIcon', 'PinIcon', 'PinOffIcon', 'TableIcon'];
     return Object.fromEntries(names.map(name => [name, NullIcon]));
 });
@@ -111,7 +111,7 @@ afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMo
 describe('ChatHistoryRow', () => {
     it('offers the chat menu, with opening in the Beaver window from a main window', () => {
         mount(React.createElement(ChatHistoryRow, chatProps()));
-        expect(openMenu()).toEqual(['Rename chat…', 'Pin chat', 'Open in Beaver window', 'Copy link to chat', 'Delete chat…']);
+        expect(openMenu()).toEqual(['Rename chat…', 'Pin chat', 'Move to Project', 'Open in Beaver window', 'Copy link to chat', 'Delete chat…']);
     });
 
     it('leaves out opening in the Beaver window inside it', () => {
@@ -129,13 +129,13 @@ describe('ChatHistoryRow', () => {
         expect(container.querySelector('.history-row-meta')).toBeNull();
         expect(container.querySelector('.history-row-secondary .history-row-badge')?.textContent).toBe('Other Zotero profile');
         expect(Array.from(container.querySelectorAll('.history-row-action')).map(b => b.getAttribute('aria-label')))
-            .toEqual(['Pin chat', 'Rename chat', 'Delete chat']);
+            .toEqual(['Pin chat', 'Rename chat', 'Delete chat', 'Actions for Reading list']);
     });
 
     it('keeps rename, delete and the menu while an inline row\'s pin request is pending', () => {
         mount(React.createElement(ChatHistoryRow, chatProps({ density: 'detailed', actions: 'inline', pinPending: true })));
         const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.history-row-action'));
-        expect(buttons.map(b => [b.getAttribute('aria-label'), b.disabled])).toEqual([['Pin chat', true], ['Rename chat', false], ['Delete chat', false]]);
+        expect(buttons.map(b => [b.getAttribute('aria-label'), b.disabled])).toEqual([['Pin chat', true], ['Rename chat', false], ['Delete chat', false], ['Actions for Reading list', false]]);
         expect(openMenu()).toContain('Rename chat…');
     });
 
@@ -189,8 +189,8 @@ describe('TableHistoryRow', () => {
         await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open original chat"]')!.click());
         expect(mocks.loadThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'thread-9' }));
         expect(onDone).toHaveBeenCalledTimes(closes ? 1 : 0);
-        if (scenario === 'identity failed') expect(mocks.unavailable).toHaveBeenCalledWith('load');
-        else expect(mocks.unavailable).toHaveBeenCalledTimes(scenario === 'deleted' ? 1 : 0);
+        // A deleted chat gets its notice from the load.
+        expect(mocks.loadFailed).toHaveBeenCalledTimes(scenario === 'identity failed' ? 1 : 0);
     });
 
     it('offers the table menu, with the chat that made it only when there is one', () => {

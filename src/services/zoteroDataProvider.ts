@@ -1,5 +1,6 @@
 import { handleDuplicatesRequest } from './duplicates/discovery';
 import { handlePrepareCitationRequest, citationFailure } from './agentDataProvider/handlePrepareCitationRequest';
+import { handleRefreshCitationsRequest, refreshFailure } from './agentDataProvider/handleRefreshCitationsRequest';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
@@ -247,7 +248,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_search_request: {
-            handle: handleZoteroSearchRequest,
+            handle: event => handleZoteroSearchRequest(event),
             errorResponse: (event, err) => ({
                 type: 'zotero_search',
                 request_id: event.request_id,
@@ -338,7 +339,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         list_tags_request: {
-            handle: handleListTagsRequest,
+            handle: event => handleListTagsRequest(event),
             errorResponse: (event, err) => ({
                 type: 'list_tags',
                 request_id: event.request_id,
@@ -442,12 +443,14 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
     // Return the expected terminal frame even to an older relay. Omitting the
     // handlers would leave pending requests waiting for a timeout.
     const provider: AgentDataProviderMap = Object.assign(Object.create(null), reads);
-    if (process.env.NODE_ENV === 'development' && (!process.env.BUILD_ENV || process.env.BUILD_ENV === 'development')) {
-        provider.prepare_citation_request = {
-            handle: handlePrepareCitationRequest,
-            errorResponse: event => citationFailure(event),
-        };
-    }
+    provider.prepare_citation_request = {
+        handle: handlePrepareCitationRequest,
+        errorResponse: event => citationFailure(event),
+    };
+    provider.refresh_citations_request = {
+        handle: handleRefreshCitationsRequest,
+        errorResponse: event => refreshFailure(event),
+    };
     for (const [name, { errorResponse }] of Object.entries(localOnly)) {
         provider[name] = {
             handle: async event => errorResponse(event, 'Connected apps have read-only library access.'),

@@ -373,13 +373,23 @@ export const processCitationsAtom = atom(
         const citations = get(citationsAtom);
         logger(`processCitationsAtom: Processing ${citations.length} citations`);
 
+        const validKeys = new Set<string>();
+        const invalidKeys = new Set<string>();
         for (const citation of citations) {
-            if (!citation.invalid) {
-                set(aliasCitationMarkerKeysAtom, getCitationMarkerBaseKeys(citation));
-            }
+            const keys = getCitationMarkerBaseKeys(citation);
+            for (const key of keys) (citation.invalid ? invalidKeys : validKeys).add(key);
+            if (!citation.invalid) set(aliasCitationMarkerKeysAtom, keys);
         }
 
-        // Close the gaps aliasing leaves behind, so a thread numbered as it
+        // A tag is numbered as it streams, before its metadata says it is
+        // invalid. It names no source, so it gives the number back.
+        const assigned = get(citationKeyToMarkerAtom);
+        const kept = Object.entries(assigned).filter(([key]) => !invalidKeys.has(key) || validKeys.has(key));
+        if (kept.length < Object.keys(assigned).length) {
+            set(citationKeyToMarkerAtom, Object.fromEntries(kept));
+        }
+
+        // Close the gaps that and aliasing leave behind, so a thread numbered as it
         // streamed reads the same as one numbered from metadata on load.
         const merged = get(citationKeyToMarkerAtom);
         const compacted = compactCitationMarkers(merged);

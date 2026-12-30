@@ -3,7 +3,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { SearchIcon } from './icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { isThreadListViewAtom, threadListFilterAtom, threadListResultKindAtom, showAllThreadInstancesAtom } from '../atoms/ui';
-import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
+import { projectsAtom, projectsFailedAtom, threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import type { ThreadData } from '../atoms/threads';
 import { userAtom } from '../atoms/auth';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
@@ -115,7 +115,10 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow = false }) => 
     );
 
     const displayedCount = groups.reduce((n, group) => n + group.threads.length, 0);
-    const hasVisibleRows = groups.length > 0 || pinnedThreads.length > 0;
+    const projects = useAtomValue(projectsAtom);
+    const projectsFailed = useAtomValue(projectsFailedAtom);
+    const hasVisibleRows = groups.length > 0 || pinnedThreads.length > 0
+        || (history.showPinnedGroup && !history.searchQuery.trim() && (projects.length > 0 || projectsFailed));
 
     // Threads hidden by instance scoping: exact client-side count when
     // item-filtered, the backend-reported count otherwise. Only a scoped first

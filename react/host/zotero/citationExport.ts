@@ -1,3 +1,4 @@
+import { pdfPageParts } from '@beaver/agent-core/citations/pageDisplay';
 import {
     citationPageLocator,
     firstPageNumber,
@@ -16,7 +17,7 @@ import { buildBeaverCitationMeta, locatorToken } from '../../../src/utils/noteCi
 import { formatExternalFileCitationHTML } from '../../../src/utils/externalFileCitation';
 import { getPageLabelsForItem } from './itemData';
 import { getPageLocator, isRecordIdRange } from '@beaver/agent-core/citations/citationGrammar';
-import { buildZoteroCitationLinkHTML, isLinkCitationItem } from '../../../src/utils/zoteroLinkCitation';
+import { buildAnnotationLinkHTML, buildZoteroCitationLinkHTML, isLinkCitationItem } from '../../../src/utils/zoteroLinkCitation';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type {
@@ -55,11 +56,11 @@ function renderCitation(request: CitationExportRequest): CitationExportRender | 
         if (item.isAnnotation?.() === true) {
             const annotationCitation = buildAnnotationNoteCitation(item);
             if (annotationCitation) return citationRender(annotationCitation);
+            return { kind: 'html', html: buildAnnotationLinkHTML(item, pageLabelsByAttachmentId) };
         }
-        // A note's locators are Zotero locator labels, preloaded into the
-        // export store. The citation's own `page_labels` are display labels
-        // persisted with the run and do not fill pages without a printed
-        // label, so they do not reach a note.
+        // The export store preloads printed labels for standalone PDFs and
+        // Zotero locators for native citations. Older run metadata may carry
+        // declared labels, so it cannot supply the visible PDF link text.
         if (isLinkCitationItem(item)) {
             const labels = getPageLabelsForItem(item, pageLabelsByAttachmentId);
             const requestedPage = requestedRef ? getPageLocator(requestedRef) : undefined;
@@ -74,9 +75,12 @@ function renderCitation(request: CitationExportRequest): CitationExportRender | 
                 ? firstPageNumber(requestedPage)
                 : (pages.length > 0 ? Math.min(...pages) : undefined);
             const physicalPages = requestedPage ?? formatCitationPages(pages, null, { inclusiveRange });
+            const pdfParts = physicalPages && item.isPDFAttachment?.()
+                ? pdfPageParts(physicalPages, labels)
+                : undefined;
             return { kind: 'html', html: buildZoteroCitationLinkHTML(item, page
                 ? { kind: 'page', value: page, raw: `page${page}` }
-                : undefined, navPage, physicalPages) };
+                : undefined, navPage, physicalPages, pdfParts) };
         }
         // The same rule note writes use: a page range or list the model wrote
         // is kept, translated to labels; a structural locator (a sentence,
