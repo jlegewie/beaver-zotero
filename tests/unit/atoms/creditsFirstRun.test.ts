@@ -11,7 +11,8 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/librarySignals', () => ({ getRecentItems: recent, getActiveItems: active }));
 vi.mock('../../../src/utils/attachmentFiles', () => ({
     isPdfDocument: (file: { pdf: boolean }) => file.pdf,
-    filterPdfAttachments: (files: { pdf: boolean }[]) => files.filter(file => file.pdf),
+    // PDFs and EPUBs, as the real helper returns them.
+    filterDocumentAttachments: async (files: { pdf: boolean }[]) => files,
 }));
 vi.mock('../../../src/utils/agentItemSupport', () => ({
     agentItemFilterAsync: (file: { available: boolean }) => file.available,
@@ -169,6 +170,17 @@ describe('starting points', () => {
         } as never);
         await store.set(loadWhereToStartOptionsAtom);
         expect(store.get(whereToStartOptionsAtom)?.[1]?.attachmentItem).toBe(main);
+    });
+
+    it('does not offer to annotate a paper that only has an EPUB', async () => {
+        store.set(libraryItemCountAtom, 10);
+        recent.mockResolvedValue([signal]);
+        vi.mocked(Zotero.Items.getByLibraryAndKeyAsync).mockResolvedValueOnce({
+            getAttachments: () => [{ ...pdf, pdf: false }],
+        } as never);
+        await store.set(loadWhereToStartOptionsAtom);
+        expect(store.get(whereToStartOptionsAtom)?.map(option => option.title))
+            .toEqual(['Find papers', 'Literature review', 'Organize']);
     });
 
     it('leaves the launcher open when an unrewarded search lacks Plus Tools', async () => {
