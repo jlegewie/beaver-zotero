@@ -871,6 +871,35 @@ describe('the paper view', () => {
         }
     });
 
+    it('starts the highlight over when the row is asked for again while it fades', () => {
+        vi.useFakeTimers();
+        try {
+            const row = () => container!.querySelector('tr[data-row-id="r2"]')!;
+            mount({ focus: { rowId: 'r2', token: 1 } });
+            act(() => vi.advanceTimersByTime(1500));
+
+            // jsdom runs no CSS animations: stand in for the tint part way
+            // through, and for an answer's own animation beside it.
+            const tint = { animationName: 'rt-row-added', currentTime: 1500 };
+            const landed = { animationName: 'rt-fill-landed', currentTime: 700 };
+            const [first, second] = Array.from(row().querySelectorAll<any>(':scope > .rt-td'));
+            first.getAnimations = () => [tint];
+            second.getAnimations = () => [landed];
+
+            act(() => root?.render(h(ResearchTable, { table: table(), focus: { rowId: 'r2', token: 2 } })));
+            expect(tint.currentTime).toBe(0);
+            expect(landed.currentTime).toBe(700);
+
+            // Its full time again, counted from the second request.
+            act(() => vi.advanceTimersByTime(1999));
+            expect(row().classList.contains('rt-row-added')).toBe(true);
+            act(() => vi.advanceTimersByTime(1));
+            expect(row().classList.contains('rt-row-added')).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('waits for a column the table on screen does not have yet', () => {
         const focus = { rowId: 'r2', columnId: 'country', token: 1 };
         mount({ focus });

@@ -765,6 +765,13 @@ export function ResearchTable({
     }, [showingAdded]);
     useEffect(() => {
         if (!addedRows.size) return;
+        // A row asked for again while its tint fades keeps its class, so the
+        // animation would run on: start it over, with the timer.
+        scrollRef.current?.querySelectorAll("tr.rt-row-added > .rt-td").forEach((cell) =>
+            cell.getAnimations?.().forEach((animation) => {
+                if ((animation as CSSAnimation).animationName === "rt-row-added") animation.currentTime = 0;
+            }),
+        );
         const timer = setTimeout(() => setAddedRows(NO_ROWS), ADDED_HIGHLIGHT_MS);
         return () => clearTimeout(timer);
     }, [addedRows]);
