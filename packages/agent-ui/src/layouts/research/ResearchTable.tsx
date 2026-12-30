@@ -247,7 +247,7 @@ export interface ResearchTableProps {
     fill?: ResearchTableFill;
     /** The cells a running fill will still write; they show as filling until their answers land. */
     filling?: readonly TableFillCells[];
-    /** Brings a row (and a cell, in the inspector) into view. */
+    /** Brings a row into view: opens the cell asked for in the inspector, or briefly highlights a row asked for alone. */
     focus?: ResearchTableFocus | null;
     /**
      * Rows or columns the user just added: scrolled to and briefly
@@ -268,7 +268,7 @@ export interface ResearchTableProps {
 
 const NO_ROWS: ReadonlySet<string> = new Set();
 
-/** How long rows and columns the user just added stay highlighted. */
+/** How long rows and columns the user just added, and a row asked for alone, stay highlighted. */
 const ADDED_HIGHLIGHT_MS = 2000;
 
 /** The cell being edited, and where its editor is: over the grid cell or in the inspector. */
@@ -384,7 +384,8 @@ export function ResearchTable({
     const selectionCopy = useSelectionCopy(copyScopeRef, onCopy);
     const activityRef = useRef(onActivity);
     activityRef.current = onActivity;
-    // Rows just added: those highlighted now, and those the view hides.
+    // Rows highlighted now (just added, or asked for alone), and just-added
+    // rows the view hides.
     const [addedRows, setAddedRows] = useState<ReadonlySet<string>>(NO_ROWS);
     const [hiddenAdded, setHiddenAdded] = useState<ReadonlySet<string>>(NO_ROWS);
     const [addedColumns, setAddedColumns] = useState<ReadonlySet<string>>(NO_ROWS);
@@ -692,7 +693,8 @@ export function ResearchTable({
 
     // A focus request from outside: show what hides the row or the cell (a
     // filter, a hidden column), then, once that view has rendered, scroll to
-    // the row and open its cell.
+    // the row and open its cell. A row asked for alone, or by a column without
+    // an inspector view (Paper, year), is highlighted instead.
     const lastFocus = useRef<ResearchTableFocus["token"] | null>(null);
     const revealedFor = useRef<ResearchTableFocus["token"] | null>(null);
     useLayoutEffect(() => {
@@ -716,7 +718,10 @@ export function ResearchTable({
         lastFocus.current = focus.token;
         // A row cited alone closes a cell inspector, which would show another cell.
         if (columnId) setPanel({ kind: "cell", address: { rowId: row.id, columnId } });
-        else setPanel((current) => (current?.kind === "cell" ? null : current));
+        else {
+            setPanel((current) => (current?.kind === "cell" ? null : current));
+            setAddedRows(new Set([row.id]));
+        }
         scrollRowIntoView(scrollRef.current, row.id, viewIndex >= 0 ? viewIndex : undefined);
     }, [focus, table, state, columns.questions]);
 

@@ -94,7 +94,7 @@ export interface ResearchGridProps {
     cellEditor?: { address: CellAddress; content: React.ReactNode; list: boolean } | null;
     /** A running fill's cells, by row ({@link rowFills}). */
     fills?: ReadonlyMap<string, RowFill>;
-    /** Rows the user just added, highlighted briefly. */
+    /** Rows the user just added or a citation asked for, highlighted briefly. */
     addedRows?: ReadonlySet<string>;
     /** Columns the user just added, highlighted briefly. */
     addedColumns?: ReadonlySet<string>;

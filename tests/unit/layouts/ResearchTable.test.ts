@@ -851,6 +851,26 @@ describe('the paper view', () => {
         expect(inspector()).toBeNull();
     });
 
+    it.each([
+        ['a whole row', undefined],
+        ['a column without an inspector view', '_reference'],
+    ])('highlights the row for a moment when %s is asked for', (_, columnId) => {
+        vi.useFakeTimers();
+        try {
+            const highlighted = () => Array.from(container!.querySelectorAll('tr.rt-row-added')).map((row) => row.getAttribute('data-row-id'));
+            mount({ focus: { rowId: 'r2', columnId, token: 1 } });
+            expect(highlighted()).toEqual(['r2']);
+            act(() => vi.advanceTimersByTime(2000));
+            expect(highlighted()).toEqual([]);
+
+            // The same citation clicked again.
+            act(() => root?.render(h(ResearchTable, { table: table(), focus: { rowId: 'r2', columnId, token: 2 } })));
+            expect(highlighted()).toEqual(['r2']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('waits for a column the table on screen does not have yet', () => {
         const focus = { rowId: 'r2', columnId: 'country', token: 1 };
         mount({ focus });
