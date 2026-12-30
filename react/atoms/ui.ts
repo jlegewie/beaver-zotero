@@ -200,34 +200,39 @@ export const isAtBottomAtom = atom(true);
 export const popupMessagesAtom = atom<PopupMessage[]>([]);
 export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
 
-// Both popup queues outlive the page. Leave release notes queued until home
-// is visible, even when a different screen uses the same popup container.
+// Both popup queues outlive the page. A release note stays queued while a chat,
+// the sign-in page or any other Beaver screen than home is up.
 export const homePageMountedAtom = atom(false);
 
 const isReleaseNote = (message: PopupMessage) => message.type === 'version_update';
 
-function messagesForPage(messages: PopupMessage[], onHome: boolean) {
-    if (onHome || !messages.some(isReleaseNote)) return messages;
+function holdReleaseNotes(messages: PopupMessage[], hold: boolean) {
+    if (!hold || !messages.some(isReleaseNote)) return messages;
     return messages.filter(message => !isReleaseNote(message));
 }
 
 /** Whether the home screen is what this window shows. */
 export const onHomeAtom = atom(get => get(homePageMountedAtom) && !get(isThreadListViewAtom));
 
+/**
+ * Floating messages to draw over the main window. Unlike a panel note, a
+ * floating release note also shows while Beaver is closed.
+ */
 export const visibleFloatingPopupMessagesAtom = atom(get =>
-    messagesForPage(get(floatingPopupMessagesAtom), get(onHomeAtom)),
+    holdReleaseNotes(get(floatingPopupMessagesAtom), get(isBeaverUIVisibleAtom) && !get(onHomeAtom)),
 );
 
-export const releaseNoteShowingAtom = atom(get => get(onHomeAtom) && (
-    get(popupMessagesAtom).some(isReleaseNote) || get(floatingPopupMessagesAtom).some(isReleaseNote)
-));
+export const releaseNoteShowingAtom = atom(get =>
+    (get(onHomeAtom) && get(popupMessagesAtom).some(isReleaseNote)) ||
+    get(visibleFloatingPopupMessagesAtom).some(isReleaseNote)
+);
 
 const isAlert = (message: PopupMessage) => message.type === 'warning' || message.type === 'error';
 
 // The consent hook can queue OCR before the home screen mounts. Keep the
 // original card queued so revealing it doesn't require another session claim.
 export const panelPopupMessagesAtom = atom(get => {
-    const messages = messagesForPage(get(popupMessagesAtom), get(onHomeAtom));
+    const messages = holdReleaseNotes(get(popupMessagesAtom), !get(onHomeAtom));
     const holdDraftHint = messages.some(isAlert) || get(floatingPopupMessagesAtom).some(isAlert);
     const holdOcr = get(releaseNoteShowingAtom);
     if (!holdDraftHint && !holdOcr) return messages;
