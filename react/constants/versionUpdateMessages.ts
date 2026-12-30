@@ -96,7 +96,10 @@ export interface VersionUpdateMessageConfig {
     learnMoreUrl?: string;
     learnMoreLabel?: string;
     footer?: string;
-    /** When true, display inside the sidebar panel instead of as a floating popup */
+    /**
+     * When true, display inside the sidebar panel, on Beaver's home screen only.
+     * Otherwise float over the main window while Beaver is closed or on its home screen.
+     */
     inPanel?: boolean;
     /** Primary button on the floating release card; defaults to Open Beaver. */
     primaryAction?: VersionUpdateAction;

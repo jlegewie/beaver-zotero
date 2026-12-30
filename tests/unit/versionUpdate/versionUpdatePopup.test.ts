@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import {
-    hasPopupMessagesAtom, homePageMountedAtom, isThreadListViewAtom, panelPopupMessagesAtom,
-    popupMessagesAtom, visibleFloatingPopupMessagesAtom,
+    hasPopupMessagesAtom, homePageMountedAtom, isSidebarVisibleAtom, isThreadListViewAtom, panelPopupMessagesAtom,
+    popupMessagesAtom, quickPromptStateAtom, visibleFloatingPopupMessagesAtom,
 } from '../../../react/atoms/ui';
 
 const mocks = vi.hoisted(() => ({ prefs: {} as Record<string, unknown> }));
@@ -27,9 +27,10 @@ import { versionUpdatePopupMessage } from '../../../react/utils/versionUpdatePop
 import { getAllVersionUpdateMessageVersions, getVersionUpdateMessageConfig, type VersionUpdateMessageConfig } from '../../../react/constants/versionUpdateMessages';
 import { getVersionShowcase } from '../../../react/constants/versionShowcases';
 
-describe('release notes on the home screen', () => {
-    it.each(['panel', 'floating'])('keeps a %s note queued outside home without hiding alerts', mode => {
+describe('when release notes show', () => {
+    it.each(['panel', 'floating'])('keeps a %s note queued on Beaver screens other than home without hiding alerts', mode => {
         const store = createStore();
+        store.set(isSidebarVisibleAtom, true);
         const queue = mode === 'panel' ? popupMessagesAtom : floatingPopupMessagesAtom;
         const visible = mode === 'panel' ? panelPopupMessagesAtom : visibleFloatingPopupMessagesAtom;
         const note = { id: 'release', ...versionUpdatePopupMessage(getVersionUpdateMessageConfig('0.34.0')!) };
@@ -49,6 +50,30 @@ describe('release notes on the home screen', () => {
         expect(store.get(visible)).toEqual([warning]);
         store.set(homePageMountedAtom, true);
         expect(store.get(visible)).toEqual([note, warning]);
+    });
+
+    it('shows a floating note, but not a panel note, while Beaver is closed', () => {
+        const store = createStore();
+        const note = { id: 'release', type: 'version_update' as const };
+        store.set(floatingPopupMessagesAtom, [note]);
+        store.set(popupMessagesAtom, [note]);
+        const showing = () => [store.get(visibleFloatingPopupMessagesAtom).length, store.get(panelPopupMessagesAtom).length];
+        expect(showing()).toEqual([1, 0]);
+
+        // The quick prompt is a Beaver screen of its own.
+        store.set(quickPromptStateAtom, { mode: 'compose' });
+        expect(showing()).toEqual([0, 0]);
+        store.set(quickPromptStateAtom, null);
+
+        // Opens on sign-in, onboarding or a chat, then reaches home.
+        store.set(isSidebarVisibleAtom, true);
+        expect(showing()).toEqual([0, 0]);
+        store.set(homePageMountedAtom, true);
+        expect(showing()).toEqual([1, 1]);
+
+        store.set(homePageMountedAtom, false);
+        store.set(isSidebarVisibleAtom, false);
+        expect(showing()).toEqual([1, 0]);
     });
 });
 
