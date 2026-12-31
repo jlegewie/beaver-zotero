@@ -74,7 +74,7 @@ export const ITEMS_EXPORT_TASKS: Record<string, ItemsExportTask> = {
     },
 };
 
-/** `item-type` with features version 3, which read the margin study of presets that isolate margin rows. */
+/** `item-type` with features version 3, which read the margin study of presets that isolate margin rows (schema 6's model). */
 const ITEM_TYPE_V3_TASK: ItemsExportTask = {
     featureSet: ITEM_TYPE_FEATURE_SET,
     featureVersion: 3,

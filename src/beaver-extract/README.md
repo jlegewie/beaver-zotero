@@ -106,7 +106,7 @@ src/beaver-extract/
 │   ├── geometry.ts                # Line-block geometry in em
 │   ├── headingNumber.ts           # Numbering a heading's text opens with
 │   └── context.ts                 # Document context (page position, list headings so far)
-├── itemTypes/                     # Item-type model: input, features (incl. reference item features), model, item pass, generated weights
+├── itemTypes/                     # Item-type model: input, features (incl. reference item features), models (`models.ts`, selected by the preset), item pass, generated weights
 ├── boundaries/                    # Item boundaries: startNewItem reason codes, per-block input, feature rows, model (preset switch `learnedBoundaries`), generated weights
 ├── references/                    # Reference entries: line model, entry planning, item pass (splits and joins the item-type model's references), generated weights
 ├── margins/                       # Margin study, isolated margin rows and margin evidence (preset switch `isolatedMarginRows`)
@@ -347,9 +347,9 @@ of style separates them (switch `displayHeadings`, `headingEndsBeforeBodyLine` i
 heading fills its line.
 
 `margins/marginEvidence.ts` turns the study into input of the item-type features,
-version 3 (`itemTypes/features.ts`). The shipped weights read version 2, so
-schema 6 types its rows without that evidence until weights trained on version 3
-replace them; `items export --task item-type --schema 6` writes version 3.
+version 3 (`itemTypes/features.ts`), which schema 6's item-type model reads. Schema
+5's model reads version 2 (presets select the model, `itemTypes/models.ts`), and
+`items export --task item-type` writes the version of the schema it runs.
 
 ### 6. Column Detection Algorithm
 

@@ -19,7 +19,6 @@ import { isNonEntryLabel } from "../references/entries";
 import { PAGE_NUMBER_RE, usesMarginEvidence } from "./features";
 import { buildTypedDocument } from "./input";
 import { argmax, classifyItemTypes, type ItemTypeClass, type ItemTypeModel } from "./model";
-import { ITEM_TYPE_MODEL } from "./weights";
 import { CURRENT_PDF_EXTRACTION_PRESET } from "../schema/presets";
 
 export const ITEM_TYPE_PASS = "itemTypes";
@@ -70,11 +69,12 @@ export interface ItemTypeObserver {
 }
 
 export interface ItemTypePassOptions {
-    model?: ItemTypeModel;
+    /** The preset's model (`ITEM_TYPE_MODELS`). */
+    model: ItemTypeModel;
     observer?: ItemTypeObserver;
 }
 
-export function itemTypePass({ model = ITEM_TYPE_MODEL, observer }: ItemTypePassOptions = {}): ItemPass {
+export function itemTypePass({ model, observer }: ItemTypePassOptions): ItemPass {
     return {
         name: ITEM_TYPE_PASS,
         run(doc, ctx) {

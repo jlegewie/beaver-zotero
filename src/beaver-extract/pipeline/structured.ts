@@ -50,6 +50,7 @@ import {
 } from "../schema";
 import { findIsolatedRows, isolatedRowsPass, type IsolatedRow } from "../margins/isolatedRows";
 import { studyMargins, type MarginStudy } from "../margins/marginStudy";
+import { ITEM_TYPE_MODELS } from "../itemTypes/models";
 import { ITEM_TYPE_PASS, itemTypePass, type ItemTypeObserver } from "../itemTypes/pass";
 import { REFERENCE_PASS, referencePass } from "../references/pass";
 import { detectRegions, type RegionDetection } from "../regions/RegionDetector";
@@ -78,8 +79,8 @@ import { runPasses, type ItemPass, type PagePassTimings } from "./itemPasses";
 import { pageLabelsToStringKeys, projectColumnRect, replaceControlCharsInResult } from "./output";
 
 /** Item pass factories, by the name presets list them under. */
-const ITEM_PASSES: Record<ItemPassName, (observers: ItemPassObservers) => ItemPass> = {
-    itemTypes: ({ itemTypes }) => itemTypePass({ observer: itemTypes }),
+const ITEM_PASSES: Record<ItemPassName, (preset: PdfExtractionPreset, observers: ItemPassObservers) => ItemPass> = {
+    itemTypes: (preset, { itemTypes }) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], observer: itemTypes }),
     isolatedRows: () => isolatedRowsPass(),
     references: () => referencePass(),
 };
@@ -93,7 +94,7 @@ export interface ItemPassObservers {
 
 /** The item passes of a preset, in order. */
 export function createItemPasses(preset: PdfExtractionPreset, observers: ItemPassObservers = {}): ItemPass[] {
-    return preset.itemPasses.map((name) => ITEM_PASSES[name](observers));
+    return preset.itemPasses.map((name) => ITEM_PASSES[name](preset, observers));
 }
 
 /** Inputs shared by the per-page phases of one structured run. */

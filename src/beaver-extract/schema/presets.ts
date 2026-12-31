@@ -71,6 +71,12 @@ export interface PdfExtractionPreset {
      * `itemTypes` read as content in their place (see `isolatedMarginRows`).
      */
     itemPasses: readonly ("itemTypes" | "isolatedRows" | "references")[];
+    /**
+     * Weights the `itemTypes` pass runs (`itemTypes/models.ts`). `m6` is
+     * trained on the units of `isolatedMarginRows` and reads their margin
+     * evidence (features version 3), so the two belong together.
+     */
+    itemTypeModel: "m3" | "m6";
     /** How item and sentence ids are numbered (see `ExtractIdScheme`). */
     idScheme: ExtractIdScheme;
     /**
@@ -153,14 +159,14 @@ export interface PdfExtractionPreset {
     isolatedMarginRows: boolean;
 }
 
-const SCHEMA_5_PRESET: PdfExtractionPreset = { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true, isolatedMarginRows: false, displayHeadings: false };
+const SCHEMA_5_PRESET: PdfExtractionPreset = { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], itemTypeModel: "m3", idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true, isolatedMarginRows: false, displayHeadings: false };
 
 const PDF_EXTRACTION_PRESETS: Record<string, PdfExtractionPreset> = {
-    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false, isolatedMarginRows: false, displayHeadings: false },
+    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], itemTypeModel: "m3", idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false, isolatedMarginRows: false, displayHeadings: false },
     "5": SCHEMA_5_PRESET,
     // In development: the CLI can extract with it, the plugin does not produce it
     // (`PRODUCIBLE_PDF_SCHEMA_VERSIONS`), and its output may change at any time.
-    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, displayHeadings: true, itemPasses: ["itemTypes", "isolatedRows", "references"] },
+    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, displayHeadings: true, itemPasses: ["itemTypes", "isolatedRows", "references"], itemTypeModel: "m6" },
 };
 
 /** Preset for a PDF schema version, or `undefined` when it can't be produced. */

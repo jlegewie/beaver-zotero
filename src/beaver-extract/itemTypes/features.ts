@@ -37,8 +37,8 @@
  * rounded to 4 decimals. A change to any value needs a new feature version; the
  * training repo reads the version from `items export`.
  *
- * Two versions are computed. Version 2 (`FEATURE_VERSION`, `FEATURES`) is the
- * shipped model's. Version 3 (`FEATURES_V3`) reads the same names, with
+ * Two versions are computed. Version 2 (`FEATURE_VERSION`, `FEATURES`) is that
+ * of schema 5's model. Version 3 (`FEATURES_V3`), schema 6's, reads the same names, with
  * `sectionNumber` also true of numbered Chinese, Japanese and Korean titles,
  * followed by the group `margin` (`MARGIN_FEATURES`), which needs the margin
  * evidence of the input (`TypedPage.margin`):
@@ -73,7 +73,7 @@ import type { TypedDocument, TypedItem, TypedLine, TypedPage } from "./input";
 import { repeatKey } from "./input";
 
 export const FEATURE_SET = "item-type";
-/** Version of `FEATURES`, the shipped model's. */
+/** Version of `FEATURES`, which schema 5's model (m3) reads. */
 export const FEATURE_VERSION = 2;
 
 const REFERENCE_FEATURES = REFERENCE_ITEM_FEATURES.map(
