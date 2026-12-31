@@ -794,22 +794,20 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
     },
     {
         version: "0.35.0-beta.2",
-        title: "Access 70 million open access PDFs. Plus your university library",
+        title: "Get the PDF, open access or through your library",
         text: "Beaver finds the PDF and attaches it to your Zotero item. If there is no free copy, it can now use your university library's subscriptions.",
         featureList: [
             {
                 title: "70 million open access PDFs",
-                description: "Beaver provides access to over 70 million open access PDFs.",
+                description: "Beaver looks for a free copy first, for papers you import and papers you already have.",
             },
             {
                 title: "Paywalled PDFs through your library",
-                // badge: "New",
                 description: "Connect your university library, and Beaver can use its subscriptions to download PDFs. Requires Zotero 9 or later.",
             },
             {
                 title: "Find missing PDFs in Zotero",
-                // badge: "New",
-                description: "Select papers, right-click and choose “Find Missing PDFs with Beaver…”.",
+                description: "Select papers, right-click and choose “Find Missing PDFs with Beaver…”.  Requires Zotero 8 or later.",
             },
         ],
         inPanel: false,
