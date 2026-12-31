@@ -3848,7 +3848,8 @@
       "changes": [
         {
           "op": "remove_rows",
-          "rows": 1
+          "rows": 1,
+          "user_cleared": 1
         }
       ],
       "replayed": false,

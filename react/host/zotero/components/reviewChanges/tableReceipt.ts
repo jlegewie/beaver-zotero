@@ -14,7 +14,7 @@
 
 import type { TableRecord } from '@beaver/agent-core/protocol/artifactProtocol';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
-import { tableChangeLines } from '@beaver/agent-core/run-state/tableEditCopy';
+import { removedEntries, tableChangeLines } from '@beaver/agent-core/run-state/tableEditCopy';
 import { hasUpdates, type TableUpdateInput, type TableUpdates } from '@beaver/agent-core/layouts/tableUpdates';
 import { progressLine, updatesText } from '@beaver/agent-core/run-state/tableFillCopy';
 import { formatTableCounts } from '../../../../components/agentRuns/toolResultViews/TableResultView';
@@ -85,7 +85,9 @@ export function editHeadline(record: Pick<TableRecord, 'edits'>): string | null 
     // The first segment is the change; what follows " · " is its effects.
     const first = lines[0].text.split(' · ')[0];
     const more = lines.length - 1;
-    return more > 0 ? `${first} and ${count(more, 'more change')}` : first;
+    const headline = more > 0 ? `${first} and ${count(more, 'more change')}` : first;
+    const removed = record.edits?.reduce((sum, change) => sum + ('user_cleared' in change ? change.user_cleared ?? 0 : 0), 0);
+    return headline + removedEntries(removed);
 }
 
 export interface TableReceiptInput {

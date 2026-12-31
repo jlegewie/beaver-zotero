@@ -128,7 +128,7 @@ interface TabsApi {
         onClose?: () => void;
     }): { id: string; container: Element };
     select(id: string): void;
-    close(ids: string | string[]): void;
+    close(ids?: string | string[], options?: unknown): void;
     rename(id: string, title?: string): Promise<void>;
     getState(): SessionTab[];
     selectedID: string;
@@ -266,6 +266,68 @@ export function unregisterBeaverTabKind(kind: string): void {
 // Tab-type hooks
 // ---------------------------------------------------------------------------
 
+// Zotero calls onClose after removing the tab. Guard the synchronous
+// close command instead, including keyboard and multi-tab closes.
+const closeGuards = new WeakMap<TabsApi, () => void>();
+
+function retainEdit(entry: BeaverTabEntry): boolean {
+    const editor = entry.pane.querySelector('[data-protected-edit]');
+    if (!editor) return false;
+    selectBeaverTab(entry.tabID);
+    const event = editor.ownerDocument.createEvent('Event');
+    event.initEvent('beaver-keep-edit', false, false);
+    editor.dispatchEvent(event);
+    return true;
+}
+
+/** A table that disappeared closes once its last draft or pending write is released. */
+export function closeAfterCellEdit(pane: HTMLElement | null, close: () => void): void {
+    const editor = pane?.querySelector('[data-protected-edit]');
+    const win = pane?.ownerDocument.defaultView;
+    if (!pane || !editor || !win) return close();
+    if (pane.hasAttribute('data-close-after-edit')) return;
+    pane.setAttribute('data-close-after-edit', '');
+    const observer = new win.MutationObserver(() => {
+        if (pane.querySelector('[data-protected-edit]')) return;
+        observer.disconnect();
+        if (pane.isConnected && !win.closed) close();
+    });
+    observer.observe(pane, { childList: true, subtree: true, attributeFilter: ['data-protected-edit'] });
+    editor.dispatchEvent(new win.Event('beaver-table-removed'));
+}
+
+function guardTabClose(win: Window, tabs: TabsApi): void {
+    if (closeGuards.has(tabs)) return;
+    const close = tabs.close;
+    const guarded: TabsApi['close'] = function (ids, options) {
+        if (active && !closingOwnTabs) {
+            for (const id of Array.isArray(ids) ? ids : [ids || tabs.selectedID]) {
+                const entry = entries.get(id);
+                if (entry?.win === win && !isClosing(win) && retainEdit(entry)) return;
+            }
+        }
+        return close.call(tabs, ids, options);
+    };
+    const guardWindow = (event: Event) => {
+        if (event.target !== win && event.target !== win.document) return;
+        for (const entry of entries.values()) {
+            if (entry.win === win && retainEdit(entry)) {
+                event.preventDefault();
+                return;
+            }
+        }
+    };
+    win.addEventListener('close', guardWindow);
+    win.addEventListener('DOMWindowClose', guardWindow);
+    tabs.close = guarded;
+    closeGuards.set(tabs, () => {
+        win.removeEventListener?.('close', guardWindow);
+        win.removeEventListener?.('DOMWindowClose', guardWindow);
+        if (tabs.close === guarded) tabs.close = close;
+        closeGuards.delete(tabs);
+    });
+}
+
 function installTabHooks(win: Window): boolean {
     const hooks = tabsOf(win)?.tabHooks;
     if (!hooks) return false;
@@ -327,6 +389,8 @@ function focusBeaverTab(tabID: string, last: Element | null): void {
 }
 
 function uninstallTabHooks(win: Window): void {
+    const tabs = tabsOf(win);
+    if (tabs) closeGuards.get(tabs)?.();
     const hooks = tabsOf(win)?.tabHooks;
     if (!hooks) return;
     delete hooks.getTitle?.[BEAVER_TAB_CONTENT_TYPE];
@@ -408,6 +472,7 @@ export function addBeaverTab<Ref>(win: Window, options: AddBeaverTabOptions<Ref>
     };
     slot.entry = entry;
     entries.set(id, entry);
+    guardTabClose(win, tabs);
     return { tabID: id, pane };
 }
 
@@ -455,7 +520,7 @@ export function closeBeaverTab(tabID: string): void {
 export async function moveBeaverTabToNewWindow(tabID: string): Promise<void> {
     const entry = entries.get(tabID);
     const kind = entry && active ? kinds.get(entry.kind) : undefined;
-    if (!entry || !kind?.moveToNewWindow) return;
+    if (!entry || !kind?.moveToNewWindow || retainEdit(entry)) return;
     try {
         const outcome = await kind.moveToNewWindow(entry.ref);
         if ('error' in outcome) {
@@ -489,6 +554,8 @@ function releaseEntry(entry: BeaverTabEntry): void {
         logger(`beaverTabs: releasing a ${entry.kind} tab failed: ${String(error)}`, 1);
     }
     entry.pane.remove();
+    const tabs = tabsOf(entry.win);
+    if (tabs && ![...entries.values()].some((other) => other.win === entry.win)) closeGuards.get(tabs)?.();
 }
 
 /**

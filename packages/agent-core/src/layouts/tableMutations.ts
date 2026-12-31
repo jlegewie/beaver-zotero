@@ -452,9 +452,9 @@ function modelColumnCount(spec: TableSpec): number {
 export function addColumnBlockedReason(spec: TableSpec): string | undefined {
     const columns = modelColumnCount(spec);
     if (columns >= MAX_MODEL_COLUMNS)
-        return `A table holds at most ${MAX_MODEL_COLUMNS} question columns. Remove a column to add another.`;
+        return `A table holds at most ${MAX_MODEL_COLUMNS} manual and question columns combined. Remove a column to add another.`;
     if (spec.rows.length * (columns + 1) > MAX_QUESTION_CELLS)
-        return `Another column would give the table more than ${MAX_QUESTION_CELLS} question cells (rows × question columns). Remove rows or columns first.`;
+        return `Another column would give the table more than ${MAX_QUESTION_CELLS} cells (rows × manual and question columns). Remove rows or columns first.`;
     return undefined;
 }
 
@@ -540,13 +540,13 @@ function capacityFailure(
     if (columns > MAX_MODEL_COLUMNS && columns > before.columns)
         return fail(
             "too_large",
-            `This change would give the table ${columns} question columns; a table holds at most ${MAX_MODEL_COLUMNS}. Remove columns first or start a second table.`,
+            `This change would give the table ${columns} manual and question columns combined; a table holds at most ${MAX_MODEL_COLUMNS}. Remove columns first or start a second table.`,
         );
     const cells = rows * columns;
     if (cells > MAX_QUESTION_CELLS && cells > before.rows * before.columns)
         return fail(
             "too_large",
-            `This change would give the table ${rows} rows × ${columns} question columns = ${cells} question cells; a table holds at most ${MAX_QUESTION_CELLS}. Remove rows or columns first, or start a second table.`,
+            `This change would give the table ${rows} rows × ${columns} manual and question columns = ${cells} cells; a table holds at most ${MAX_QUESTION_CELLS}. Remove rows or columns first, or start a second table.`,
         );
     const size = jsonBytes(spec);
     if (size > MAX_SPEC_BYTES && size > jsonBytes(original))
@@ -1443,6 +1443,12 @@ function updateRow(
     return undefined;
 }
 
+function countRemovedEntries(draft: Draft, row: Row): void {
+    for (const cell of Object.values(row.cells)) {
+        if (cell.provenance === "user") draft.report.user_cleared = (draft.report.user_cleared ?? 0) + 1;
+    }
+}
+
 function removeRows(
     draft: Draft,
     mutation: RemoveRowsMutation,
@@ -1473,7 +1479,11 @@ function removeRows(
         }
         if (removed.length) draft.spec.removed = removed;
     }
-    draft.spec.rows = rowsOf(draft).filter((r) => !doomed.has(r.id));
+    draft.spec.rows = rowsOf(draft).filter((row) => {
+        if (!doomed.has(row.id)) return true;
+        countRemovedEntries(draft, row);
+        return false;
+    });
     draft.rowIndex = indexById(draft.spec.rows);
     draft.report.rows_removed = doomed.size;
     return undefined;
@@ -1727,7 +1737,10 @@ function removeSources(
             continue;
         }
         const remaining = row.origin.filter((o) => !doomed.has(o.source));
-        if (!remaining.length) continue;
+        if (!remaining.length) {
+            countRemovedEntries(draft, row);
+            continue;
+        }
         kept.push(
             remaining.length === row.origin.length
                 ? row

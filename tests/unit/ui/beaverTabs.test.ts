@@ -17,6 +17,7 @@ import {
     addBeaverTab,
     beaverTabType,
     cleanupBeaverTabs,
+    closeAfterCellEdit,
     closeBeaverTabsForWindow,
     dropBeaverTabsFromSession,
     findBeaverTab,
@@ -100,6 +101,45 @@ afterEach(() => {
 });
 
 describe('Beaver tab kinds', () => {
+    it('waits for a protected editor to release a deleted table, then closes once', async () => {
+        const pane = document.createElement('div');
+        document.body.appendChild(pane);
+        const editor = document.createElement('div');
+        editor.dataset.protectedEdit = 'true';
+        pane.appendChild(editor);
+        const removed = vi.fn();
+        editor.addEventListener('beaver-table-removed', removed);
+        const close = vi.fn();
+        closeAfterCellEdit(pane, close);
+        closeAfterCellEdit(pane, close);
+        expect(removed).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        editor.remove();
+        await Promise.resolve();
+        expect(close).toHaveBeenCalledOnce();
+        pane.remove();
+    });
+
+    it('guards moves and bulk closes until the editor releases its draft', async () => {
+        const win = windows[0];
+        notes.moveToNewWindow = vi.fn(async () => ({ ok: true as const }));
+        await notes.open({ id: 'N1' }, { window: win });
+        const [tab] = listBeaverTabs();
+        const field = tab.pane.ownerDocument.createElement('textarea');
+        field.dataset.protectedEdit = 'true';
+        const kept = vi.fn();
+        field.addEventListener('beaver-keep-edit', kept);
+        tab.pane.appendChild(field);
+        await win.Zotero_Tabs.tabHooks.moveToNewWindow.beaver({ id: tab.tabID });
+        expect(notes.moveToNewWindow).not.toHaveBeenCalled();
+        win.Zotero_Tabs.close([tab.tabID]);
+        expect(kept).toHaveBeenCalledTimes(2);
+        expect(released).toEqual([]);
+        field.remove();
+        win.Zotero_Tabs.close(tab.tabID);
+        expect(released).toEqual(['note:N1']);
+    });
+
     it('types every kind as beaver-<kind>, which Zotero reads as the content type beaver', () => {
         expect(beaverTabType('note')).toBe('beaver-note');
         expect(isBeaverTabType('beaver-note')).toBe(true);

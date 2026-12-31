@@ -1073,7 +1073,7 @@ describe('structural edit controls', () => {
             ...Array.from({ length: 17 }, (_, i) => ({ id: `extra${i}`, header: `Extra ${i}`, type: 'text' }) as TableSpec['columns'][number]),
         ];
         mount({ table: full, editing: { onAddColumn: vi.fn() } });
-        const reason = 'A table holds at most 20 question columns. Remove a column to add another.';
+        const reason = 'A table holds at most 20 manual and question columns combined. Remove a column to add another.';
         const toolbarButton = container!.querySelector<HTMLButtonElement>('.rt-add-column-action')!;
         expect(toolbarButton.disabled).toBe(true);
         expect(toolbarButton.parentElement!.title).toBe(reason);
@@ -1413,6 +1413,8 @@ describe('editing cells and filling from rows and columns', () => {
         click(next);
         expect(document.activeElement).toBe(field);
         expect(field.value).toBe('First note');
+        expect(editor()?.textContent).toContain('Save or cancel');
+        expect(editor()?.hasAttribute('data-protected-edit')).toBe(true);
         key(field, { key: 'Enter', ctrlKey: true });
         expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), expect.anything(), expect.anything());
         key(editor()!, { key: 'Escape' });
@@ -1462,6 +1464,56 @@ describe('editing cells and filling from rows and columns', () => {
         expect(inspector()?.getAttribute('data-column-id')).toBe('design');
     });
 
+    it('moves the same draft with its anchor and keeps it available off-grid and after removal', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        const anchor = cell('r1', 'amount');
+        let y = 100;
+        anchor.getBoundingClientRect = () => new DOMRect(50, y, 260, 80);
+        click(anchor);
+        const layer = container!.querySelector<HTMLElement>('.rt-cell-editor-layer')!;
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'Keep me');
+        expect(layer.style.top).toBe('100px');
+        y = 240;
+        act(() => root?.render(h(ResearchTable, { table: { ...spec, rows: [...spec.rows].reverse() }, cellEditing })));
+        expect(layer.style.top).toBe('240px');
+        click(container!.querySelector('button[aria-label="Column menu: Amount"]')!);
+        click(menuEntry('Hide column')!);
+        expect(layer.hasAttribute('data-detached')).toBe(true);
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        const onCopy = vi.fn();
+        act(() => root?.render(h(ResearchTable, { table: { ...spec, rows: [] }, cellEditing, onCopy })));
+        expect(editor()?.textContent).toContain('row was removed');
+        click(Array.from(editor()!.querySelectorAll('button')).find((button) => button.textContent === 'Copy draft')!);
+        expect(onCopy).toHaveBeenCalledWith('Keep me');
+        expect(editor()?.querySelector('textarea')?.value).toBe('Keep me');
+        key(field, { key: 'Enter', ctrlKey: true });
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+    });
+
+    it('preserves an inspector draft across a type change and a row removal', () => {
+        const spec = table();
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'Keep me');
+        const changed = structuredClone(spec);
+        changed.columns.find((c) => c.id === 'effect')!.type = 'boolean';
+        delete changed.rows[0].cells.effect;
+        act(() => root?.render(h(ResearchTable, { table: changed, cellEditing })));
+        expect(editor()?.textContent).toContain('type changed');
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        act(() => root?.render(h(ResearchTable, { table: { ...changed, rows: [] }, cellEditing })));
+        expect(editor()?.querySelector('textarea')?.value).toBe('Keep me');
+        key(field, { key: 'Escape' });
+        expect(editor()).toBeNull();
+    });
+
     it('tracks external changes in an untouched editor without trapping navigation', () => {
         const spec = table();
         spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
@@ -1497,8 +1549,9 @@ describe('editing cells and filling from rows and columns', () => {
         expect(inspector()?.querySelector('.rt-inspector-reasoning')).not.toBeNull();
         key(field, { key: 'Enter', metaKey: true });
         await flush();
-        expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'r3' }), expect.anything(),
-            expect.objectContaining({ value: { kind: 'text', text: 'My draft' } }));
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+        expect(editor()?.textContent).toContain('changed elsewhere');
+        expect(field.value).toBe('My draft');
     });
 
     it('lets the user retry or cancel a draft if the save rejects', async () => {
@@ -1554,7 +1607,7 @@ describe('editing cells and filling from rows and columns', () => {
         const cellEditing = editing();
         mount({ table: spec, cellEditing });
         click(cell('r1', 'design'));
-        click(pencil()!);
+        click(inspector()!.querySelector('button[aria-label="Edit entry"]')!);
         click(editor()!.querySelector('[role="option"]')!);
         await flush();
         expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
@@ -1568,7 +1621,7 @@ describe('editing cells and filling from rows and columns', () => {
         spec.rows[2].failure = { code: 'deadline', message: 'Timed out' };
         mount({ table: spec, cellEditing: editing(), fill: { onFillRows: vi.fn(), onFillColumn: vi.fn() } });
         click(cell('r3', 'design'));
-        expect(container!.querySelector('.rt-cell-choices')?.textContent).toBe('RCT');
+        expect(Array.from(editor()!.querySelectorAll('[role=option]'), (el) => el.textContent)).toEqual(['RCT']);
         click(container!.querySelector('button[aria-label="Column menu: Design"]')!);
         expect(document.body.textContent).not.toContain('Fill this column');
         expect(menuItem('Hide column')).toBeDefined();

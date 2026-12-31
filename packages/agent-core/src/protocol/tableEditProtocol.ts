@@ -177,6 +177,7 @@ export type TableChange =
           library_ref?: string | null;
           /** Rows whose only origin it was. */
           rows_removed: number;
+          user_cleared?: number;
       }
     | {
           op: "refresh_source";
@@ -191,4 +192,4 @@ export type TableChange =
           /** Rows the source no longer yields; they stay. */
           no_longer_found: number;
       }
-    | { op: "remove_rows"; rows: number };
+    | { op: "remove_rows"; rows: number; user_cleared?: number };

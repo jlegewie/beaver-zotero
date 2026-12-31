@@ -100,7 +100,10 @@ export function useTableEditing({
     onColumnsAdded?: (columnIds: string[]) => void;
 }) {
     const session = useRef(newSessionId()).current;
-    const [toast, setToast] = useState<TableEditToast | null>(null);
+    const [lastToast, setToast] = useState<TableEditToast | null>(null);
+    // A sealed edit can be undone only until the next version, including
+    // changes made in another window or through chat.
+    const toast = lastToast?.undo && spec.version != null && spec.version > lastToast.undo.version ? null : lastToast;
     const [error, setError] = useState<string | null>(null);
     const [editor, setEditor] = useState<EditorState | null>(null);
     const [saving, setSaving] = useState(false);
@@ -175,6 +178,7 @@ export function useTableEditing({
             if (result.committed && options.destructive)
                 setToast({ text: editToastText(result.changes), undo: { version: result.version, sha256: result.sha256 } });
             else if (options.report && result.changes.length) setToast({ text: editToastText(result.changes) });
+            else if (result.committed) setToast(null);
             const added = before && result.committed ? result.spec.rows.filter((row) => !before.has(row.id)).map((row) => row.id) : [];
             if (before && result.committed) {
                 if (added.length) onRowsAddedRef.current?.(added);
@@ -221,8 +225,8 @@ export function useTableEditing({
                 try {
                     const result = await local.editCells(tableRef, edits, { session, change, ...(seal && { seal }) });
                     if (!result.ok) message = result.message;
-                    else if (seal && result.committed)
-                        setToast({ text: change, undo: { version: result.version, sha256: result.sha256 } });
+                    else if (result.committed)
+                        setToast(seal ? { text: change, undo: { version: result.version, sha256: result.sha256 } } : null);
                 } catch (thrown) {
                     message = tableActionErrorMessage(thrown, tableRef);
                 }
@@ -237,12 +241,12 @@ export function useTableEditing({
         disabledReason,
         onEdit: (row: Row, column: Column, input: CellEditInput) =>
             editCells(
-                [{ ...input, row: row.id, column: column.id } as TableCellEdit],
-                input.op === 'clear' ? `Cleared a cell in “${column.header}”` : `Edited a cell in “${column.header}”`,
+                [{ ...input, row: row.id, column: column.id, expectedCell: row.cells[column.id] ?? null } as TableCellEdit],
+                input.op === 'clear' ? `Cleared an entry in “${column.header}”` : `Edited a cell in “${column.header}”`,
                 input.op === 'clear' && isManualColumn(column),
             ),
         onRestore: (row: Row, column: Column) =>
-            void editCells([{ op: 'restore', row: row.id, column: column.id }], `Reset “${column.header}” to Beaver’s answer`),
+            void editCells([{ op: 'restore', row: row.id, column: column.id, expectedCell: row.cells[column.id] ?? null }], `Reset “${column.header}” to Beaver’s answer`),
         onChooseDocument: (row: Row) => setChooser({ row }),
     };
 
