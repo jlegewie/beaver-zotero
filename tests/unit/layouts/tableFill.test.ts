@@ -68,6 +68,16 @@ describe("the table-pending fixture corpus", () => {
 });
 
 describe("cellsToFill", () => {
+    it("counts only the paper question with blank, written and failed manual rows", () => {
+        const { spec } = JSON.parse(readFileSync(path.join(fixturesDir, "table-summaries/manual-columns.json"), "utf8"));
+        expect(cellsToFill(spec)).toEqual([["r2", "method"]]);
+        expect(pendingWork(spec)).toMatchObject({ rows: 1, cells: 1, new_rows: 1 });
+        expect(() => cellsToFill(spec, { columns: ["priority"] })).toThrow(TableSelectionError);
+        spec.columns.splice(1, 1);
+        expect(cellsToFill(spec)).toEqual([]);
+        expect(pendingWork(spec)).toMatchObject({ rows: 0, cells: 0, new_rows: 0, retry_rows: 0, columns: [] });
+    });
+
     const spec: TableSpec = {
         id: "t",
         columns: [
@@ -113,6 +123,10 @@ describe("row failures", () => {
                 { id: "c", cells: {} },
             ],
         };
+        expect(retryableFailedRows(spec)).toEqual([]);
+        spec.columns.push({ id: "notes", header: "Notes", type: "text", role: "manual" });
+        expect(retryableFailedRows(spec)).toEqual([]);
+        spec.columns.push({ id: "method", header: "Method", type: "text" });
         expect(retryableFailedRows(spec)).toEqual(["b"]);
     });
 });

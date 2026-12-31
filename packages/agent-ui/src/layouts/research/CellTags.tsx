@@ -33,14 +33,16 @@ export function CellTags({
     row,
     cell,
     documents,
+    manual,
     className,
 }: {
     row: Row;
     cell: Cell | undefined;
     documents?: TableDocuments;
+    manual?: boolean;
     className?: string;
 }): React.ReactElement | null {
-    const tags = cellTags(row, cell);
+    const tags = cellTags(row, cell, manual);
     if (!tags.length || !cell) return null;
     const evidence = cell.evidence ?? [];
     return (

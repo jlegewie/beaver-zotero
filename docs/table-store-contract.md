@@ -108,6 +108,22 @@ across someone else's change.
 sealed write itself never collapses onto the tip. Creation, model edits,
 destructive tab edits, reverts and restores seal their versions.
 
+### Manual columns
+
+A user can create a text, boolean or select column with `role: "manual"` in
+the table. The role is fixed at creation. Its optional description and option
+definitions never mark values stale. Manual entries are user cells, excluded
+from correction counts. Clearing one deletes it and seals a version for Undo.
+Each clear counts toward the same history limit as a column removal. Repeated
+clears can therefore displace older versions. Undo checks the saved revision
+so that it cannot overwrite a later edit.
+Removing a category still clears its entries, and changing type clears the
+column. These columns count toward table limits and appear in exports.
+
+Fill skips manual columns even when empty. A late fill write to a reused
+column id is skipped under the write lock. Chat can read and cite these
+entries. Only the user can add or change a manual column in the table.
+
 ### Fill commits
 
 The plugin's fill job (`addon.tableFills`) commits through `editTableSession` —

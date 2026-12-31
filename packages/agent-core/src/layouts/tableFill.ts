@@ -433,6 +433,7 @@ export function filledWithoutDocument(
  * with a failure a retry can change, in table order.
  */
 export function retryableFailedRows(spec: TableSpec): string[] {
+    if (!spec.columns.some(isFillableColumn)) return [];
     return spec.rows
         .filter((row) => row.failure != null && !rowBlocked(row))
         .map((row) => row.id);

@@ -110,15 +110,15 @@ async function checkRowDocument(spec: TableSpec, edit: Extract<TableCellEdit, { 
 /**
  * Applies cell edits from the tab (section 5): the user's answers, Not
  * reported and cleared cells, a reset to Beaver's answer, and the document a
- * row is read from. All of them or none, under the table's lock; they
- * collapse into the tab session's version like other ordinary edits. A row
+ * row is read from. All of them or none, under the table's lock. A manual
+ * clear seals its own version for Undo. A row
  * whose documents changed since the user chose another is refused. Call
  * through `addon.libraryOperations` (`table_applyUserCellEdit`).
  */
 export async function applyUserCellEditUncoordinated(
     ref: TableRef,
     edits: TableCellEdit[],
-    options: { session?: string; change?: string } = {},
+    options: Partial<TableUserEditOptions> = {},
 ): Promise<TableApplyEditResult> {
     if (!Array.isArray(edits) || !edits.length) throw new TableItemError('A cell edit names what to change.', 'invalid_request');
     const documents = edits.filter((edit): edit is Extract<TableCellEdit, { op: 'document' }> => edit?.op === 'document');
@@ -144,7 +144,7 @@ export async function applyUserCellEditUncoordinated(
         },
         {
             actor: 'user',
-            ...(options.session ? { collapse_key: `tab:${options.session}` } : {}),
+            ...(options.seal ? { seal: true } : options.session ? { collapse_key: `tab:${options.session}` } : {}),
             ...(options.change ? { change: options.change } : {}),
         },
     );

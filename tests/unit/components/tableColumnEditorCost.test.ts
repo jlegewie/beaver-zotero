@@ -78,10 +78,21 @@ async function open(props: Partial<React.ComponentProps<typeof TableColumnEditor
 const note = () => container.querySelector('.rt-hint[role="note"]')?.textContent ?? null;
 
 describe('the column editor cost line', () => {
+    it('hides the estimate for Manual and restores it for Fill from paper', async () => {
+        await open({ spec: spec([{ id: 'a', cells: {} }]) });
+        const choices = container.querySelectorAll<HTMLInputElement>('input[name="column-fill"]');
+        const cost = note();
+        expect(cost).toContain('credits');
+        act(() => choices[1].click());
+        expect(note()).toBeNull();
+        act(() => choices[0].click());
+        expect(note()).toBe(cost);
+    });
+
     it('prices a new column on a filled table as reading every item again', async () => {
         await open({ spec: spec([{ id: 'a', cells: { method: answered } }, { id: 'b', cells: { method: answered } }]) });
         expect(note()).toBe(
-            'Filling this column reads up to 2 items again, at most 0.7 credits. Add your other columns first; one fill answers them all.',
+            'Filling this column reads up to 2 items again, at most 0.7 credits. Add your other questions first. One fill answers them all.',
         );
     });
 

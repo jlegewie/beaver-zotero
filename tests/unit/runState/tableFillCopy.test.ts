@@ -292,10 +292,10 @@ describe("table fill copy", () => {
     it("prices a column the editor adds or asks anew at most at the document price", () => {
         const prices = { document: 0.35, title_abstract: 0.1 };
         expect(columnFillCostText(200, prices, true)).toBe(
-            "Filling this column reads up to 200 items again, at most 70 credits. Add your other columns first; one fill answers them all.",
+            "Filling this column reads up to 200 items again, at most 70 credits. Add your other questions first. One fill answers them all.",
         );
         expect(columnFillCostText(1, prices, false)).toBe(
-            "Filling this column reads up to 1 item, at most 0.35 credits. Add your other columns first; one fill answers them all.",
+            "Filling this column reads up to 1 item, at most 0.35 credits. Add your other questions first. One fill answers them all.",
         );
         expect(columnFillCostText(0, prices, true)).toBeNull();
         expect(columnFillCostText(10, null, true)).toBeNull();

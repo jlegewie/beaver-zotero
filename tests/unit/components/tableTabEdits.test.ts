@@ -122,6 +122,18 @@ describe('what an edit clears, and asking first', () => {
         expect(isDestructiveUpdate(design, update, result.changes[0])).toBe(true);
     });
 
+    it('warns that Fill cannot restore manual entries removed with a type or option', () => {
+        const table = spec();
+        const manual = { ...design, role: 'manual' };
+        table.columns[1] = manual;
+        table.rows = [table.rows[1]];
+        for (const update of [{ id: 'design', type: 'text' as const }, { id: 'design', options: [{ label: 'RCT' }] }]) {
+            const result = dryRun(table, { update_columns: [update] });
+            if (!result.ok) throw new Error(result.message);
+            expect(columnEditConfirmation(manual, update, result.changes[0])?.text).toContain('clears 1 entry. Fill can’t restore manual entries.');
+        }
+    });
+
     it('confirms removing an option that answers hold, naming it', () => {
         const update = { id: 'design', options: [{ label: 'RCT', description: 'Randomized' }] };
         const result = dryRun(spec(), { update_columns: [update] });
@@ -185,7 +197,7 @@ describe('what an edit clears, and asking first', () => {
         expect(removalConfirmation('rows', '2 rows', 0)).toBeNull();
         expect(removalConfirmation('column', 'Design', 1)).toEqual({
             title: 'Remove column “Design”?',
-            text: 'It holds 1 answer you edited. They are removed with the column.',
+            text: 'This removes 1 cell you edited.',
             confirmLabel: 'Remove column',
         });
     });
@@ -195,6 +207,6 @@ describe('the Undo toast', () => {
     it('reads the change list as one line', () => {
         const result = dryRun(spec(), { remove_columns: ['design'] });
         if (!result.ok) throw new Error(result.message);
-        expect(editToastText(result.changes)).toBe('Removed column “Design” · 3 answers, 1 of them yours');
+        expect(editToastText(result.changes)).toBe('Removed column “Design” · 3 values, 1 of them yours');
     });
 });

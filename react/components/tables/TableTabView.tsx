@@ -298,7 +298,8 @@ export default function TableTabView({
     const { showAllRows, showFailedRows } = fillResult;
     // Without credits, a notice that filling needs them, under any other
     // message: it waits while an edit's or a fill's message is shown.
-    const noCreditsNotice = useNoCreditsNotice(!readOnly && !fillRunning);
+    const hasQuestions = !!table?.spec.columns.some(isFillableColumn);
+    const noCreditsNotice = useNoCreditsNotice(hasQuestions && !readOnly && !fillRunning);
     const tableMessage =
         useTableMessage(edits.toast, edits.clearToast, fillResult.banner, fillResult.jobId) ?? noCreditsNotice;
     // What the chat asks of the tab (a fill's failed rows, or its Update),
@@ -417,6 +418,7 @@ export default function TableTabView({
             applyUpdates: () => void applyUpdates(),
             removeRows: edits.removeRows,
             fillRunning,
+            hasQuestions,
             openFillPlan: requestFill,
             stopFill: () => {
                 if (fillJob) void Zotero.Beaver.tableFills?.stop(fillJob.job_id);
@@ -467,7 +469,7 @@ export default function TableTabView({
                         hasUpdates(updates)
                             ? {
                                   text: updatesText(updates, { sourceName: true }),
-                                  title: updatesTitle(updates, { fills: !!table?.spec.columns.some(isFillableColumn) }),
+                                  title: updatesTitle(updates, { fills: hasQuestions }),
                                   onUpdate: () => void applyUpdates(),
                                   busy: updating,
                               }
@@ -485,7 +487,7 @@ export default function TableTabView({
                     selectionActions={edits.selectionActions}
                     rowMenuItems={edits.rowMenuItems}
                     notice={notices.length ? notices.join(' ') : undefined}
-                    headerEnd={(selectedRowIds: string[]) => (
+                    headerEnd={(selectedRowIds: string[]) => (hasQuestions || fillRunning) && (
                         <TableFillButton
                             tableRef={tableRef}
                             table={state.table.spec}

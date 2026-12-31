@@ -55,6 +55,7 @@ import {
     openStoredTable,
     openStoredTableForUser,
     resolveTableDisplay,
+    resolveTableReceipt,
     subscribeTableChanges,
 } from "../../../react/host/zotero/tables";
 
@@ -78,6 +79,7 @@ beforeEach(() => {
     deps.subscribe.mockReturnValue(deps.unsubscribe);
     deps.register.mockReturnValue("observer");
     vi.stubGlobal("Zotero", {
+        Libraries: { get: () => ({ editable: true, filesEditable: true }) },
         Items: {
             getByLibraryAndKeyAsync: deps.lookup,
             getIDFromLibraryAndKey: () => 7,
@@ -160,6 +162,17 @@ describe("current table display and snapshot navigation", () => {
             contentColumns: 1,
         });
         expect(deps.read).toHaveBeenCalledTimes(1);
+    });
+    it("offers a receipt export for manual values but not the reference alone", async () => {
+        const cells = { ref: { outcome: "answered", provenance: "system" } };
+        const spec = {
+            columns: [{ id: "ref", system: true }, { id: "notes", type: "text", role: "manual" }],
+            rows: [{ id: "r1", cells }],
+        };
+        deps.read.mockResolvedValue({ ok: true, spec });
+        expect(await resolveTableReceipt("u-ABCDEFGH")).toMatchObject({ readRows: 0, hasEntries: false });
+        Object.assign(cells, { notes: { outcome: "answered", provenance: "user", value: { kind: "text", text: "Revisit" } } });
+        expect(await resolveTableReceipt("u-ABCDEFGH")).toMatchObject({ readRows: 0, fillRows: 0, hasEntries: true });
     });
     it("distinguishes a missing item, trash, missing file, and unavailable provider", async () => {
         deps.lookup.mockResolvedValueOnce(null);

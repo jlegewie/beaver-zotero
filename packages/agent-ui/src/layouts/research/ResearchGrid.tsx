@@ -3,6 +3,8 @@ import {
     cellIdFor,
     cellValueText,
     columnAlign,
+    isManualColumn,
+    isUserWritableColumn,
     selectOption,
     staleReason,
     type Cell,
@@ -129,7 +131,8 @@ function questionWidth(column: Column): string | undefined {
  */
 function shortWidth(column: Column, minRem: number): string {
     const longest = Math.max(0, ...(column.options ?? []).map((option) => option.label.length));
-    const content = Math.max(column.header.length * 0.55 + 3.1, longest * 0.46 + 3.4);
+    const badge = isManualColumn(column) ? 4.5 : 0;
+    const content = Math.max(column.header.length * 0.55 + 3.1 + badge, longest * 0.46 + 3.4);
     const rem = Math.min(SHORT_MAX_REM, Math.max(minRem, content));
     return `${Math.round(rem * 10) / 10}rem`;
 }
@@ -444,17 +447,22 @@ function CellEditorLayer({
         }
         const rootBox = root.getBoundingClientRect();
         const box = cell.getBoundingClientRect();
+        // A new column is often at the right edge. Keep Save in view
+        // even when the editor needs more room than the cell.
+        const viewport = root.parentElement!.getBoundingClientRect();
+        const width = Math.min(viewport.width, list ? 240 : Math.max(320, box.width));
+        const left = Math.max(viewport.left, Math.min(box.left, viewport.right - width));
         setPlace({
             top: box.top - rootBox.top + (list ? Math.min(box.height, 40) : 0),
-            left: box.left - rootBox.left,
-            width: box.width,
+            left: left - rootBox.left,
+            width,
         });
     }, [rootRef, address.rowId, address.columnId, list, attempt]);
     if (!place) return null;
     return (
         <div
             className={`rt-cell-editor-layer${list ? " rt-cell-editor-layer-list" : ""}`}
-            style={{ top: place.top, left: place.left, width: list ? undefined : place.width, minWidth: list ? undefined : 320 }}
+            style={{ top: place.top, left: place.left, width: place.width }}
         >
             {content}
         </div>
@@ -602,6 +610,11 @@ function ColumnHeader({
                         <Icon icon={FilterIcon} size={11} aria-hidden="true" />
                     </span>
                 ) : null}
+                {isManualColumn(column) && (
+                    <Badge className="rt-badge rt-badge-manual" text="Fill skips this column. You write the cells yourself.">
+                        Manual
+                    </Badge>
+                )}
                 {badges && badges.staleCells > 0 ? (
                     <Badge
                         className="rt-badge rt-badge-stale"
@@ -767,7 +780,7 @@ const ResearchRow = React.memo(function ResearchRow({
                     documents={documents}
                     selected={selectedColumn === column.id}
                     onSelect={onSelectCell}
-                    onEdit={onEditCell}
+                    onEdit={isUserWritableColumn(column) ? onEditCell : undefined}
                     editDisabledReason={editDisabledReason}
                     onCopy={onCopyCell}
                     fill={cellFill(fill, column.id)}
@@ -980,7 +993,7 @@ export function CellBody({
     switch (state) {
         case "pending":
             // Unattempted: the cell is left blank; its expansion says so.
-            text = full ? <span className="rt-muted">{row.failure ? "Not answered" : "Not filled yet"}</span> : null;
+            text = full && !isManualColumn(column) ? <span className="rt-muted">{row.failure ? "Not answered" : "Not filled yet"}</span> : null;
             break;
         case "not_reported":
             text = <span className="rt-muted">Not reported</span>;
@@ -1004,7 +1017,7 @@ export function CellBody({
     return (
         <>
             {text}
-            <CellTags row={row} cell={cell} documents={documents} className={full ? "rt-tags-wrap" : undefined} />
+            <CellTags row={row} cell={cell} manual={isManualColumn(column)} documents={documents} className={full ? "rt-tags-wrap" : undefined} />
         </>
     );
 }
@@ -1041,7 +1054,9 @@ function QuestionCell({
     // A cell waiting for its answer shows placeholder lines. An answer it
     // already holds stays readable in the expansion until the new one is saved.
     const placeholder = look === "queued" || look === "active";
-    const select = () => onSelect({ rowId: row.id, columnId: column.id });
+    const blankManual = pending && isManualColumn(column);
+    const editOnClick = blankManual && !editDisabledReason ? onEdit : undefined;
+    const select = () => (editOnClick ?? onSelect)({ rowId: row.id, columnId: column.id });
     const anchor = useCellPeek((hide) => {
         const copyText = onCopy ? answerText(cell) : "";
         return (
@@ -1099,10 +1114,10 @@ function QuestionCell({
             data-fill={look}
             aria-busy={look === "queued" || look === "active" ? true : undefined}
             tabIndex={0}
-            aria-label={`${column.header}: open details`}
+            aria-label={editOnClick ? `Edit ${column.header}` : `${column.header}: open details`}
             onClick={(event) => onCellClick(event, select)}
             onKeyDown={(event) => onCellKey(event, select)}
-            {...anchor}
+            {...(blankManual ? {} : anchor)}
         >
             <div className="rt-cell-body">
                 {placeholder ? (

@@ -12,7 +12,8 @@
 
 import {
     IDENTIFIER_COLUMN_ID,
-    isFillableColumn,
+    isManualColumn,
+    isUserWritableColumn,
     MAX_REASONING_BYTES,
     MAX_ROWS,
     REFERENCE_COLUMN_ID,
@@ -100,7 +101,8 @@ export interface TableColumnMove {
  * and column moves, which only the user makes. Moves apply after the column
  * additions and report no change.
  */
-export interface TableUserEdit extends Omit<TableEditOperations, "update_columns"> {
+export interface TableUserEdit extends Omit<TableEditOperations, "add_columns" | "update_columns"> {
+    add_columns?: (TableColumnDraft & { role?: "manual" })[] | null;
     update_columns?: TableUserColumnUpdate[] | null;
     move_columns?: TableColumnMove[] | null;
 }
@@ -371,10 +373,15 @@ function columnFields(before: Column, after: Column, report: MutationReport): Co
     if (before.type !== after.type) {
         fields.push("type");
         if (before.header !== after.header) fields.push("header");
-        if ((before.description ?? "") !== (after.description ?? "")) fields.push("question");
+        if ((before.description ?? "") !== (after.description ?? "")) fields.push(isManualColumn(after) ? "description" : "question");
         return fields;
     }
     if (before.header !== after.header) fields.push("header");
+    if (isManualColumn(after)) {
+        if (before.description !== after.description) fields.push("description");
+        if (JSON.stringify(before.options) !== JSON.stringify(after.options)) fields.push("options");
+        return fields;
+    }
     if (report.question_changed) fields.push("question");
     const labels = (column: Column) => JSON.stringify((column.options ?? []).map((o) => o.label));
     if (labels(before) !== labels(after)) fields.push("options");
@@ -496,6 +503,7 @@ export function applyEdit(
         if (draft.after != null && !current.columns.some((c) => c.id === draft.after))
             return { ok: false, code: "unknown_column", message: `add_columns[${index}]: column ${draft.after} does not exist. Read the table again.` };
         const column = columnFromDraft(draft, new Set(current.columns.map((c) => c.id)));
+        if (draft.role === "manual") column.role = "manual";
         const result = step([{ op: "add_columns", columns: [column], ...(draft.after ? { after: draft.after } : {}) }], `add_columns[${index}]`);
         if (failed(result)) return result;
         changes.push({ op: "add_column", column: column.id, header: column.header });
@@ -724,9 +732,12 @@ export function cellEditMutations(
     }
     const column = spec.columns.find((candidate) => candidate.id === edit.column);
     if (!column) return { ok: false, code: "unknown_column", message: "This column is no longer in the table." };
-    if (!isFillableColumn(column))
+    if (!isUserWritableColumn(column))
         return { ok: false, code: "invalid_edit", message: `“${column.header}” is not a question column.` };
-    if (edit.op === "restore") return { ok: true, mutations: [{ op: "restore_cell", row: row.id, column: column.id }] };
+    if (isManualColumn(column) && edit.op === "not_reported")
+        return { ok: false, code: "invalid_edit", message: "Manual columns have no Not reported option." };
+    if (edit.op === "restore" || (edit.op === "clear" && isManualColumn(column)))
+        return { ok: true, mutations: [{ op: "restore_cell", row: row.id, column: column.id }] };
     const note = typeof (edit as { note?: unknown }).note === "string" ? (edit as { note: string }).note.trim() : "";
     let cell: Cell;
     if (edit.op === "clear") {

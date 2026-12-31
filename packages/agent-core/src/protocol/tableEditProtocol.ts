@@ -129,7 +129,7 @@ export type TableChange =
            * What changed: the header, the question, the options; `type`
            * only in the tab's own edits (the model cannot change a type).
            */
-          fields: ("type" | "header" | "question" | "options")[];
+          fields: ("type" | "header" | "question" | "description" | "options")[];
           /**
            * Cells marked out of date, cleared by a removed option (and of them
            * the user's), relabelled.

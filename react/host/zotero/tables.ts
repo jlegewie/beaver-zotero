@@ -253,6 +253,9 @@ export async function resolveTableReceipt(key: string): Promise<TableReceiptLive
         columns: spec.columns.filter((column) => !column.system).length,
         questions: questions.length,
         readRows,
+        hasEntries: spec.rows.some((row) => spec.columns.some((column) =>
+            !column.system && row.cells[column.id]?.outcome === "answered",
+        )),
         failedRows,
         fillRows: fillButtonRows(pending),
         emptyCells: pending.cells,

@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Cell, CellValue, Column } from "@beaver/agent-core/layouts/table";
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { isManualColumn, type Cell, type CellValue, type Column } from "@beaver/agent-core/layouts/table";
 import { Icon, TickIcon } from "../../icons";
 import Button from "../../primitives/Button";
 import { isImeKeyEvent } from "../../primitives/ime";
@@ -28,24 +28,8 @@ export function editsAsList(column: Column): boolean {
  * editor stays open with it. `inline` draws it in the flow of the cell
  * inspector rather than as a card floating over the grid.
  */
-export function CellEditor({
-    column,
-    cell,
-    onSave,
-    onCancel,
-    inline = false,
-}: {
-    column: Column;
-    cell: Cell | undefined;
-    onSave(input: CellEditInput): Promise<string | null>;
-    onCancel(): void;
-    inline?: boolean;
-}): React.ReactElement {
-    return editsAsList(column) ? (
-        <ChoiceEditor column={column} cell={cell} onSave={onSave} onCancel={onCancel} inline={inline} />
-    ) : (
-        <TextEditor column={column} cell={cell} onSave={onSave} onCancel={onCancel} inline={inline} />
-    );
+export function CellEditor(props: EditorProps): React.ReactElement {
+    return editsAsList(props.column) ? <ChoiceEditor {...props} /> : <TextEditor {...props} />;
 }
 
 interface EditorProps {
@@ -54,6 +38,9 @@ interface EditorProps {
     onSave(input: CellEditInput): Promise<string | null>;
     onCancel(): void;
     inline: boolean;
+    disabledReason?: string;
+    /** Called before navigating away. Returns true when this editor needs to stay open. */
+    retainFocus: React.Ref<(sameCell?: boolean) => boolean>;
 }
 
 /** Calls `onPress` on a press outside the element. */
@@ -73,21 +60,67 @@ function useOutsidePress(ref: React.RefObject<HTMLElement>, onPress: () => void)
     }, [ref]);
 }
 
+/** The editor owns its draft and save, regardless of how another cell was activated. */
+function useEditor({ retainFocus, onCancel, onSave, disabledReason }: EditorProps, draft?: React.RefObject<HTMLElement>) {
+    const rootRef = useRef<HTMLDivElement>(null);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const protectedEdit = !!draft || saving;
+
+    useOutsidePress(rootRef, () => {
+        if (!protectedEdit) onCancel();
+    });
+    useEffect(() => {
+        if (disabledReason && !protectedEdit) onCancel();
+    }, [disabledReason, protectedEdit, onCancel]);
+    useImperativeHandle(retainFocus, () => (sameCell = false) => {
+        if (!protectedEdit && !sameCell) return false;
+        const root = rootRef.current;
+        if (root) {
+            root.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            (draft?.current ?? root.querySelector("textarea") ?? root).focus({ preventScroll: true });
+        }
+        return true;
+    }, [protectedEdit, draft]);
+
+    const save = async (input: CellEditInput) => {
+        if (saving || disabledReason) return;
+        setSaving(true);
+        setError(null);
+        try {
+            setError(await onSave(input));
+        } catch {
+            setError("Couldn’t save this cell. Try again.");
+        } finally {
+            setSaving(false);
+        }
+    };
+    const cancel = () => {
+        if (!saving) onCancel();
+    };
+    return { rootRef, saving, error: disabledReason ?? error, save, cancel };
+}
+
 function initialText(cell: Cell | undefined): string {
     const value = cell?.outcome === "answered" ? cell.value : undefined;
     return value?.kind === "text" ? value.text : "";
 }
 
-function TextEditor({ column, cell, onSave, onCancel, inline }: EditorProps): React.ReactElement {
-    const rootRef = useRef<HTMLDivElement>(null);
+function TextEditor(props: EditorProps): React.ReactElement {
+    const { column, cell, inline } = props;
     const answerRef = useRef<HTMLTextAreaElement>(null);
+    const noteRef = useRef<HTMLInputElement>(null);
+    const manual = isManualColumn(column);
     const initial = initialText(cell);
     const initialNote = cell?.provenance === "user" ? (cell.reasoning ?? "") : "";
-    const [answer, setAnswer] = useState(initial);
-    const [note, setNote] = useState(initialNote);
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const changed = answer !== initial || note !== initialNote;
+    // Untouched fields follow table refreshes. Only locally typed changes
+    // belong to the draft, even if another window changes the stored cell.
+    const [answerEdit, setAnswer] = useState<string>();
+    const [noteEdit, setNote] = useState<string>();
+    const answer = answerEdit ?? initial;
+    const note = noteEdit ?? initialNote;
+    const draft = answerEdit !== undefined ? answerRef : noteEdit !== undefined ? noteRef : undefined;
+    const { rootRef, saving, error, save, cancel } = useEditor(props, draft);
 
     useLayoutEffect(() => {
         const field = answerRef.current;
@@ -96,20 +129,7 @@ function TextEditor({ column, cell, onSave, onCancel, inline }: EditorProps): Re
         field.setSelectionRange(field.value.length, field.value.length);
     }, []);
 
-    // A press elsewhere closes an untouched editor; one with changes stays
-    // until Save or Cancel, so nothing typed is lost by a stray click.
-    useOutsidePress(rootRef, () => {
-        if (!changed && !saving) onCancel();
-    });
-
-    const save = async (input: CellEditInput) => {
-        if (saving) return;
-        setSaving(true);
-        setError(null);
-        const refused = await onSave(input);
-        setSaving(false);
-        if (refused) setError(refused);
-    };
+    const saveDisabled = saving || !!props.disabledReason;
     const trimmed = answer.trim();
     const noteText = note.trim() || undefined;
     const submit = () => {
@@ -125,7 +145,7 @@ function TextEditor({ column, cell, onSave, onCancel, inline }: EditorProps): Re
         if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            onCancel();
+            cancel();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             submit();
@@ -137,55 +157,66 @@ function TextEditor({ column, cell, onSave, onCancel, inline }: EditorProps): Re
             ref={rootRef}
             className={`rt-cell-editor${inline ? " rt-cell-editor-inline" : ""}`}
             role={inline ? "group" : "dialog"}
+            tabIndex={-1}
+            aria-busy={saving}
             aria-label={`Edit ${column.header}`}
             onKeyDown={onKeyDown}
             onClick={(event) => event.stopPropagation()}
         >
             <label className="rt-cell-editor-field">
                 {/* In the inspector, the section's own heading names the field. */}
-                {inline ? null : <span className="rt-cell-editor-label">Answer</span>}
+                {inline ? null : <span className="rt-cell-editor-label">{manual ? column.header : "Answer"}</span>}
                 <textarea
                     ref={answerRef}
                     className="rt-cell-editor-input rt-cell-editor-answer"
-                    aria-label={inline ? "Answer" : undefined}
+                    aria-label={inline ? (manual ? column.header : "Answer") : undefined}
                     rows={4}
                     value={answer}
-                    disabled={saving}
-                    onChange={(event) => setAnswer(event.target.value)}
+                    readOnly={saving}
+                    onChange={(event) => setAnswer(event.target.value === initial ? undefined : event.target.value)}
                 />
             </label>
-            <label className="rt-cell-editor-field">
-                <span className="rt-cell-editor-label">Note</span>
-                <input
-                    type="text"
-                    className="rt-cell-editor-input"
-                    value={note}
-                    maxLength={NOTE_MAX}
-                    placeholder="Why you changed it (optional)"
-                    disabled={saving}
-                    onChange={(event) => setNote(event.target.value)}
-                />
-            </label>
-            <p className="rt-cell-editor-hint">Fills won’t change your answer.</p>
+            {(!manual || initialNote || noteEdit !== undefined) && (
+                <label className="rt-cell-editor-field">
+                    <span className="rt-cell-editor-label">Note</span>
+                    <input
+                        ref={noteRef}
+                        type="text"
+                        className="rt-cell-editor-input"
+                        value={note}
+                        maxLength={NOTE_MAX}
+                        placeholder="Why you changed it (optional)"
+                        readOnly={saving}
+                        onChange={(event) => setNote(event.target.value === initialNote ? undefined : event.target.value)}
+                    />
+                </label>
+            )}
+            {!manual && <p className="rt-cell-editor-hint">Fills won’t change your answer.</p>}
             {error ? (
                 <p className="rt-cell-editor-error" role="alert">
                     {error}
                 </p>
             ) : null}
             <div className="rt-cell-editor-actions">
-                <Button
-                    variant="ghost-secondary"
-                    disabled={saving}
-                    title="The item does not say"
-                    onClick={() => void save({ op: "not_reported", note: noteText })}
-                >
-                    Not reported
-                </Button>
+                {manual ? (
+                    cell && <Button variant="ghost-secondary" disabled={saveDisabled} onClick={() => void save({ op: "clear" })}>
+                        Clear cell
+                    </Button>
+                ) : (
+                    <Button
+                        variant="ghost-secondary"
+                        disabled={saveDisabled}
+                        title="The item does not say"
+                        onClick={() => void save({ op: "not_reported", note: noteText })}
+                    >
+                        Not reported
+                    </Button>
+                )}
                 <span className="rt-spacer" />
-                <Button variant="outline" disabled={saving} onClick={onCancel}>
+                <Button variant="outline" disabled={saving} onClick={cancel}>
                     Cancel
                 </Button>
-                <Button variant="solid" disabled={saving || !trimmed} loading={saving} onClick={submit}>
+                <Button variant="solid" disabled={saveDisabled || !trimmed} loading={saving} onClick={submit}>
                     Save
                 </Button>
             </div>
@@ -217,62 +248,48 @@ function choices(column: Column, cell: Cell | undefined): Choice[][] {
                   current: value?.kind === "select" && value.label === option.label,
                   input: { op: "answer", value: { kind: "select", label: option.label } },
               }));
-    return [
-        answers,
-        [
-            {
-                key: "not_reported",
-                label: "Not reported",
-                current: cell?.outcome === "not_reported",
-                input: { op: "not_reported" },
-                muted: true,
-            },
-            {
-                key: "clear",
-                label: "Clear cell",
-                current: cell?.outcome === "cleared",
-                input: { op: "clear" },
-                muted: true,
-            },
-        ],
-    ];
+    const actions: Choice[] = [];
+    if (!isManualColumn(column))
+        actions.push({
+            key: "not_reported",
+            label: "Not reported",
+            current: cell?.outcome === "not_reported",
+            input: { op: "not_reported" },
+            muted: true,
+        });
+    if (cell || !isManualColumn(column))
+        actions.push({
+            key: "clear",
+            label: "Clear cell",
+            current: cell?.outcome === "cleared",
+            input: { op: "clear" },
+            muted: true,
+        });
+    return [answers, actions];
 }
 
-function ChoiceEditor({ column, cell, onSave, onCancel, inline }: EditorProps): React.ReactElement {
-    const rootRef = useRef<HTMLDivElement>(null);
+function ChoiceEditor(props: EditorProps): React.ReactElement {
+    const { column, cell, inline } = props;
+    const { rootRef, saving, error, save, cancel } = useEditor(props);
     const groups = choices(column, cell);
     const flat = groups.flat();
     const [active, setActive] = useState(() => Math.max(0, flat.findIndex((choice) => choice.current)));
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-
     useLayoutEffect(() => {
         rootRef.current?.focus();
-    }, []);
-    useOutsidePress(rootRef, () => {
-        if (!saving) onCancel();
-    });
+    }, [rootRef]);
 
-    const pick = async (choice: Choice) => {
-        if (saving) return;
-        // Picking what the user already chose changes nothing; picking
-        // Beaver's own answer makes it the user's, so fills keep it.
-        if (choice.current && cell?.provenance === "user") {
-            onCancel();
-            return;
-        }
-        setSaving(true);
-        setError(null);
-        const refused = await onSave(choice.input);
-        setSaving(false);
-        if (refused) setError(refused);
+    const pick = (choice: Choice) => {
+        // Reconfirming a stale choice clears the flag. Picking Beaver's
+        // own answer makes it the user's, so fills keep it.
+        if (choice.current && cell?.provenance === "user" && !cell.stale) cancel();
+        else void save(choice.input);
     };
     const onKeyDown = (event: React.KeyboardEvent) => {
         if (isImeKeyEvent(event.nativeEvent)) return;
         if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            onCancel();
+            cancel();
         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const step = event.key === "ArrowDown" ? 1 : -1;
@@ -280,7 +297,7 @@ function ChoiceEditor({ column, cell, onSave, onCancel, inline }: EditorProps): 
         } else if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             const choice = flat[active];
-            if (choice) void pick(choice);
+            if (choice) pick(choice);
         }
     };
 
@@ -292,6 +309,7 @@ function ChoiceEditor({ column, cell, onSave, onCancel, inline }: EditorProps): 
             role="listbox"
             tabIndex={-1}
             aria-label={`Answer for ${column.header}`}
+            aria-disabled={!!props.disabledReason}
             aria-activedescendant={flat[active] ? `rt-choice-${active}` : undefined}
             aria-busy={saving}
             onKeyDown={onKeyDown}
@@ -311,7 +329,7 @@ function ChoiceEditor({ column, cell, onSave, onCancel, inline }: EditorProps): 
                                 aria-selected={choice.current}
                                 className={`rt-cell-choice${at === active ? " rt-active" : ""}${choice.muted ? " rt-cell-choice-muted" : ""}`}
                                 onMouseEnter={() => setActive(at)}
-                                onClick={() => void pick(choice)}
+                                onClick={() => pick(choice)}
                             >
                                 <span className="rt-cell-choice-label">{choice.label}</span>
                                 {choice.current ? <Icon icon={TickIcon} size={11} className="rt-cell-choice-tick" /> : null}

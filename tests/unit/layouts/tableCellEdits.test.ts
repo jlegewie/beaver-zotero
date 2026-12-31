@@ -68,6 +68,42 @@ function edit(spec: TableSpec, ...edits: TableCellEdit[]): TableSpec {
 const cells = (spec: TableSpec, selection: Parameters<typeof cellsToFill>[1] = {}) =>
     cellsToFill(spec, selection).map(([row, column]) => `${row}/${column}`);
 
+describe('manual columns', () => {
+    it('keeps user values current as descriptions, categories and documents change', () => {
+        const spec = table();
+        spec.columns[2].role = 'manual';
+        delete spec.rows[0].cells.design;
+        const target = { row: 'r1', column: 'design' };
+        const entered = edit(spec, { ...target, op: 'answer', value: { kind: 'select', label: 'RCT' } });
+        const changed = applyMutations(entered, [
+            { op: 'update_column', column: 'design', description: 'Personal classification', options: [
+                { label: 'Trial', previous_label: 'RCT', description: 'Clinical trial' }, { label: 'Other' },
+            ] },
+            { op: 'update_row', row: 'r1', documents: ['u-NEW00001'] },
+        ]);
+        if (!changed.ok) throw new Error(changed.error.message);
+        const row = changed.spec.rows[0];
+        expect(row.cells.design).toMatchObject({ provenance: 'user', value: { label: 'Trial' } });
+        expect(isStale(row, row.cells.design)).toBe(false);
+        expect(isStale(row, row.cells.sample)).toBe(true);
+        expect(cellEditMutations(changed.spec, { ...target, op: 'not_reported' }).ok).toBe(false);
+        const cleared = edit(changed.spec, { ...target, op: 'clear' });
+        expect(cleared.rows[0].cells.design).toBeUndefined();
+        expect(cells(cleared)).not.toContain('r1/design');
+    });
+
+    it('skips a late fill even if a new manual column has the same id and question', () => {
+        const spec = table();
+        spec.columns[1].role = 'manual';
+        delete spec.rows[0].cells.sample;
+        const write = { row: 'r1', column: 'sample', cell: beavers, revision: 0 };
+        const result = applyMutations(spec, [{ op: 'set_cells', cells: [write] }]);
+        if (!result.ok) throw new Error(result.error.message);
+        expect(result.skipped).toEqual([{ row: 'r1', column: 'sample', reason: 'column_changed' }]);
+        expect(result.spec.rows[0].cells.sample).toBeUndefined();
+    });
+});
+
 describe('the user edits a value', () => {
     it('makes it the user’s, with the note, keeping Beaver’s answer it replaced', () => {
         const spec = edit(table(), { op: 'answer', row: 'r1', column: 'sample', value: { kind: 'text', text: ' 1,980 girls ' }, note: 'Attrition' });

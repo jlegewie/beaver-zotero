@@ -53,8 +53,8 @@ export function tableChangeLines(changes: readonly TableChange[]): TableChangeLi
                 const what = change.fields.length ? change.fields.join(", ") : "no change";
                 const effects = [
                     change.stale ? `${plural(change.stale, "answer")} out of date` : null,
-                    change.relabelled ? `${plural(change.relabelled, "answer")} relabelled` : null,
-                    change.cleared ? `${plural(change.cleared, "answer")} cleared${yours(change.cleared, change.user_cleared)}` : null,
+                    change.relabelled ? `${plural(change.relabelled, "value")} relabelled` : null,
+                    change.cleared ? `${plural(change.cleared, "value")} cleared${yours(change.cleared, change.user_cleared)}` : null,
                 ].filter(Boolean);
                 lines.push({
                     tone: "change",
@@ -65,7 +65,7 @@ export function tableChangeLines(changes: readonly TableChange[]): TableChangeLi
             case "remove_column": {
                 lines.push({
                     tone: "remove",
-                    text: `Removed column ${quoted(change.header)}${change.cleared ? ` · ${plural(change.cleared, "answer")}${yours(change.cleared, change.user_cleared)}` : ""}`,
+                    text: `Removed column ${quoted(change.header)}${change.cleared ? ` · ${plural(change.cleared, "value")}${yours(change.cleared, change.user_cleared)}` : ""}`,
                 });
                 break;
             }

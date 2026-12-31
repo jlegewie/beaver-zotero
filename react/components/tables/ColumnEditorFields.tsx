@@ -256,6 +256,7 @@ export function ColumnFields({
     refs?: Partial<ColumnFieldRefs>;
     onUpdate: (patch: Partial<Omit<DraftColumn, 'key'>>) => void;
 }): React.ReactElement {
+    const manual = column.role === 'manual';
     const type = columnTypeOf(column.type);
     const typeItems: MenuItem[] = COLUMN_TYPES.map((entry) => ({
         label: entry.label,
@@ -269,7 +270,7 @@ export function ColumnFields({
                 ref={refs?.header}
                 className="table-card-field font-medium"
                 value={column.header}
-                placeholder="e.g. Sample size"
+                placeholder={manual ? 'e.g. Priority' : 'e.g. Sample size'}
                 aria-label={`${label} name`}
                 disabled={disabled}
                 onKeyDown={keepEnter}
@@ -327,14 +328,14 @@ export function ColumnFields({
                 </>
             )}
             <label className="table-card-label">
-                <span>Question</span>
+                <span>{manual ? 'Description (optional)' : 'Question'}</span>
                 <AutoGrowTextarea
                     bare
                     ref={refs?.question}
                     className="table-card-field text-sm"
                     value={column.description}
-                    placeholder="The question asked of every item"
-                    aria-label={`${label} question`}
+                    placeholder={manual ? 'What goes in this column?' : 'The question asked of every item'}
+                    aria-label={`${label} ${manual ? 'description' : 'question'}`}
                     disabled={disabled}
                     onChange={(e) => onUpdate({ description: e.target.value })}
                 />

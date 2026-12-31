@@ -35,6 +35,7 @@ import {
     normalizeSelectLabel,
     isExtractionColumn,
     isFillableColumn,
+    isManualColumn,
     isStale,
     isTitleAbstractOnly,
     needsReview,
@@ -1140,7 +1141,7 @@ function updateColumn(
     // selects a user cell. A header, colour, re-spelling, rename or removed
     // option is not a new question; `keep` and `refill` override the rule.
     const stale = refill || (questionChanged && mutation.existing_answers !== "keep");
-    if (stale) {
+    if (stale && !isManualColumn(column)) {
         for (const row of draft.spec.rows) {
             const cell = row.cells[column.id];
             if (!cell) continue;
@@ -1551,8 +1552,8 @@ function setCells(
             continue;
         }
         if (
-            write.revision != null &&
-            write.revision !== (column.revision ?? 0)
+            (isManualColumn(column) && write.cell?.provenance !== "user") ||
+            (write.revision != null && write.revision !== (column.revision ?? 0))
         ) {
             draft.skipped.push({
                 row: write.row,
@@ -1659,7 +1660,7 @@ function restoreCell(draft: Draft, mutation: RestoreCellMutation): Failure | und
     if (!cell || cell.provenance !== "user") return undefined;
     const row = writableRow(draft, mutation.row)!;
     const replaced = cell.replaced;
-    if (replaced && fitsColumn(column, replaced)) {
+    if (!isManualColumn(column) && replaced && fitsColumn(column, replaced)) {
         const restored = { ...replaced } as Cell;
         if (restored.value?.kind === "select") {
             const option = optionFor(column.options, restored.value.label)!;
@@ -1860,7 +1861,7 @@ export function summarize(spec: TableSpec): TableSummary {
             if (needsReview(column, cell)) detail.needs_review += 1;
             if (cell.outcome === "answered" && isTitleAbstractOnly(cell))
                 detail.title_abstract_only += 1;
-            if (cell.provenance === "user") summary.user_edits += 1;
+            if (cell.provenance === "user" && !isManualColumn(column)) summary.user_edits += 1;
             const value = cell.value;
             if (!value || !detail.distribution) continue;
             if (value.kind === "select") {

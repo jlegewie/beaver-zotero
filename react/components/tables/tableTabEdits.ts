@@ -5,7 +5,7 @@
  * sentences its confirmation and Undo toast show. No Zotero, no I/O.
  */
 
-import type { Cell, Column, LibraryScope, TableSpec } from '@beaver/agent-core/layouts/table';
+import { isManualColumn, type Cell, type Column, type LibraryScope, type TableSpec } from '@beaver/agent-core/layouts/table';
 import type { TableCardLibraryScope } from '@beaver/agent-core/protocol/tableCardProtocol';
 import { applyEdit, type TableUserColumnUpdate, type TableUserEdit } from '@beaver/agent-core/layouts/tableEdit';
 import type { TableChange, TableEditColumnType } from '@beaver/agent-core/protocol/tableEditProtocol';
@@ -42,6 +42,7 @@ export function columnEditorDraft(column: Column): ColumnEditorDraft {
     return {
         column: {
             key: column.id,
+            ...(isManualColumn(column) ? { role: 'manual' } : {}),
             header: column.header,
             type: columnTypeOf(column.type).value,
             description: column.description ?? '',
@@ -149,8 +150,8 @@ export function rowsOnlyFrom(spec: TableSpec, sourceId: string): string[] {
         .map((row) => row.id);
 }
 
-function plural(count: number, noun: string): string {
-    return `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`;
+function plural(count: number, noun: string, pluralForm = noun + 's'): string {
+    return `${count.toLocaleString('en-US')} ${count === 1 ? noun : pluralForm}`;
 }
 
 function quoted(text: string): string {
@@ -178,11 +179,14 @@ export interface EditConfirmation {
  */
 export function columnEditConfirmation(column: Column, update: TableUserColumnUpdate, change: TableChange | undefined): EditConfirmation | null {
     if (change?.op !== 'update_column' || !change.cleared) return null;
+    const manual = isManualColumn(column);
     const counts = `${plural(change.cleared, 'answer')}${yours(change.cleared, change.user_cleared)}`;
     if (update.type && update.type !== column.type) {
         return {
             title: `Change ${quoted(column.header)} to ${columnTypeOf(update.type).label}?`,
-            text: `Changing the type clears the column's ${counts}. The column is filled again on the next Fill.`,
+            text: manual
+                ? `Changing the type clears ${plural(change.cleared, 'entry', 'entries')}. Fill can’t restore manual entries.`
+                : `Changing the type clears the column's ${counts}. The column is filled again on the next Fill.`,
             confirmLabel: 'Change type',
         };
     }
@@ -191,7 +195,9 @@ export function columnEditConfirmation(column: Column, update: TableUserColumnUp
     const names = removed.map(quoted).join(', ');
     return {
         title: removed.length === 1 ? `Remove the option ${names}?` : 'Remove these options?',
-        text: `${plural(change.cleared, 'answer')} ${change.cleared === 1 ? 'holds' : 'hold'} ${removed.length === 1 ? 'it' : 'them'}${yours(change.cleared, change.user_cleared)}. Removing ${removed.length === 1 ? 'it' : 'them'} clears ${change.cleared === 1 ? 'that answer' : 'those answers'}.`,
+        text: manual
+            ? `Removing ${removed.length === 1 ? 'this option' : 'these options'} clears ${plural(change.cleared, 'entry', 'entries')}. Fill can’t restore manual entries.`
+            : `${plural(change.cleared, 'answer')} ${change.cleared === 1 ? 'holds' : 'hold'} ${removed.length === 1 ? 'it' : 'them'}${yours(change.cleared, change.user_cleared)}. Removing ${removed.length === 1 ? 'it' : 'them'} clears ${change.cleared === 1 ? 'that answer' : 'those answers'}.`,
         confirmLabel: removed.length === 1 ? 'Remove option' : 'Remove options',
     };
 }
@@ -215,14 +221,18 @@ export function removalConfirmation(
     userCells: number,
 ): EditConfirmation | null {
     if (!userCells) return null;
-    const answers = `${plural(userCells, 'answer')} you edited`;
+    const warning = `This removes ${plural(userCells, 'cell')} you edited.`;
     switch (what) {
         case 'column':
-            return { title: `Remove column ${quoted(label)}?`, text: `It holds ${answers}. They are removed with the column.`, confirmLabel: 'Remove column' };
+            return { title: `Remove column ${quoted(label)}?`, text: warning, confirmLabel: 'Remove column' };
         case 'rows':
-            return { title: `Remove ${label} from the table?`, text: `They hold ${answers}. They are removed with the rows.`, confirmLabel: 'Remove' };
+            return { title: `Remove ${label} from the table?`, text: warning, confirmLabel: 'Remove' };
         case 'source':
-            return { title: `Remove ${label}?`, text: `The rows only it added hold ${answers}. They are removed with the rows.`, confirmLabel: 'Remove source' };
+            return {
+                title: `Remove ${label}?`,
+                text: `Rows added only by this source will also be removed, including ${plural(userCells, 'cell')} you edited.`,
+                confirmLabel: 'Remove source',
+            };
     }
 }
 

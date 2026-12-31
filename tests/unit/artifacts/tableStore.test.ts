@@ -1207,6 +1207,29 @@ describe('applyTableEdit', () => {
 
 
 describe("the tab's structural edits", () => {
+    it('restores a manual entry on Undo after a clear or type change in the same session', async () => {
+        const session = 's1';
+        const target = { row: 'r1', column: 'priority' };
+        const entry = { kind: 'boolean', value: false } as const;
+        const added = await applyUserEdit(ref, {
+            add_columns: [{ header: 'Priority', role: 'manual', type: 'boolean' }],
+        }, { session, seal: false });
+        expect(added.ok && added.spec.columns.at(-1)).toMatchObject({ role: 'manual', id: 'priority' });
+        await applyUserCellEdit(ref, [{ op: 'answer', ...target, value: entry }], { session });
+        for (const action of ['clear', 'type']) {
+            const result = action === 'clear'
+                ? await applyUserCellEdit(ref, [{ ...target, op: 'clear' }], { session, seal: true })
+                : await applyUserEdit(ref, { update_columns: [{ id: 'priority', type: 'text' }] }, { session, seal: true });
+            if (!result.ok) throw new Error(result.message);
+            expect(result.spec.rows[0].cells.priority).toBeUndefined();
+            const restored = await undoTableEdit(ref, { version: result.version, sha256: result.sha256 }, { actor: 'user' });
+            expect(restored.ok).toBe(true);
+            const { spec } = await readTable(ref);
+            expect(spec.columns.at(-1)).toMatchObject({ type: 'boolean', role: 'manual' });
+            expect(spec.rows[0].cells.priority).toMatchObject({ provenance: 'user', value: entry });
+        }
+    });
+
     it('collapse into the session, seal a removal, and resolve added papers before the write', async () => {
         const first = await applyUserEdit(ref, { title: 'Renamed' }, { seal: false, session: 's1' });
         expect(first).toMatchObject({ ok: true, committed: true, version: 2, changes: [{ op: 'title', title: 'Renamed' }] });
@@ -2765,6 +2788,15 @@ describe('the edit operations', () => {
     const meta = { actor: 'agent', run_id: 'run-edit', thread_id: 'thread-edit', change: 'Edited table' };
     const edit = (operations: unknown, operation_id = 'edit-1') =>
         handleArtifactRequest({ event: 'artifact_request', request_id: `r-${operation_id}`, op: 'apply_edit', key: `u-${KEY}`, operations, meta, operation_id });
+
+    it('rejects agent edits that target a manual column under the lock', async () => {
+        const column = { header: 'Priority', role: 'manual', type: 'text' };
+        expect(await edit({ add_columns: [column] })).toMatchObject({ ok: false, error_code: 'invalid_edit' });
+        await applyUserEdit(ref, { add_columns: [column] }, { seal: false });
+        expect(await edit({ title: 'Never', remove_columns: ['priority'] })).toMatchObject({ ok: false, error_code: 'invalid_edit' });
+        expect(await edit({ update_columns: [{ id: 'priority', header: 'Never' }] })).toMatchObject({ ok: false, error_code: 'invalid_edit' });
+        expect((await readTable(ref)).spec.title).toBe('Demo table');
+    });
 
     it('apply one edit as one sealed version and answer the change list and pending work', async () => {
         const response = await edit({ title: 'Renamed', add_columns: [{ header: 'Country', type: 'text', description: 'Where?' }] });

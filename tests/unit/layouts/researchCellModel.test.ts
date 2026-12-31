@@ -86,7 +86,7 @@ describe('cell tags', () => {
         expect(tagDefinition({ kind: 'edited' }, { outcome: 'answered', provenance: 'user' } as Cell)).toBe('You edited this answer. Fills never change it.');
         expect(tagDefinition({ kind: 'stale', reason: 'question' }, modelAnswer())).toMatch(/^The question changed/);
         expect(tagDefinition({ kind: 'stale', reason: 'document' }, modelAnswer())).toMatch(/document changed/);
-        expect(tagDefinition({ kind: 'stale', reason: 'question' }, { outcome: 'answered', provenance: 'user' } as Cell)).toBe('The question changed after your edit.');
+        expect(tagDefinition({ kind: 'stale', reason: 'question' }, { outcome: 'answered', provenance: 'user' } as Cell)).toBe('The column changed after your edit.');
     });
 
     it('uses only matching stored labels when the host has none', () => {

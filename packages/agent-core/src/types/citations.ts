@@ -163,6 +163,7 @@ export interface TableCitation {
     row_label?: string;
     /** The cited column's header; absent for a row citation. */
     column_header?: string;
+    column_role?: "manual";
     /** The cell's answer as text ("Not reported" for that outcome), shortened. */
     value?: string;
     /** Who wrote the cell. */

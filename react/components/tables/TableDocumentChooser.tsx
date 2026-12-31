@@ -60,12 +60,14 @@ export async function rowDocumentChoices(row: Row): Promise<RowDocumentChoice[]>
  */
 export function TableDocumentChooser({
     row,
+    hasQuestions,
     saving,
     error,
     onCancel,
     onChoose,
 }: {
     row: Row;
+    hasQuestions: boolean;
     saving: boolean;
     error?: string | null;
     onCancel(): void;
@@ -141,9 +143,11 @@ export function TableDocumentChooser({
                             ))}
                         </div>
                     )}
-                    <div className="rt-hint">
-                        Beaver’s answers in this row become out of date until you refill the row. Your own answers stay.
-                    </div>
+                    {hasQuestions && (
+                        <div className="rt-hint">
+                            Beaver’s answers in this row become out of date until you refill the row. Your own answers stay.
+                        </div>
+                    )}
                     {error ? (
                         <div className="rt-dialog-error" role="alert">
                             {error}
