@@ -6,7 +6,7 @@ import { addFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { compareVersions, isBetaVersion } from '../../src/utils/compareVersions';
 import { canOpenCheckWindow } from '../../src/services/pdfRecovery/checkWindow';
-import { getVersionUpdateMessageConfig } from '../constants/versionUpdateMessages';
+import { getVersionUpdateMessageConfig, type VersionUpdateMessageConfig } from '../constants/versionUpdateMessages';
 import { versionUpdatePopupMessage } from '../utils/versionUpdatePopup';
 import { deferFeatureTips } from '../utils/featureTipPrefs';
 
@@ -33,13 +33,19 @@ export const useUpgradeHandler = () => {
         // Sort descending to find the most recent version
         const sorted = [...pendingVersions].sort((a, b) => compareVersions(b, a));
 
+        const lacksLibraryAccess = (c: VersionUpdateMessageConfig) =>
+            c.primaryAction?.type === 'library-settings' && !canOpenCheckWindow();
+
         // Resolve configs and split by display mode
         const configs = sorted
             .map(v => getVersionUpdateMessageConfig(v))
             .filter((c): c is NonNullable<typeof c> => !!c)
             // A beta's note asks for help with what only betas offer.
             .filter(c => !isBetaVersion(c.version) || isBetaVersion(Zotero.Beaver.pluginVersion))
-            .filter(c => c.primaryAction?.type !== 'library-settings' || canOpenCheckWindow())
+            // Where Zotero can't sign in to a library, skip a beta's note. A release's
+            // note covers more, so keep it with the default button (Open Beaver).
+            .filter(c => !isBetaVersion(c.version) || !lacksLibraryAccess(c))
+            .map(c => lacksLibraryAccess(c) ? { ...c, primaryAction: undefined } : c)
             .filter(c => !processedVersionsRef.current.has(c.version));
 
         const latestFloating = configs.find(c => !c.inPanel);

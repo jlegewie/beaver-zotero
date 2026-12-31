@@ -33,8 +33,9 @@ export type VersionUpdateAction =
     | { type: 'open-beaver'; label: string }
     | { type: 'quick-prompt'; label: string }
     | { type: 'open-url'; label: string; url: string }
-    /** Open the University Library settings. Its note is skipped where Zotero
-     *  can't sign in to a library (`react/hooks/useUpgradeHandler.ts`). */
+    /** Open the University Library settings. Where Zotero can't sign in to a
+     *  library, a beta's note is skipped and a release's note opens Beaver
+     *  instead (`react/hooks/useUpgradeHandler.ts`). */
     | { type: 'library-settings'; label: string }
     /** Open Beaver with an action's /command in the chat input, bound to the
      *  current selection like the home launcher. `requiresPlusTools`: the
@@ -792,26 +793,28 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.34.0" target='_blank'>Full changelog</a>`,
     },
     {
-        version: "0.35.0-beta.1",
-        title: "Get paywalled PDFs through your university library",
-        subtitle: "Connect your library to access paywalled PDFs with Beaver and attach them to your Zotero items.",
+        version: "0.35.0-beta.2",
+        title: "Access 70 million open access PDFs. Plus your university library",
+        text: "Beaver finds the PDF and attaches it to your Zotero item. If there is no free copy, it can now use your university library's subscriptions.",
         featureList: [
             {
-                title: "Add PDFs to papers you already have",
-                description: "Select papers in Zotero, right-click and choose “Find Missing PDFs with Beaver…”.",
+                title: "70 million open access PDFs",
+                description: "Beaver provides access to over 70 million open access PDFs.",
             },
             {
-                title: "Get PDFs for papers you import from chat",
-                description: "When there is no free PDF, Beaver can get it through your university library.",
+                title: "Paywalled PDFs through your library",
+                // badge: "New",
+                description: "Connect your university library, and Beaver can use its subscriptions to download PDFs. Requires Zotero 9 or later.",
             },
             {
-                title: "Help us test it",
-                badge: "Experimental",
-                description: "Help us test this feature with many libraries. Once connected, click “Test and send report”.",
+                title: "Find missing PDFs in Zotero",
+                // badge: "New",
+                description: "Select papers, right-click and choose “Find Missing PDFs with Beaver…”.",
             },
         ],
         inPanel: false,
         primaryAction: { type: 'library-settings', label: 'Connect your library' },
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.35.0-beta.2" target='_blank'>Full changelog</a>`,
     },
 ];
 
