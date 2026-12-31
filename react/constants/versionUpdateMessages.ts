@@ -793,20 +793,21 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
     },
     {
         version: "0.35.0-beta.1",
-        title: "Get PDFs through your university library",
-        subtitle: "This feature is experimental. We could only test it with a few libraries, so please try it with yours and send us a report.",
+        title: "Get paywalled PDFs through your university library",
+        subtitle: "Connect your library to access paywalled PDFs with Beaver and attach them to your Zotero items.",
         featureList: [
             {
-                title: "Connect your library",
-                description: "Find your university in settings and sign in. Beaver doesn't read or save your password.",
+                title: "Add PDFs to papers you already have",
+                description: "Select papers in Zotero, right-click and choose “Find Missing PDFs with Beaver…”.",
             },
             {
-                title: "Get missing PDFs",
-                description: "When Beaver can't find a free PDF, it checks what your library subscribes to.",
+                title: "Get PDFs for papers you import from chat",
+                description: "When there is no free PDF, Beaver can get it through your university library.",
             },
             {
-                title: "Help us test",
-                description: "Once connected, click “Test and send report”. If you can't connect, click “Send report”. Failed attempts help just as much.",
+                title: "Help us test it",
+                badge: "Experimental",
+                description: "Help us test this feature with many libraries. Once connected, click “Test and send report”.",
             },
         ],
         inPanel: false,
