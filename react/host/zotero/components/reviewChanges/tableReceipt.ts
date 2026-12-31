@@ -34,6 +34,8 @@ export type TableReceiptLive =
           questions: number;
           /** Rows with an answer and no failure. */
           readRows: number;
+          /** User entries can be exported even before Beaver reads any rows. */
+          hasEntries: boolean;
           /** Rows whose last fill could not read them. */
           failedRows: number;
           /** Rows the table's own Fill button counts; zero when nothing asks to be filled. */
@@ -133,8 +135,7 @@ function receiptModel({ record, created, live, job, undoAvailable }: TableReceip
         return { ...base, condition: withTitle(line.status), warning: line.failed, stop: true, export: false };
     }
 
-    // An unread table would export only the list of its items.
-    const settled = { ...base, export: available.readRows > 0 };
+    const settled = { ...base, export: available.readRows > 0 || available.hasEntries };
     const undo =
         undoAvailable
         && !created

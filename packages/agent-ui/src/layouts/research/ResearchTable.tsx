@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isColumnSortable, toPlainText, type Column, type Row, type TableSort, type TableSpec } from "@beaver/agent-core/layouts/table";
+import { isColumnSortable, isFillableColumn, isManualColumn, isUserWritableColumn, toPlainText, type Column, type Row, type TableSort, type TableSpec } from "@beaver/agent-core/layouts/table";
 import { cellsToFill } from "@beaver/agent-core/layouts/tableFill";
 import { addColumnBlockedReason } from "@beaver/agent-core/layouts/tableMutations";
 import type { TableFillCells } from "@beaver/agent-core/protocol/tableFillProtocol";
@@ -350,7 +350,7 @@ export function ResearchTable({
     selectionActions,
     rowMenuItems,
     cellEditing,
-    fill,
+    fill: fillActions,
     filling,
     focus,
     reveal,
@@ -363,6 +363,7 @@ export function ResearchTable({
     className,
 }: ResearchTableProps): React.ReactElement {
     const columns = useMemo(() => researchColumns(table), [table]);
+    const fill = table.columns.some(isFillableColumn) ? fillActions : undefined;
     // The paper and the year are system columns, which the shared view state
     // hides by default; this table always draws them.
     const alwaysShown = useMemo(
@@ -391,9 +392,16 @@ export function ResearchTable({
         },
         [onColumnWidthsChange],
     );
-    const [panel, setPanel] = useState<Panel | null>(null);
+    const [panel, showPanel] = useState<Panel | null>(null);
     const [sourcesOpen, setSourcesOpen] = useState(false);
     const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
+    const retainEditorFocus = useRef<(sameCell?: boolean) => boolean>(null);
+    const setPanel = useCallback((next: React.SetStateAction<Panel | null>) => {
+        if (retainEditorFocus.current?.()) return false;
+        setEditingCell(null);
+        showPanel(next);
+        return true;
+    }, []);
     const editDisabled = editing?.disabledReason;
     // Both Add column controls: the edit's own reason, else the table's limits.
     const addColumnDisabled = editDisabled ?? addColumnBlockedReason(table);
@@ -431,7 +439,7 @@ export function ResearchTable({
         : undefined;
     const selectedPaper = !!selected && !!columns.paper && selected.columnId === columns.paper.id;
     useEffect(() => {
-        if (panel?.kind === "cell" && (!selectedRow || (!selectedColumn && !selectedPaper))) setPanel(null);
+        if (panel?.kind === "cell" && (!selectedRow || (!selectedColumn && !selectedPaper))) showPanel(null);
     }, [panel, selectedRow, selectedColumn, selectedPaper]);
     // The rail and Paper column are pinned only while the grid leaves at least
     // as much room beside them for answers; a narrow grid (a small window, the
@@ -495,26 +503,29 @@ export function ResearchTable({
             (!editingRow ||
                 !editingColumn ||
                 !cellEditing ||
-                cellEditing.disabledReason ||
                 (editingInInspector && !inspectorShowsEditingCell))
         )
             setEditingCell(null);
     }, [editingCell, editingRow, editingColumn, cellEditing, editingInInspector, inspectorShowsEditingCell]);
     const openEditor = useCallback((address: CellAddress, surface: EditingCell["surface"] = "grid") => {
+        const same = editingCell?.surface === surface && editingCell.rowId === address.rowId && editingCell.columnId === address.columnId;
+        if (retainEditorFocus.current?.(same)) return;
         setEditingCell({ ...address, surface });
         activityRef.current?.();
-    }, []);
+    }, [editingCell]);
     const cellEditor =
         editingCell && editingRow && editingColumn && cellEditing ? (
             <CellEditor
                 key={`${editingCell.surface}/${editingCell.rowId}/${editingCell.columnId}`}
                 inline={editingInInspector}
+                retainFocus={retainEditorFocus}
+                disabledReason={cellEditing.disabledReason}
                 column={editingColumn}
                 cell={editingRow.cells[editingColumn.id]}
                 onCancel={() => setEditingCell(null)}
                 onSave={async (input) => {
                     const refused = await cellEditing.onEdit(editingRow, editingColumn, input);
-                    if (!refused) setEditingCell(null);
+                    if (!refused) setEditingCell((current) => (current === editingCell ? null : current));
                     return refused;
                 }}
             />
@@ -530,6 +541,8 @@ export function ResearchTable({
         const frame = win.requestAnimationFrame(() => {
             const index = viewRows.current.findIndex((row) => row.id === editingCell.rowId);
             scrollRowIntoView(scroller, editingCell.rowId, index >= 0 ? index : undefined);
+            // The editor can extend below the last row.
+            scroller.querySelector<HTMLElement>(".rt-cell-editor-layer")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
         });
         return () => win.cancelAnimationFrame(frame);
         // Only when the editor opens on a cell, not on every view change.
@@ -545,9 +558,9 @@ export function ResearchTable({
     const fills = useMemo(() => rowFills(filling), [filling]);
 
     const onSelectCell = useCallback((address: CellAddress) => {
-        setPanel({ kind: "cell", address });
+        if (!setPanel({ kind: "cell", address })) return;
         activityRef.current?.();
-    }, []);
+    }, [setPanel]);
 
     const rowMenu = useCallback(
         (row: Row): MenuItem[] => {
@@ -642,7 +655,7 @@ export function ResearchTable({
             const disabled = !!editing?.disabledReason;
             if (editing?.onEditColumn)
                 items.push({ label: "Edit column…", icon: EditIcon, disabled, onClick: () => editing.onEditColumn!(column) });
-            if (fill) {
+            if (fill && isFillableColumn(column)) {
                 const cells = fillable.get(column.id) ?? 0;
                 items.push({
                     label: cells ? `Fill this column (${cells.toLocaleString("en-US")})` : "Fill this column",
@@ -714,7 +727,7 @@ export function ResearchTable({
     const stepRow = (delta: number) => {
         const next = state.rows[rowIndex + delta];
         if (!next || panel?.kind !== "cell") return;
-        setPanel({ kind: "cell", address: { rowId: next.id, columnId: panel.address.columnId } });
+        if (!setPanel({ kind: "cell", address: { rowId: next.id, columnId: panel.address.columnId } })) return;
         scrollRowIntoView(scrollRef.current, next.id, rowIndex + delta);
     };
 
@@ -730,6 +743,12 @@ export function ResearchTable({
         // table) waits for the table that has it.
         const row = table.rows.find((candidate) => candidate.id === focus.rowId);
         if (!row || (focus.columnId && !table.columns.some((column) => column.id === focus.columnId))) return;
+        // Treat a citation like a cell click. Refuse it before revealing
+        // anything, so it cannot disturb the view around a draft.
+        if (retainEditorFocus.current?.()) {
+            lastFocus.current = focus.token;
+            return;
+        }
         const columnId = columns.questions.some((column) => column.id === focus.columnId) ? focus.columnId : undefined;
         const viewIndex = state.rows.findIndex((candidate) => candidate.id === row.id);
         const hidden = columnId !== undefined && state.hiddenColumns.has(columnId);
@@ -744,13 +763,13 @@ export function ResearchTable({
         }
         lastFocus.current = focus.token;
         // A row cited alone closes a cell inspector, which would show another cell.
-        if (columnId) setPanel({ kind: "cell", address: { rowId: row.id, columnId } });
-        else {
-            setPanel((current) => (current?.kind === "cell" ? null : current));
-            setAddedRows(new Set([row.id]));
-        }
+        const opened = columnId
+            ? setPanel({ kind: "cell", address: { rowId: row.id, columnId } })
+            : setPanel((current) => (current?.kind === "cell" ? null : current));
+        if (!opened) return;
+        if (!columnId) setAddedRows(new Set([row.id]));
         scrollRowIntoView(scrollRef.current, row.id, viewIndex >= 0 ? viewIndex : undefined);
-    }, [focus, table, state, columns.questions]);
+    }, [focus, table, state, columns.questions, setPanel]);
 
     // Rows the user just added: once the table has them, scroll to the first
     // in the view's order and highlight those shown. Rows the search or a
@@ -815,6 +834,7 @@ export function ResearchTable({
     // Change beside the document.
     const cellActions = cellEditing
         ? (row: Row, column: Column): CellActionControls => {
+              if (!isUserWritableColumn(column)) return {};
               const disabled = !!cellEditing.disabledReason;
               const title = cellEditing.disabledReason;
               const cell = row.cells[column.id];
@@ -834,7 +854,7 @@ export function ResearchTable({
                           <Icon icon={EditIcon} size={13} />
                       </button>
                   ),
-                  more: mine ? (
+                  more: mine && !isManualColumn(column) ? (
                       <button
                           type="button"
                           className="rt-inspector-link"
@@ -949,7 +969,7 @@ export function ResearchTable({
                 onAddColumn={columns.questions.length === 0 ? editing.onAddColumn : undefined}
                 addColumnDisabledReason={addColumnDisabled}
                 onAskBeaver={onAskBeaver}
-                canFill={!!fill}
+                canFill={!!fill || (!!fillActions && columns.questions.length === 0)}
                 itemCount={items}
             />
         ) : null;

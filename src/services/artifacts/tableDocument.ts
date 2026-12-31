@@ -58,6 +58,7 @@ import {
     rowActions,
     selectOption,
     sortRows,
+    isManualColumn,
     staleReason,
     stripCitationTags,
     summarizeCoverage,
@@ -223,11 +224,11 @@ function renderCellValue(
     const state = (text: string, className: string, title?: string): string =>
         `<span class="${className}"${title ? ` title="${escapeHtml(title)}"` : ''}>${escapeHtml(text)}</span>`;
     const states = [
-        stale ? state('Stale', 'bt-stale', STALE_REASON_TEXT[stale]) : '',
+        stale ? state('Stale', 'bt-stale', isManualColumn(column) ? 'The column changed after your edit.' : STALE_REASON_TEXT[stale]) : '',
         isTitleAbstractOnly(cell) ? state('From title and abstract', 'bt-ta') : '',
         cell.outcome === 'cleared'
             ? state('Cleared by you', 'bt-by-user')
-            : cell.provenance === 'user'
+            : cell.provenance === 'user' && !isManualColumn(column)
               ? state('Edited by you', 'bt-by-user')
               : '',
     ].filter(Boolean);
@@ -628,7 +629,7 @@ export function renderTableHtml(spec: TableSpec, options: TableHtmlOptions = {})
             // The question in full, then the categories' definitions.
             const hover = [column.description, categoriesText(column)].filter(Boolean).join('\n\n');
             const full = hover ? ` title="${escapeHtml(hover)}"` : '';
-            return `<span class="bt-c bt-h bt-${columnAlign(column)} bt-hk-${column.type}${column.id === anchor?.id ? ' bt-anchor' : ''}"${full}><span class="bt-h-label">${escapeHtml(column.header)}</span>${description}</span>`;
+            return `<span class="bt-c bt-h bt-${columnAlign(column)} bt-hk-${column.type}${column.id === anchor?.id ? ' bt-anchor' : ''}"${full}><span class="bt-h-label">${escapeHtml(column.header)}${isManualColumn(column) ? ' · Manual' : ''}</span>${description}</span>`;
         }),
         '</div>',
     ].join('');

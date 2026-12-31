@@ -151,7 +151,7 @@ export interface Column {
     type: ColumnType;
     /**
      * The column's question, rendered as a second line under the header.
-     * Changing it marks the column's cells stale.
+     * Changing it marks answers stale. In manual columns this is only a description.
      */
     description?: string;
     /** What this column is for in a workflow; absent ⇒ an ordinary column. */
@@ -1311,6 +1311,15 @@ export function isFillableColumn(column: Column): boolean {
         MODEL_COLUMN_TYPES.includes(column.type) &&
         (!column.role || column.role === "criterion")
     );
+}
+
+/** Manual entries use the same value types as answers, but never participate in Fill. */
+export function isManualColumn(column: Column): boolean {
+    return column.role === "manual" && !column.system && MODEL_COLUMN_TYPES.includes(column.type);
+}
+
+export function isUserWritableColumn(column: Column): boolean {
+    return isFillableColumn(column) || isManualColumn(column);
 }
 
 function decisionColumn(spec: TableSpec): Column | undefined {

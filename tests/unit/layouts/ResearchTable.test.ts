@@ -1307,7 +1307,8 @@ describe('editing cells and filling from rows and columns', () => {
         mount({ cellEditing: editing() });
         click(cell('r1', 'effect'));
         click(pencil()!);
-        click(expand(cell('r1', 'design'))!.querySelector('button[aria-label="Edit Design"]')!);
+        const button = expand(cell('r1', 'design'))!.querySelector('button[aria-label="Edit Design"]')!;
+        click(button);
         expect(container!.querySelectorAll('.rt-cell-editor')).toHaveLength(1);
         expect(inspector()?.querySelector('.rt-cell-editor') ?? null).toBeNull();
         expect(container!.querySelector('.rt-cell-editor-layer .rt-cell-editor')).not.toBeNull();
@@ -1359,6 +1360,218 @@ describe('editing cells and filling from rows and columns', () => {
         click(expand(paperCell('r1'))!.querySelector('button[aria-label="Row actions"]')!);
         click(menuItem('Choose document…')!);
         expect(cellEditing.onChooseDocument).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }));
+    });
+
+    it('keeps the editor inside the right edge when a blank manual cell is narrower than the editor', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
+        mount({ table: spec, cellEditing: editing() });
+        const corner = cell('r3', 'amount');
+        const scroller = container!.querySelector<HTMLElement>('.rt-scroll')!;
+        scroller.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 563);
+        corner.getBoundingClientRect = () => new DOMRect(705, 418, 253, 125);
+        click(corner);
+        const layer = container!.querySelector<HTMLElement>('.rt-cell-editor-layer')!;
+        expect(parseFloat(layer.style.left) + parseFloat(layer.style.width)).toBeLessThanOrEqual(1000);
+        expect(parseFloat(layer.style.width)).toBeGreaterThanOrEqual(253);
+        key(editor()!, { key: 'Escape' });
+    });
+
+    it('switches untouched manual editors with Enter and Space, including a choice list', () => {
+        const spec = table();
+        for (const column of spec.columns) if (['amount', 'design'].includes(column.id)) column.role = 'manual';
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        key(cell('r1', 'amount'), { key: 'Enter' });
+        const first = editor()!.querySelector('textarea')!;
+        cell('r1', 'amount').focus();
+        key(cell('r1', 'amount'), { key: 'Enter' });
+        expect(document.activeElement).toBe(first);
+        type(first, 'Temporary');
+        type(first, '');
+        key(cell('r3', 'design'), { key: ' ' });
+        expect(editor()!.getAttribute('role')).toBe('listbox');
+        key(cell('r2', 'amount'), { key: 'Enter' });
+        const next = editor()!.querySelector('textarea')!;
+        expect(next).not.toBe(first);
+        expect(document.activeElement).toBe(next);
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+    });
+
+    it('returns to a draft on another cell click and protects the pending save even from Escape', async () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
+        let finish!: (result: string | null) => void;
+        const save = vi.fn(() => new Promise<string | null>((resolve) => { finish = resolve; }));
+        mount({ table: spec, cellEditing: editing(save) });
+        click(cell('r1', 'amount'));
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'First note');
+        const next = cell('r2', 'amount');
+        act(() => { next.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+        next.focus();
+        click(next);
+        expect(document.activeElement).toBe(field);
+        expect(field.value).toBe('First note');
+        key(field, { key: 'Enter', ctrlKey: true });
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), expect.anything(), expect.anything());
+        key(editor()!, { key: 'Escape' });
+        click(cell('r1', 'amount'));
+        key(next, { key: 'Enter' });
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        expect(save).toHaveBeenCalledTimes(1);
+        await act(async () => finish(null));
+        expect(editor()).toBeNull();
+        key(next, { key: 'Enter' });
+        expect(editor()?.querySelector('textarea')?.value).toBe('');
+    });
+
+    it('protects a note-only inspector edit from row navigation, close and grid activation until Cancel', () => {
+        mount({ cellEditing: editing() });
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        const note = editor()!.querySelector('input')!;
+        type(note, 'Check this number');
+        click(inspector()!.querySelector('button[aria-label="Next row"]')!);
+        click(inspector()!.querySelector('button[aria-label="Close details"]')!);
+        click(cell('r2', 'effect'));
+        expect(inspector()?.getAttribute('data-row-id')).toBe('r1');
+        expect(editor()?.querySelector('input')?.value).toBe('Check this number');
+        expect(document.activeElement).toBe(note);
+        key(note, { key: 'Escape' });
+        click(cell('r2', 'effect'));
+        expect(inspector()?.getAttribute('data-row-id')).toBe('r2');
+    });
+
+    it('leaves the view untouched when a citation requests a hidden column during a draft', () => {
+        const cellEditing = editing();
+        const spec = table();
+        mount({ table: spec, cellEditing });
+        click(container!.querySelector('button[aria-label="Column menu: Design"]')!);
+        click(menuEntry('Hide column')!);
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'Keep this draft');
+        const focus = { rowId: 'r2', columnId: 'design', token: 1 };
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing, focus })));
+        expect(cell('r2', 'design')).toBeNull();
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        key(field, { key: 'Escape' });
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing, focus: { ...focus, token: 2 } })));
+        expect(inspector()?.getAttribute('data-column-id')).toBe('design');
+    });
+
+    it('tracks external changes in an untouched editor without trapping navigation', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'amount'));
+        const next = structuredClone(spec);
+        next.rows[0].cells.amount = { outcome: 'answered', provenance: 'user', value: { kind: 'text', text: 'Another window' } };
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        expect(editor()?.querySelector('textarea')?.value).toBe('Another window');
+        key(cell('r2', 'amount'), { key: 'Enter' });
+        expect(editor()?.querySelector('textarea')?.value).toBe('');
+    });
+
+    it('keeps an inspector draft through a fill and a change from an unanswered to an answered cell', async () => {
+        const spec = table();
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r3', 'effect'));
+        click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'My draft');
+        const blocked = { ...cellEditing, disabledReason: 'Fill in progress' };
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing: blocked })));
+        expect(editor()?.textContent).toContain('Fill in progress');
+        key(field, { key: 'Enter', metaKey: true });
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+        const next = structuredClone(spec);
+        next.rows[2].cells.effect = spec.rows[0].cells.effect;
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        expect(field.value).toBe('My draft');
+        expect(inspector()?.querySelector('.rt-inspector-reasoning')).not.toBeNull();
+        key(field, { key: 'Enter', metaKey: true });
+        await flush();
+        expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'r3' }), expect.anything(),
+            expect.objectContaining({ value: { kind: 'text', text: 'My draft' } }));
+    });
+
+    it('lets the user retry or cancel a draft if the save rejects', async () => {
+        mount({ cellEditing: editing(vi.fn().mockRejectedValue(new Error('offline'))) });
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'Retry this');
+        key(field, { key: 'Enter', metaKey: true });
+        await flush();
+        expect(editor()?.querySelector('[role=alert]')?.textContent).toContain('Try again');
+        expect(field.readOnly).toBe(false);
+        key(field, { key: 'Escape' });
+        expect(editor()).toBeNull();
+    });
+
+    it('keeps a saving choice open until refusal, then allows retry', async () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'design')!.role = 'manual';
+        let finish!: (result: string | null) => void;
+        const save = vi.fn(async () => null as string | null).mockImplementationOnce(
+            () => new Promise((resolve) => { finish = resolve; }),
+        );
+        mount({ table: spec, cellEditing: editing(save) });
+        click(cell('r3', 'design'));
+        const list = editor()!;
+        key(list, { key: 'Enter' });
+        key(list, { key: 'Escape' });
+        key(cell('r1', 'effect'), { key: 'Enter' });
+        expect(editor()).toBe(list);
+        expect(inspector()).toBeNull();
+        await act(async () => finish('Please retry'));
+        expect(list.querySelector('[role=alert]')?.textContent).toBe('Please retry');
+        key(list, { key: 'Enter' });
+        await flush();
+        expect(save).toHaveBeenCalledTimes(2);
+        expect(editor()).toBeNull();
+    });
+
+    it('shows a stale flag written by an older client without an Edited tag on manual cells', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'amount')!.role = 'manual';
+        spec.rows[0].cells.amount = { outcome: 'answered', provenance: 'user', value: { kind: 'text', text: 'Review' }, stale: true };
+        mount({ table: spec });
+        expect(cell('r1', 'amount').textContent).toContain('Out of date');
+        expect(cell('r1', 'amount').textContent).not.toContain('Edited');
+    });
+
+    it('can confirm the existing manual category after an older client marked it out of date', async () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'design')!.role = 'manual';
+        spec.rows[0].cells.design = { outcome: 'answered', provenance: 'user', value: { kind: 'select', label: 'RCT' }, stale: true };
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'design'));
+        click(pencil()!);
+        click(editor()!.querySelector('[role="option"]')!);
+        await flush();
+        expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+            op: 'answer', value: { kind: 'select', label: 'RCT' },
+        });
+    });
+
+    it('keeps a manual category editable on a failed row without offering Fill or Not reported', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'design')!.role = 'manual';
+        spec.rows[2].failure = { code: 'deadline', message: 'Timed out' };
+        mount({ table: spec, cellEditing: editing(), fill: { onFillRows: vi.fn(), onFillColumn: vi.fn() } });
+        click(cell('r3', 'design'));
+        expect(container!.querySelector('.rt-cell-choices')?.textContent).toBe('RCT');
+        click(container!.querySelector('button[aria-label="Column menu: Design"]')!);
+        expect(document.body.textContent).not.toContain('Fill this column');
+        expect(menuItem('Hide column')).toBeDefined();
     });
 
     it("offers Fill this column with its pending count, and the selection bar's Fill N rows", async () => {
@@ -2493,7 +2706,8 @@ describe('an empty table', () => {
         expect(onAddColumn).toHaveBeenCalledTimes(1);
         click(step('ask').querySelector('button')!);
         expect(onAskBeaver).toHaveBeenCalledTimes(1);
-        expect(guide()!.textContent).toContain('Fill has Beaver answer every cell');
+        expect(guide()!.textContent).toContain('choose Manual to write your own entries');
+        expect(guide()!.textContent).toContain('Fill has Beaver answer the questions');
         expect(container!.textContent).not.toContain('No items yet');
     });
 
@@ -2692,7 +2906,8 @@ describe('a table with items but no question', () => {
         expect(onAddColumn).toHaveBeenCalledTimes(1);
         click(step('ask').querySelector('button')!);
         expect(onAskBeaver).toHaveBeenCalledTimes(1);
-        expect(guide()!.textContent).toContain('Fill has Beaver answer every cell');
+        expect(guide()!.textContent).toContain('choose Manual to write your own entries');
+        expect(guide()!.textContent).toContain('Fill has Beaver answer the questions');
     });
 
     it('starts the guide where the (+) column does, and keeps that column wide enough for it', () => {

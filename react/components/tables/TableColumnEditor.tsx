@@ -49,6 +49,7 @@ export function TableColumnEditor({
     onSave(save: ColumnEditorSave): void;
 }): React.ReactElement {
     const [draft, setDraft] = useState<ColumnEditorDraft>(initial);
+    const manual = draft.column.role === 'manual';
     const [keep, setKeep] = useState<boolean | null>(null);
     const headerRef = useRef<HTMLInputElement>(null);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -91,7 +92,7 @@ export function TableColumnEditor({
         const fillable = spec.columns.filter(isFillableColumn);
         return spec.rows.length > 0 && spec.rows.every((row) => rowReadByFiller(fillable, row));
     }, [spec]);
-    const fillCost = columnFillCostText(fillRows, prices, readBefore);
+    const fillCost = manual ? null : columnFillCostText(fillRows, prices, readBefore);
 
     const problem = columnProblem(draft.column);
     const unchanged = !!column && !columnUpdate(column, draft);
@@ -118,7 +119,28 @@ export function TableColumnEditor({
                 }}
             >
                 <div className="rt-dialog-body">
-                    <div className="rt-dialog-title">{column ? 'Edit column' : 'Add column'}</div>
+                    <div className="rt-dialog-title">
+                        {column ? 'Edit column' : 'Add column'}
+                        {column && manual ? <span className="rt-badge rt-badge-manual ml-2">Manual</span> : null}
+                    </div>
+                    {!column && (
+                        <fieldset className="rt-existing-answers" aria-label="How to fill this column" disabled={saving}>
+                            <label>
+                                <input type="radio" name="column-fill" checked={!manual} onChange={() => update({ role: undefined })} />
+                                <span>
+                                    <span>Fill from paper</span>
+                                    <span className="rt-hint">Beaver answers a question about each paper. Uses credits.</span>
+                                </span>
+                            </label>
+                            <label>
+                                <input type="radio" name="column-fill" checked={manual} onChange={() => update({ role: 'manual' })} />
+                                <span>
+                                    <span>Manual</span>
+                                    <span className="rt-hint">You write the cells yourself. Fill skips this column.</span>
+                                </span>
+                            </label>
+                        </fieldset>
+                    )}
                     <ColumnFields
                         column={draft.column}
                         label="Column"
@@ -129,7 +151,7 @@ export function TableColumnEditor({
                     />
                     {column && draft.column.type !== column.type && answers.model + answers.user > 0 ? (
                         <div className="rt-dialog-warning" role="note">
-                            Changing the type clears the column’s {plural(answers.model + answers.user, 'answer')}.
+                            Changing the type clears the column’s {plural(answers.model + answers.user, manual ? 'value' : 'answer')}.
                         </div>
                     ) : null}
                     {askAnswers ? (

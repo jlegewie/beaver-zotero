@@ -802,6 +802,11 @@
     cursor: default;
 }
 
+.beaver-root .rt-badge-manual {
+    background: var(--fill-quinary);
+    color: var(--fill-secondary);
+}
+
 .beaver-root .rt-badge-new {
     background: var(--tag-blue-quarternary);
     color: var(--tag-blue-primary);

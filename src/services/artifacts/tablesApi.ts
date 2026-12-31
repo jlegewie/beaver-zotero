@@ -213,7 +213,7 @@ export interface TableLocalCommands {
     /** A structural edit from the tab, resolved and applied in the plugin realm. */
     edit(ref: TableRef, operations: TableUserEdit, options: TableUserEditOptions): Promise<TableUserEditResult>;
     /** Cell edits from the tab (the user's answers, a reset, a row's document). */
-    editCells(ref: TableRef, edits: TableCellEdit[], options: { session?: string; change?: string }): Promise<TableApplyEditResult>;
+    editCells(ref: TableRef, edits: TableCellEdit[], options: Partial<TableUserEditOptions>): Promise<TableApplyEditResult>;
     /** Takes back one edit while the table is as the edit left it. */
     undo(ref: TableRef, target: TableUndoTarget): Promise<TableUndoResult>;
     restoreShadow: TableShadowRestore;

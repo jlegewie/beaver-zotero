@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import type { Column, RemovedPaper, Row, SourceEntry, TableSpec } from '@beaver/agent-core/layouts/table';
+import { isFillableColumn, isManualColumn, type Column, type RemovedPaper, type Row, type SourceEntry, type TableSpec } from '@beaver/agent-core/layouts/table';
 import type { TableCellEdit, TableUserEdit } from '@beaver/agent-core/layouts/tableEdit';
 import type { TableSourceDraft } from '@beaver/agent-core/protocol/tableEditProtocol';
 import type { TableCardLibraryScope } from '@beaver/agent-core/protocol/tableCardProtocol';
@@ -208,20 +208,21 @@ export function useTableEditing({
     // Cells ------------------------------------------------------------------
 
     /**
-     * Writes cell edits (section 5): ordinary edits, collapsed into this tab
-     * session's version. Returns the refusal's message, if any, which is also
-     * shown over the table.
+     * A manual clear seals its own version for Undo. Ordinary cell edits
+     * share the tab session's version. Report a refusal in the editor and tab.
      */
     const editCells = useCallback(
-        async (edits: TableCellEdit[], change: string): Promise<string | null> => {
+        async (edits: TableCellEdit[], change: string, seal = false): Promise<string | null> => {
             onEditRef.current?.();
             const local = commands();
             let message: string | null = null;
             if (!local) message = 'Editing is unavailable right now. Reload Beaver and try again.';
             else {
                 try {
-                    const result = await local.editCells(tableRef, edits, { session, change });
+                    const result = await local.editCells(tableRef, edits, { session, change, ...(seal && { seal }) });
                     if (!result.ok) message = result.message;
+                    else if (seal && result.committed)
+                        setToast({ text: change, undo: { version: result.version, sha256: result.sha256 } });
                 } catch (thrown) {
                     message = tableActionErrorMessage(thrown, tableRef);
                 }
@@ -238,6 +239,7 @@ export function useTableEditing({
             editCells(
                 [{ ...input, row: row.id, column: column.id } as TableCellEdit],
                 input.op === 'clear' ? `Cleared a cell in “${column.header}”` : `Edited a cell in “${column.header}”`,
+                input.op === 'clear' && isManualColumn(column),
             ),
         onRestore: (row: Row, column: Column) =>
             void editCells([{ op: 'restore', row: row.id, column: column.id }], `Reset “${column.header}” to Beaver’s answer`),
@@ -261,7 +263,8 @@ export function useTableEditing({
                 return;
             }
             setChooser(null);
-            setToast({ text: `The row is read from “${choice.name}” now. Refill the row to update its answers.` });
+            const hint = specRef.current.columns.some(isFillableColumn) ? ' Refill the row to update its answers.' : '';
+            setToast({ text: `The row is read from “${choice.name}” now.${hint}` });
         },
         [chooser, editCells],
     );
@@ -503,6 +506,7 @@ export function useTableEditing({
     ) : chooser && chooserRow ? (
         <TableDocumentChooser
             row={chooserRow}
+            hasQuestions={spec.columns.some(isFillableColumn)}
             saving={choosing}
             error={chooser.error}
             onCancel={() => setChooser(null)}

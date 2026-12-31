@@ -50,6 +50,7 @@ const available = {
     columns: 6,
     questions: 4,
     readRows: 12,
+    hasEntries: false,
     failedRows: 0,
     fillRows: 0,
     emptyCells: 0,

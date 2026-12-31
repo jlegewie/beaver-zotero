@@ -3376,7 +3376,7 @@ it('keeps evidence opt-in and checks library references embedded in table answer
     zotero.Libraries.userLibraryID = 1;
     const identity = await import('../../../src/services/artifacts/tableItemIdentity');
     const spec = {
-        columns: [{ id: 'finding', header: 'Finding' }],
+        columns: [{ id: 'finding', header: 'Finding' }, { id: 'notes', header: 'Notes', role: 'manual' }],
         rows: [{ id: 'r1', failure: 'Source missing', cells: { finding: { stale: true,
             outcome: 'answered', value: { kind: 'text', text: 'answer' },
             evidence: [{ document: 'u-ABC23456', locator: 's2.1', page: 1, quote: 'private evidence' }],
@@ -3388,6 +3388,7 @@ it('keeps evidence opt-in and checks library references embedded in table answer
         const args = { item_id: 'TABLE123' };
         const summary = await callTool(endpoint, 'read_table', args);
         expect(summary.content[0].text).not.toContain('private evidence');
+        expect(JSON.parse(summary.content[0].text).columns[1]).toMatchObject({ id: 'notes', role: 'manual' });
         expect(JSON.parse(summary.content[0].text).rows[0]).toMatchObject({
             failure: 'Source missing', cells: { finding: { stale_reason: 'question' } },
         });

@@ -23,6 +23,7 @@ const live = (overrides: Partial<Extract<TableReceiptLive, { status: 'available'
     columns: 6,
     questions: 4,
     readRows: 12,
+    hasEntries: false,
     failedRows: 0,
     fillRows: 0,
     emptyCells: 0,
@@ -74,6 +75,11 @@ describe('the table receipt', () => {
             open: true,
             undo: false,
         });
+    });
+
+    it('offers Export for manual entries without counting any row as read', () => {
+        const m = model({ live: live({ questions: 0, readRows: 0, hasEntries: true }) });
+        expect(m).toMatchObject({ condition: '12 rows · 6 columns', export: true, warning: null });
     });
 
     it('says a table nothing has read yet is unread, and offers Open but no Export', () => {

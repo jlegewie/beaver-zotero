@@ -49,6 +49,16 @@ describe("evidence markers in the static document", () => {
         citationCalls.count = 0;
     });
 
+    it("identifies manual columns without marking every entry as a correction", () => {
+        const spec = specWith([row("r1", "AAAA1111", [])]);
+        spec.columns[1].role = "manual";
+        spec.rows[0].cells.finding = { outcome: "answered", provenance: "user", value: { kind: "text", text: "Check later" } };
+        const { html } = buildTableDocument(spec);
+        expect(html).toContain("Finding · Manual");
+        expect(html).toContain("Check later");
+        expect(html).not.toContain("Edited by you");
+    });
+
     it("builds each evidence entry's citation once, though the entry renders in its cell and its expanded row", () => {
         const html = buildTableDocument(
             specWith([

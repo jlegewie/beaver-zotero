@@ -75,7 +75,7 @@ export function EmptyTableGuide({
             key: "columns",
             icon: TableIcon,
             title: "Add columns",
-            text: "Each column is a question Beaver answers for every item: as text, yes / no or a category.",
+            text: "Ask Beaver a question about each paper, or choose Manual to write your own entries.",
             action: (
                 // A disabled button shows no tooltip of its own.
                 <span title={addColumnDisabledReason}>
@@ -134,7 +134,7 @@ export function EmptyTableGuide({
                 {canFill ? (
                     <p className="rt-empty-guide-foot">
                         Then <Icon icon={PlayIcon} size={12} className="rt-empty-inline-icon" /> Fill has Beaver answer
-                        every cell.
+                        the questions.
                     </p>
                 ) : null}
             </div>

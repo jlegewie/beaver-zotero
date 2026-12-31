@@ -330,10 +330,10 @@ describe('destructive edits and Undo', () => {
         await click(menuItem('Remove column'));
         expect(confirm).not.toHaveBeenCalled();
         expect(commands.edit).toHaveBeenCalledWith(ref, { remove_columns: ['notes'] }, expect.objectContaining({ seal: true }));
-        expect($('.rt-toast-text')?.textContent).toBe('Removed column “Notes” · 1 answer');
+        expect($('.rt-toast-text')?.textContent).toBe('Removed column “Notes” · 1 value');
         await click($('.rt-toast-action'));
         expect(commands.undo).toHaveBeenCalledWith(ref, { version: 5, sha256: 'hash-5' });
-        expect($('.rt-toast-text')?.textContent).toBe('Undone: Removed column “Notes” · 1 answer');
+        expect($('.rt-toast-text')?.textContent).toBe('Undone: Removed column “Notes” · 1 value');
         expect($('.rt-toast-action')).toBeNull();
     });
 
@@ -378,7 +378,7 @@ describe('destructive edits and Undo', () => {
         mount();
         await click($('tr[data-row-id="r2"] button[aria-label="Select row"]'));
         await click($('.rt-selection-remove'));
-        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ text: 'They hold 1 answer you edited. They are removed with the rows.' }));
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ text: 'This removes 1 cell you edited.' }));
         expect(commands.edit).not.toHaveBeenCalled();
     });
 
@@ -446,6 +446,33 @@ describe('the column editor', () => {
         expect($('.rt-existing-answers')!.textContent).not.toContain('Nothing to fill');
     });
 
+    it('adds a manual column without a question and fixes that choice once saved', async () => {
+        commands.edit.mockResolvedValue(committed([]));
+        mount();
+        await click($('.rt-toolbar .rt-add-column-action'));
+        const radios = container!.querySelectorAll<HTMLInputElement>('input[name="column-fill"]');
+        expect(radios[0].checked).toBe(true);
+        await click(radios[1]);
+        expect($('.rt-dialog')!.textContent).toContain('Description (optional)');
+        expect($('.rt-dialog .rt-hint[role="note"]')).toBeNull();
+        type($<HTMLInputElement>('input[aria-label="Column name"]')!, 'Priority');
+        await click($('.rt-dialog-actions button:last-child'));
+        expect(commands.edit).toHaveBeenCalledWith(ref, {
+            add_columns: [{ header: 'Priority', type: 'text', role: 'manual', description: '' }],
+        }, expect.objectContaining({ seal: false }));
+        const table = spec();
+        table.columns[2].role = 'manual';
+        table.rows[1].cells.notes = answer('Keep', 'user');
+        rerender({ table });
+        await openColumnMenu('Notes');
+        await click(menuItem('Edit column…'));
+        expect($('.rt-dialog-title .rt-badge-manual')?.textContent).toBe('Manual');
+        expect($('input[name="column-fill"]')).toBeNull();
+        type($<HTMLTextAreaElement>('textarea[aria-label="Column description"]')!, 'My notes');
+        expect($('.rt-existing-answers')).toBeNull();
+        expect($('.rt-dialog .rt-hint[role="note"]')).toBeNull();
+    });
+
     it('adds a column from (+), and keeps the editor open with the refusal', async () => {
         commands.edit.mockResolvedValue({ ok: false, code: 'invalid_edit', message: 'add_columns[0]: no room' });
         mount();
@@ -506,7 +533,10 @@ describe('the sources popover', () => {
         // The popover stays open through its own actions.
         await click($('button[aria-label="Remove source Trials"]'));
         // Its only row holds one of the user's answers.
-        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Remove “Trials”?' }));
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'Remove “Trials”?',
+            text: 'Rows added only by this source will also be removed, including 1 cell you edited.',
+        }));
         expect(commands.edit).toHaveBeenLastCalledWith(ref, { remove_sources: ['s2'] }, expect.objectContaining({ seal: true }));
 
         await act(async () => {});
@@ -569,6 +599,30 @@ describe('a read-only library', () => {
 describe('cell edits', () => {
     const cellAt = (row: string, column: string) => $(`tr[data-row-id="${row}"] td[data-column-id="${column}"]`);
     const written = { ok: true, committed: true, version: 6, sha256: 'hash-6', spec: spec(), changes: [] };
+
+    it('opens a blank manual cell directly, and offers Undo for clearing a saved entry', async () => {
+        commands.editCells.mockResolvedValue(written);
+        commands.undo.mockResolvedValue({ ok: true });
+        const table = spec();
+        table.columns[2].role = 'manual';
+        table.rows[0].failure = { code: 'deadline', message: 'Timed out' };
+        table.rows[1].cells.notes = answer('Check appendix', 'user');
+        mount({ table });
+        expect($('th[data-column-id="notes"] .rt-badge-manual')?.textContent).toBe('Manual');
+        expect(cellAt('r2', 'notes')?.textContent).toBe('Check appendix');
+        await click(cellAt('r1', 'notes'));
+        expect($('.rt-cell-editor')!.textContent).not.toMatch(/Not reported|Not answered|Clear cell/);
+        type($<HTMLTextAreaElement>('.rt-cell-editor textarea')!, 'For discussion');
+        await click(menuItem('Save'));
+        expect(commands.editCells.mock.calls[0][1][0]).toMatchObject({ op: 'answer', value: { text: 'For discussion' } });
+        await click(cellAt('r2', 'notes'));
+        expect($('.rt-inspector-link')).toBeNull();
+        await click($('.rt-inspector-edit'));
+        await click(menuItem('Clear cell'));
+        expect(commands.editCells).toHaveBeenLastCalledWith(ref, [{ op: 'clear', row: 'r2', column: 'notes' }], expect.objectContaining({ seal: true }));
+        await click($('.rt-toast-action'));
+        expect(commands.undo).toHaveBeenCalledWith(ref, { version: 6, sha256: 'hash-6' });
+    });
 
     it("writes the user's answer in the tab session, with no toast", async () => {
         commands.editCells.mockResolvedValue(written);

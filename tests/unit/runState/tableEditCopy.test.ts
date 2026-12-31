@@ -6,8 +6,8 @@ describe("the change list of an edit", () => {
     it("colours additions, changes and removals and counts the cells they touch", () => {
         const columns = (contract as any[]).find((c) => c.name === "apply-edit-columns").response.changes;
         expect(tableChangeLines(columns)).toEqual([
-            { tone: "remove", text: "Removed column “Open access” · 2 answers, 1 of them yours" },
-            { tone: "change", text: "Changed column “Design” (question, options) · 2 answers out of date · 1 answer relabelled · 1 answer cleared" },
+            { tone: "remove", text: "Removed column “Open access” · 2 values, 1 of them yours" },
+            { tone: "change", text: "Changed column “Design” (question, options) · 2 answers out of date · 1 value relabelled · 1 value cleared" },
             { tone: "add", text: "Added column “Country”" },
         ]);
     });
@@ -32,11 +32,11 @@ describe("the change list of an edit", () => {
     it("names the user's answers a removed option cleared", () => {
         const change = { op: "update_column", column: "design", header: "Design", fields: ["options"], stale: 0, cleared: 2, user_cleared: 1, relabelled: 0 } as const;
         expect(tableChangeLines([change])).toEqual([
-            { tone: "change", text: "Changed column “Design” (options) · 2 answers cleared, 1 of them yours" },
+            { tone: "change", text: "Changed column “Design” (options) · 2 values cleared, 1 of them yours" },
         ]);
         expect(tableChangeLines([{ ...change, cleared: 1 }, { ...change, user_cleared: 2 }]).map((line) => line.text)).toEqual([
-            "Changed column “Design” (options) · 1 answer cleared, yours",
-            "Changed column “Design” (options) · 2 answers cleared, all yours",
+            "Changed column “Design” (options) · 1 value cleared, yours",
+            "Changed column “Design” (options) · 2 values cleared, all yours",
         ]);
     });
     it("reads title, description and row removals", () => {

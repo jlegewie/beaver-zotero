@@ -70,6 +70,8 @@ export interface DraftOption {
 }
 
 export interface DraftColumn {
+    /** Only offered when adding a column in the table tab. */
+    role?: 'manual';
     key: string;
     header: string;
     type: TableCardColumnType;
@@ -625,7 +627,7 @@ export const MAX_CARD_SELECT_LABEL_CHARS = 60;
  */
 export function columnProblem(column: DraftColumn): string | null {
     if (!column.header.trim()) return 'Add a name.';
-    if (!column.description.trim()) return 'Add the question this column asks.';
+    if (column.role !== 'manual' && !column.description.trim()) return 'Add the question this column asks.';
     if (column.type === 'select') {
         const labels = column.options.map((option) => option.label.trim()).filter(Boolean);
         if (!labels.length) return 'Add at least one option.';
@@ -812,7 +814,7 @@ export function destinationLine(destination: TableCardDestination): string {
 
 // Replies ------------------------------------------------------------------------
 
-export function wireColumn(column: DraftColumn): TableCardColumn {
+export function wireColumn(column: DraftColumn): TableCardColumn & Pick<DraftColumn, 'role'> {
     const wire: TableCardColumn = {
         header: column.header.trim(),
         type: column.type,
@@ -825,7 +827,7 @@ export function wireColumn(column: DraftColumn): TableCardColumn {
             if (!label) return [];
             return [description ? { label, description } : { label }];
         });
-    return wire;
+    return column.role ? { ...wire, role: column.role } : wire;
 }
 
 /**

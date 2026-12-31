@@ -5,6 +5,7 @@ import {
     type ArtifactListEntry,
 } from "@beaver/agent-core/protocol/artifactProtocol";
 import {
+    isManualColumn,
     readSpec,
     validateTableSpec,
     type TableSpec,
@@ -550,7 +551,18 @@ async function applyEditRequest(
     const result = await applyTableEdit(
         ref,
         // A table `read` refuses is refused here too, before anything is applied.
-        (spec) => applyEdit(content(spec), operations, { added, refreshed }, now),
+        (raw) => {
+            const spec = content(raw);
+            // Recheck the current role under the write lock. A column id can be reused.
+            const manual = spec.columns.filter(isManualColumn);
+            if (
+                operations.add_columns?.some((draft) => "role" in draft && draft.role === "manual") ||
+                manual.some(({ id }) =>
+                    operations.remove_columns?.includes(id) || operations.update_columns?.some((update) => update.id === id),
+                )
+            ) return { ok: false, code: "invalid_edit", message: "Manage manual columns in the table." };
+            return applyEdit(spec, operations, { added, refreshed }, now);
+        },
         { ...meta, seal: true },
         { operation_id: request.operation_id!, request_sha256 },
         guard,

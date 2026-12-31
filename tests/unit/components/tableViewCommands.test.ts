@@ -67,6 +67,7 @@ beforeEach(() => {
         applyUpdates: vi.fn(),
         removeRows: vi.fn(),
         fillRunning: false,
+        hasQuestions: true,
         openFillPlan: vi.fn(),
         stopFill: vi.fn(),
         showInLibrary: vi.fn(),
@@ -75,6 +76,14 @@ beforeEach(() => {
 });
 
 describe('the menu state', () => {
+    it('leaves editing available but refuses fill shortcuts when all columns are manual', () => {
+        context.hasQuestions = false;
+        for (const command of ['fill-pending', 'fill-trial', 'fill-selected', 'fill-retry'] as const)
+            expect(runTableViewCommand(command, context)).toBe(false);
+        expect(context.openFillPlan).not.toHaveBeenCalled();
+        expect(tableViewAvailability(context)['add-column']).toBe(true);
+    });
+
     it("offers what the table can do now, with the view's row height", () => {
         const state = tableViewMenuState(context);
         expect(state.density).toBe('compact');

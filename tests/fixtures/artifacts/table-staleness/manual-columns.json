@@ -1,0 +1,85 @@
+{
+    "name": "a changed document makes only the extracted answer stale and leaves the manual value current",
+    "spec": {
+        "id": "t1",
+        "spec_version": 2,
+        "title": "Paper priorities",
+        "anchor_column_id": "_reference",
+        "columns": [
+            {
+                "id": "_reference",
+                "header": "Reference",
+                "type": "reference",
+                "system": true
+            },
+            {
+                "id": "method",
+                "header": "Method",
+                "type": "text",
+                "description": "Which method was used?"
+            },
+            {
+                "id": "priority",
+                "header": "Priority",
+                "type": "select",
+                "role": "manual",
+                "options": [
+                    {
+                        "label": "High"
+                    },
+                    {
+                        "label": "Low"
+                    }
+                ]
+            }
+        ],
+        "rows": [
+            {
+                "id": "r1",
+                "ref": {
+                    "kind": "item",
+                    "library_ref": "u",
+                    "zotero_key": "PAPER001"
+                },
+                "documents": [
+                    "u-DOC00001"
+                ],
+                "cells": {
+                    "_reference": {
+                        "outcome": "answered",
+                        "provenance": "system",
+                        "value": {
+                            "kind": "reference",
+                            "display_name": "Brown 2020"
+                        }
+                    },
+                    "method": {
+                        "outcome": "answered",
+                        "provenance": "model",
+                        "value": {
+                            "kind": "text",
+                            "text": "Survey"
+                        },
+                        "documents": [
+                            "u-OLD00001"
+                        ]
+                    },
+                    "priority": {
+                        "outcome": "answered",
+                        "provenance": "user",
+                        "value": {
+                            "kind": "select",
+                            "label": "High"
+                        }
+                    }
+                }
+            }
+        ]
+    },
+    "stale": [
+        [
+            "r1",
+            "method"
+        ]
+    ]
+}

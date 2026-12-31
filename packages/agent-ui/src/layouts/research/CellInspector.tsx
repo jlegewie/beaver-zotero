@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import type { Column, Row, TableSpec } from "@beaver/agent-core/layouts/table";
+import { isFillableColumn, isManualColumn, type Column, type Row, type TableSpec } from "@beaver/agent-core/layouts/table";
 import { rowReference } from "@beaver/agent-core/layouts/tableCitations";
 import { ArrowDownIcon, ArrowRightIcon, ArrowUpIcon, CancelIcon, EditIcon, FileIcon, Icon } from "../../icons";
 import type { MenuItem } from "../../primitives/ContextMenu";
@@ -92,7 +92,8 @@ export function CellInspector({
     const reference = rowReference(row);
     const paper = paperText(row, paperColumnId);
     const year = paper.year;
-    const documentLine = (
+    const showDocument = column ? !isManualColumn(column) : questions.some(isFillableColumn);
+    const documentLine = showDocument && (
         <div className="rt-inspector-document">
             <Icon icon={FileIcon} size={13} />
             <span className="rt-inspector-document-name">{rowDocumentLine(row, documents)}</span>
@@ -129,6 +130,7 @@ export function CellInspector({
         // The document line goes under the first Evidence heading; without
         // one it closes the panel.
         const content = inspectorContent(row, column);
+        const actions = content.kind === "system" ? undefined : cellActions?.(row, column);
         const evidenceAnswer =
             content.kind === "model" ? content.answer : content.kind === "user" ? content.replaced : undefined;
         const documentInEvidence = !!evidenceAnswer && hasEvidenceSection(evidenceAnswer);
@@ -136,12 +138,20 @@ export function CellInspector({
             <>
                 {column.description && (
                     <section className="rt-inspector-section">
-                        <div className="rt-inspector-heading">Question</div>
+                        <div className="rt-inspector-heading">{isManualColumn(column) ? "Description" : "Question"}</div>
                         <p className="rt-inspector-text rt-inspector-question">{column.description}</p>
                     </section>
                 )}
                 {fill ? <FillNote fill={fill} replacing={content.kind !== "pending"} /> : null}
-                {/* The fill's note says an unfilled cell's answer is coming. */}
+                {/* Keep the editor mounted while a fill or another window changes the cell kind. */}
+                {actions?.editor ? (
+                    <section className="rt-inspector-section rt-inspector-answer-section">
+                        <div className="rt-inspector-heading">
+                            {isManualColumn(column) ? "Entry" : content.kind === "user" ? "Your answer" : "Answer"}
+                        </div>
+                        {actions.editor}
+                    </section>
+                ) : null}
                 {fill && content.kind === "pending" ? null : (
                     <CellDetails
                         row={row}
@@ -149,11 +159,11 @@ export function CellInspector({
                         content={content}
                         renderText={renderText}
                         documents={documents}
-                        actions={content.kind === "system" ? undefined : cellActions?.(row, column)}
+                        actions={actions}
                         documentLine={documentInEvidence ? documentLine : undefined}
                     />
                 )}
-                {row.failure ? (
+                {row.failure && !isManualColumn(column) ? (
                     <div className="rt-inspector-failure" role="note">
                         {row.failure.message}
                     </div>
@@ -253,26 +263,27 @@ function CellDetails({
     documents?: TableDocuments;
     actions?: CellActionControls;
     documentLine?: React.ReactNode;
-}): React.ReactElement {
+}): React.ReactElement | null {
     switch (content.kind) {
         case "pending":
         case "failed":
+            if (actions?.editor) return null;
             return (
                 <section className="rt-inspector-section">
-                    {actions?.editor ?? (
-                        <div className="rt-inspector-answer-row">
-                            {content.kind === "failed" ? (
-                                <p className="rt-failed">{content.message}</p>
-                            ) : (
-                                <p className="rt-inspector-empty">
-                                    {row.failure
-                                        ? "Not answered: the last fill could not read this item."
-                                        : "Not filled yet. The next Fill answers it."}
-                                </p>
-                            )}
-                            {actions?.edit}
-                        </div>
-                    )}
+                    <div className="rt-inspector-answer-row">
+                        {content.kind === "failed" ? (
+                            <p className="rt-failed">{content.message}</p>
+                        ) : isManualColumn(column) ? (
+                            <p className="rt-inspector-empty">No entry yet.</p>
+                        ) : (
+                            <p className="rt-inspector-empty">
+                                {row.failure
+                                    ? "Not answered: the last fill could not read this item."
+                                    : "Not filled yet. The next Fill answers it."}
+                            </p>
+                        )}
+                        {actions?.edit}
+                    </div>
                 </section>
             );
         case "system":
@@ -291,44 +302,42 @@ function CellDetails({
                     documents={documents}
                     primary
                     edit={actions?.edit}
-                    editor={actions?.editor}
+                    editing={!!actions?.editor}
                     documentLine={documentLine}
                 />
             );
         case "user":
             return (
                 <>
-                    <section className="rt-inspector-section rt-inspector-answer-section">
-                        <div className="rt-inspector-heading">
-                            <Icon icon={EditIcon} size={12} />
-                            <span>Your answer</span>
-                        </div>
-                        {actions?.editor ?? (
-                            <>
-                                <div className="rt-inspector-answer-row">
-                                    <div className="rt-inspector-answer">
-                                        {content.outcome === "answered" ? (
-                                            <CellValue cell={content.cell} column={column} renderText={renderText} />
-                                        ) : (
-                                            <span className="rt-muted">
-                                                {content.outcome === "not_reported" ? "Not reported" : "Cleared"}
-                                            </span>
-                                        )}
-                                    </div>
-                                    {actions?.edit}
+                    {!actions?.editor ? (
+                        <section className="rt-inspector-section rt-inspector-answer-section">
+                            <div className="rt-inspector-heading">
+                                <Icon icon={EditIcon} size={12} />
+                                <span>{isManualColumn(column) ? "Entry" : "Your answer"}</span>
+                            </div>
+                            <div className="rt-inspector-answer-row">
+                                <div className="rt-inspector-answer">
+                                    {content.outcome === "answered" ? (
+                                        <CellValue cell={content.cell} column={column} renderText={renderText} />
+                                    ) : (
+                                        <span className="rt-muted">
+                                            {content.outcome === "not_reported" ? "Not reported" : "Cleared"}
+                                        </span>
+                                    )}
                                 </div>
-                                {content.note ? <p className="rt-inspector-text">{content.note}</p> : null}
-                            </>
-                        )}
-                        {content.stale ? (
-                            <p className="rt-inspector-stale">
-                                {tagDefinition({ kind: "stale", reason: "question" }, content.cell)}
-                            </p>
-                        ) : null}
-                        {actions?.more && !actions.editor ? (
-                            <div className="rt-inspector-links">{actions.more}</div>
-                        ) : null}
-                    </section>
+                                {actions?.edit}
+                            </div>
+                            {content.note ? <p className="rt-inspector-text">{content.note}</p> : null}
+                            {content.stale ? (
+                                <p className="rt-inspector-stale">
+                                    {tagDefinition({ kind: "stale", reason: "question" }, content.cell)}
+                                </p>
+                            ) : null}
+                            {actions?.more ? (
+                                <div className="rt-inspector-links">{actions.more}</div>
+                            ) : null}
+                        </section>
+                    ) : null}
                     {content.replaced ? (
                         <AnswerSection
                             row={row}
@@ -358,7 +367,7 @@ function AnswerSection({
     documents,
     primary = false,
     edit,
-    editor,
+    editing,
     documentLine,
 }: {
     row: Row;
@@ -369,17 +378,17 @@ function AnswerSection({
     primary?: boolean;
     /** The Edit control beside the answer. */
     edit?: React.ReactNode;
-    /** The cell's open editor, in the answer's place. */
-    editor?: React.ReactNode;
+    /** The editor above replaces the value, leaving the evidence visible. */
+    editing?: boolean;
     /** The row's document line, under the Evidence heading. */
     documentLine?: React.ReactNode;
 }): React.ReactElement {
     const count = answer.evidence.length;
     return (
         <>
-            <section className="rt-inspector-section rt-inspector-answer-section">
-                <div className="rt-inspector-heading">{primary ? "Answer" : "Beaver’s answer"}</div>
-                {editor ?? (
+            {!editing ? (
+                <section className="rt-inspector-section rt-inspector-answer-section">
+                    <div className="rt-inspector-heading">{primary ? "Answer" : "Beaver’s answer"}</div>
                     <div className="rt-inspector-answer-row">
                         <div className="rt-inspector-answer">
                             {answer.outcome === "answered" ? (
@@ -390,23 +399,23 @@ function AnswerSection({
                         </div>
                         {edit}
                     </div>
-                )}
-                {answer.fromAbstract ? (
-                    <span className="rt-tags rt-tags-wrap">
-                        <StatusTag tag={{ kind: "abstract" }} cell={answer.cell} />
-                    </span>
-                ) : null}
-                {answer.stale ? (
-                    <p className="rt-inspector-stale">
-                        {primary
-                            ? tagDefinition({ kind: "stale", reason: answer.stale }, answer.cell)
-                            : // Kept under the user's answer, it is never refilled.
-                              answer.stale === "question"
-                              ? "The question changed after this answer was written."
-                              : "The item's document changed after this answer was written."}
-                    </p>
-                ) : null}
-            </section>
+                    {answer.fromAbstract ? (
+                        <span className="rt-tags rt-tags-wrap">
+                            <StatusTag tag={{ kind: "abstract" }} cell={answer.cell} />
+                        </span>
+                    ) : null}
+                    {answer.stale ? (
+                        <p className="rt-inspector-stale">
+                            {primary
+                                ? tagDefinition({ kind: "stale", reason: answer.stale }, answer.cell)
+                                : // Kept under the user's answer, it is never refilled.
+                                  answer.stale === "question"
+                                  ? "The question changed after this answer was written."
+                                  : "The item's document changed after this answer was written."}
+                        </p>
+                    ) : null}
+                </section>
+            ) : null}
             {answer.reasoning ? (
                 <section className="rt-inspector-section">
                     <div className="rt-inspector-heading">Explanation</div>
@@ -543,7 +552,7 @@ function PaperDetails({
                                 <Icon icon={ArrowRightIcon} size={12} className="rt-inspector-chevron" />
                             </button>
                             <div className="rt-paper-question-value">
-                                {cell ? (
+                                {cell || isManualColumn(column) ? (
                                     <CellBody
                                         row={row}
                                         cell={cell}

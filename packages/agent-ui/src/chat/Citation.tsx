@@ -727,7 +727,7 @@ const Citation: React.FC<CitationProps> = (props) => {
         ? citation
         : table.value ?? (table.provenance === 'user' ? 'Cleared by you' : 'No answer yet');
     const tableSource = table && tableCell
-        ? [citation, table.column_header, table.value && table.provenance === 'user' ? 'Edited by you' : '']
+        ? [citation, table.column_header, table.value && table.provenance === 'user' && table.column_role !== 'manual' ? 'Edited by you' : '']
             .filter(Boolean)
             .join(' · ')
         : '';

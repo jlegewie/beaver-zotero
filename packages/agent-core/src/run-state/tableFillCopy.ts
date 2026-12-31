@@ -493,13 +493,13 @@ export function fillPartLabel(part: AffordablePart): string {
 /**
  * What filling a column added or asked anew would cost, in the column
  * editor: "Filling this column reads up to 200 items again, at most 70
- * credits. Add your other columns first; one fill answers them all." Every
+ * credits. Add your other questions first. One fill answers them all." Every
  * row is counted, at the document price: both are upper bounds. Null without rows or prices.
  */
 export function columnFillCostText(rows: number, prices: TableFillPricing | null, again: boolean): string | null {
     if (rows <= 0 || !prices) return null;
     const credits = rows * Math.max(prices.document, prices.title_abstract);
-    return `Filling this column reads up to ${count(rows, "item")}${again ? " again" : ""}, at most ${creditsText(credits)}. Add your other columns first; one fill answers them all.`;
+    return `Filling this column reads up to ${count(rows, "item")}${again ? " again" : ""}, at most ${creditsText(credits)}. Add your other questions first. One fill answers them all.`;
 }
 
 /** The price of the cheapest item a plan pays for; null when it pays for none. */

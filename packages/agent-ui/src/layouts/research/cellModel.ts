@@ -120,14 +120,14 @@ export type CellTag =
  *   row's document changed, a user cell only when its question changed.
  * - An unattempted or failed cell shows none.
  */
-export function cellTags(row: Pick<Row, "documents">, cell: Cell | undefined): CellTag[] {
+export function cellTags(row: Pick<Row, "documents">, cell: Cell | undefined, manual = false): CellTag[] {
     if (!cell || cell.outcome === "failed") return [];
     if (cell.provenance === "system") return [];
     const tags: CellTag[] = [];
     const stale = staleReason(row, cell);
     if (stale) tags.push({ kind: "stale", reason: stale });
     if (cell.provenance === "user") {
-        tags.push({ kind: "edited" });
+        if (!manual) tags.push({ kind: "edited" });
         return tags;
     }
     const evidence = cell.evidence ?? [];
@@ -157,7 +157,7 @@ export function tagDefinition(
             return "You edited this answer. Fills never change it.";
         case "stale":
             if (cell?.provenance === "user")
-                return "The question changed after your edit.";
+                return "The column changed after your edit.";
             return tag.reason === "document"
                 ? "The item's document changed after this answer was written. The next Fill updates it."
                 : "The question changed after this answer was written. The next Fill updates it.";

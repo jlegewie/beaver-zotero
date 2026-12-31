@@ -33,7 +33,7 @@ export async function handleReadTable({ item_id, offset = 0, limit = 20, include
         const { spec, version } = await readTable({ libraryID: ref.library_id, key: ref.zotero_key });
         // References can occur in Markdown and source metadata as well as row identities.
         checkTableAccess(spec);
-        const columns = spec.columns.map(({ id, header, description }) => ({ id, header, description }));
+        const columns = spec.columns.map(({ id, header, description, role }) => ({ id, header, description, role }));
         const rows = [];
         let size = 0;
         for (const row of spec.rows.slice(offset, offset + limit)) {

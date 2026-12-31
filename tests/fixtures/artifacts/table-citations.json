@@ -39,6 +39,12 @@
           "header": "Costs",
           "type": "boolean",
           "description": "Does the study report monetary costs?"
+        },
+        {
+          "id": "notes",
+          "header": "Notes",
+          "type": "text",
+          "role": "manual"
         }
       ],
       "rows": [
@@ -76,6 +82,14 @@
               "value": {
                 "kind": "boolean",
                 "value": true
+              }
+            },
+            "notes": {
+              "outcome": "answered",
+              "provenance": "user",
+              "value": {
+                "kind": "text",
+                "text": "Discuss at journal club"
               }
             }
           }
@@ -228,6 +242,32 @@
           "row_label": "Smith et al. 2021",
           "column_header": "Costs",
           "value": "Yes",
+          "provenance": "user"
+        }
+      }
+    },
+    {
+      "name": "a manual cell retains user provenance and its column role",
+      "tag": "<citation id=\"u-TABLEKEY\" loc=\"cell:u-PAPERAAA/notes\"/>",
+      "locator": {
+        "kind": "cell",
+        "value": "u-PAPERAAA/notes",
+        "raw": "cell:u-PAPERAAA/notes"
+      },
+      "citation": {
+        "loc": {
+          "kind": "cell",
+          "value": "r0a1b2c3d4/notes",
+          "raw": "cell:r0a1b2c3d4/notes"
+        },
+        "display_name": "Smith et al. 2021",
+        "preview": "Notes: Discuss at journal club",
+        "table": {
+          "title": "Study designs",
+          "row_label": "Smith et al. 2021",
+          "column_header": "Notes",
+          "column_role": "manual",
+          "value": "Discuss at journal club",
           "provenance": "user"
         }
       }

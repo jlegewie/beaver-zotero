@@ -33,6 +33,7 @@ export interface TableViewCommandContext {
     applyUpdates?(): void;
     removeRows(rowIds: string[]): void;
     fillRunning: boolean;
+    hasQuestions: boolean;
     /** Opens the Fill button's plan. */
     openFillPlan(scope: TableFillScope): void;
     stopFill(): void;
@@ -50,6 +51,7 @@ export function tableViewAvailability(context: TableViewCommandContext): Record<
     const view = context.view?.viewState();
     const loaded = !!view;
     const editable = loaded && !context.editDisabled;
+    const canFill = editable && context.hasQuestions;
     const selected = (view?.selectedRowIds.length ?? 0) > 0;
     const rows = (view?.rows ?? 0) > 0;
     return {
@@ -72,10 +74,10 @@ export function tableViewAvailability(context: TableViewCommandContext): Record<
         'add-items': editable && !!addItemsControl(context.host),
         'add-column': editable && context.canAddColumn && !!context.addColumn,
         'apply-updates': editable && context.hasUpdates && !!context.applyUpdates,
-        'fill-pending': editable,
-        'fill-trial': editable,
-        'fill-selected': editable && selected,
-        'fill-retry': editable,
+        'fill-pending': canFill,
+        'fill-trial': canFill,
+        'fill-selected': canFill && selected,
+        'fill-retry': canFill,
         'fill-stop': loaded && context.fillRunning,
         'remove-selected': editable && selected,
         'ask-beaver': loaded && !!context.askBeaver,
