@@ -18,6 +18,15 @@ vi.mock('../../../react/utils/popupMessageUtils', async () => {
     const { atom } = await import('jotai');
     return { addPopupMessageAtom: atom(null, (_get, _set, note: { version: string }) => { mocks.shown.push(note.version); }) };
 });
+// Sample notes: the real ones change with every release.
+vi.mock('../../../react/constants/versionUpdateMessages', () => {
+    const notes = [
+        { version: '1.0.0', title: 'Earlier release', inPanel: true },
+        { version: '1.1.0-beta.1', title: 'Beta', primaryAction: { type: 'library-settings', label: 'Connect your library' } },
+        { version: '1.1.0', title: 'Release', primaryAction: { type: 'library-settings', label: 'Connect your library' } },
+    ];
+    return { getVersionUpdateMessageConfig: (version: string) => notes.find((note) => note.version === version) };
+});
 
 import { useUpgradeHandler } from '../../../react/hooks/useUpgradeHandler';
 
@@ -26,7 +35,7 @@ import { useUpgradeHandler } from '../../../react/hooks/useUpgradeHandler';
 beforeEach(() => {
     mocks.shown = [];
     mocks.actions = [];
-    (Zotero as any).Beaver = { background: { claimVersionNotifications: () => ['0.34.0', '0.35.0-beta.1'] } };
+    (Zotero as any).Beaver = { background: { claimVersionNotifications: () => ['1.0.0', '1.1.0-beta.1'] } };
 });
 
 async function runUpgrade() {
@@ -37,11 +46,11 @@ async function runUpgrade() {
 }
 
 it.each([
-    ['0.35.0-beta.1', true, ['0.35.0-beta.1', '0.34.0']],
+    ['1.1.0-beta.1', true, ['1.1.0-beta.1', '1.0.0']],
     // Zotero can't sign in to a library.
-    ['0.35.0-beta.1', false, ['0.34.0']],
+    ['1.1.0-beta.1', false, ['1.0.0']],
     // The update skipped the beta.
-    ['0.35.0', true, ['0.34.0']],
+    ['1.1.0', true, ['1.0.0']],
 ])('shows the beta note only to betas that have library access (%s, %s)', async (version, canSignIn, shown) => {
     mocks.canSignIn = canSignIn;
     (Zotero as any).Beaver.pluginVersion = version;
@@ -55,8 +64,8 @@ it.each([
     [false, undefined],
 ])('shows a release note without its library button where Zotero has no library access (%s)', async (canSignIn, action) => {
     mocks.canSignIn = canSignIn;
-    (Zotero as any).Beaver = { pluginVersion: '0.35.0', background: { claimVersionNotifications: () => ['0.35.0'] } };
+    (Zotero as any).Beaver = { pluginVersion: '1.1.0', background: { claimVersionNotifications: () => ['1.1.0'] } };
     await runUpgrade();
-    expect(mocks.shown).toEqual(['0.35.0']);
+    expect(mocks.shown).toEqual(['1.1.0']);
     expect(mocks.actions).toEqual([action]);
 });
