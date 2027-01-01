@@ -1,5 +1,6 @@
 import { openCheckWindow } from './checkWindow';
 import { LIBRARY_TARGET_ID } from './library/link';
+import { libraryRuledOut } from './library/types';
 import type { createLibraryAccess } from './library/zotero';
 import { attached, type Paper } from './selection';
 import { paperReferences } from './selectionInput';
@@ -15,10 +16,13 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
     const refs = new Map(items.map(item => [id(item), item]));
     const libraryItems = new Set(items.filter(item => item.siteHost === LIBRARY_TARGET_ID
         || item.fallbacks?.some(copy => copy.siteHost === LIBRARY_TARGET_ID)).map(id));
-    // Only add a new fallback when the user sets up access from this checklist.
-    const startedDisconnected = !library.connected() && library.kind() !== 'vpn';
+    // A paper with a free copy falls back to the connected library when its sites give no PDF,
+    // unless the library already ruled it out.
+    // With a VPN already set up, don't ask to turn it on for papers that may not need it.
+    const startedWithVpn = library.kind() === 'vpn';
     const usesLibrary = (paper: Paper) => libraryItems.has(id(paper))
-        || (startedDisconnected && !!paper.doi && (library.connected() || library.kind() === 'vpn'));
+        || (!!paper.doi && (library.connected() ? !libraryRuledOut(library.snapshot(), id(paper))
+            : !startedWithVpn && library.kind() === 'vpn'));
     const panel = library.selection;
     await presentSelection(paperReferences(items), library, {
         hasRoute: true,

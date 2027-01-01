@@ -291,6 +291,16 @@ export interface LibraryAccessSnapshot {
     session: LibrarySession;
 }
 
+/**
+ * Whether the library already said this session that it can't give the paper:
+ * asking again would only spend another request. Only a named reason counts:
+ * the daily limit, a sign-in loop or an unexplained failure says nothing about
+ * the paper.
+ */
+export function libraryRuledOut({ outcomes, details }: Pick<LibraryAccessSnapshot, 'outcomes' | 'details'>, key: string): boolean {
+    return outcomes[key] === 'no_pdf' && !!details[key] && libraryAttemptEnded(outcomes[key], details[key]);
+}
+
 /** What the card and the window call a library whose name isn't known. */
 export const LIBRARY_FALLBACK_NAME = 'your institution';
 

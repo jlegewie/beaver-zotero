@@ -64,6 +64,7 @@ let blocked: Record<string, string> = {};
 let searchable = [1, 2];
 let promptDismissed = false;
 let libraryAccess: any = null;
+let job: any = null;
 let filesEditable = true;
 let card: PdfRecoveryCardData | null = null;
 
@@ -129,6 +130,7 @@ beforeEach(() => {
     promptDismissed = false;
     card = null;
     libraryAccess = null;
+    job = null;
     filesEditable = true;
     mocks.taskListeners = [];
     mocks.pdfKeys = new Set();
@@ -154,7 +156,7 @@ beforeEach(() => {
             runtime: { publish: vi.fn() },
             pdfRecovery: {
                 blockedHost: (libraryId: number, key: string) => blocked[`${libraryId}-${key}`],
-                job: () => null,
+                job: () => job,
                 get library() { return libraryAccess; },
             },
         },
@@ -350,6 +352,26 @@ describe('useRecoveryPapers', () => {
         await renderCard([closedImport('AAAA1111')]);
         expect(card?.model?.fetch).toBeUndefined();
         expect(paperPdfStates(card!.model).get('1-AAAA1111')?.state).toBe('library_ended');
+    });
+
+    it.each([
+        ['library', 'failed', 'not_provided', 'library_ended'],
+        // The free site failed, and the library was not asked in this job.
+        ['www.sciencedirect.com', 'failed', 'not_provided', 'failed'],
+        // Another try may still work.
+        ['library', 'failed', 'timed_out', 'failed'],
+        // Ruled out on import, but its free copy was never tried.
+        [null, null, 'not_provided', 'blocked'],
+    ])('opens the article of a free-copy paper only once its job ended at the library (%s, %s, %s)', async (siteHost, state, detail, expected) => {
+        blocked['1-AAAA1111'] = 'www.sciencedirect.com';
+        if (siteHost) job = { key: 'run-1', phase: 'done', items: [{ libraryId: 1, itemKey: 'AAAA1111', siteHost, state, inRun: true }] };
+        libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': detail } }) };
+        await renderCard([importAction('AAAA1111', 1)]);
+        const recovery = paperPdfStates(card!.model).get('1-AAAA1111');
+        expect(recovery).toMatchObject({ state: expected, actionable: true });
+        const view = rowPdfView({ recovery, library: { hasDoi: true } as any, libraryName: 'Harvard Library' });
+        expect(view?.kind).toBe(expected === 'library_ended' ? 'article' : expected === 'failed' ? 'retry' : 'get');
+        expect(!!card?.model?.fetch).toBe(expected !== 'library_ended');
     });
 
     it('keeps a queued library attempt out of both download controls even after an earlier failure', async () => {

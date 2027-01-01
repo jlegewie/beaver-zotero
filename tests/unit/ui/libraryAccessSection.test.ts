@@ -690,7 +690,8 @@ describe('LibraryAccessSection with a library set up', () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: { step: 'sign_in' } };
         mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
-        expect(container.textContent).toContain('Signing in…');
+        expect(container.textContent).toContain('Waiting for sign-in');
+        expect(container.querySelector('.library-access-status svg')).toBeNull();
         expect(container.textContent).toContain('Continue in the library window.');
         expect(container.textContent).not.toContain('It closes when you');
         expect(button('Connect')).toBeUndefined();
@@ -701,7 +702,8 @@ describe('LibraryAccessSection with a library set up', () => {
         mocks.snapshot = { connected: true, state: 'live', name: 'Harvard University', activity: { step: 'sign_in' } };
         mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
-        expect(container.textContent).toContain('Signing in…');
+        expect(container.textContent).toContain('Waiting for sign-in');
+        expect(container.querySelector('.library-access-status svg')).toBeNull();
         expect(container.textContent).toContain('harvard.edu');
         expect(container.textContent).not.toContain('Connected');
         expect(container.textContent).toContain('Continue in the library window.');
@@ -889,6 +891,7 @@ describe('choosing and changing a library sign-in', () => {
         await click('Connect');
         expect(mocks.connect).toHaveBeenCalledWith(proxy('proxy.example.edu').prefix, 'Example Library');
         expect(container.textContent).toContain('Signing in…');
+        expect(container.querySelector('.library-access-status svg')).not.toBeNull();
         expect(button('Remove library')).toBeUndefined();
         await act(async () => done.resolve('closed'));
         expect(button('Remove library')).toBeDefined();

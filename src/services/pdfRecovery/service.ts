@@ -801,7 +801,7 @@ export class InstancePdfRecovery {
             } else if (result.status === 'unavailable') {
                 this.setItem(job, entry, 'failed');
             } else {
-                this.fail(job, entry);
+                this.fail(job, entry, result.reason);
             }
         }
     }
@@ -912,7 +912,7 @@ export class InstancePdfRecovery {
                 return false;
             }
             if (result.status === 'unavailable') this.setItem(job, entry, 'failed');
-            else this.fail(job, entry);
+            else this.fail(job, entry, result.reason);
         }
         return true;
     }
@@ -1000,10 +1000,12 @@ export class InstancePdfRecovery {
 
     /**
      * A paper its site did not give: on to its next site, where it waits,
-     * else failed.
+     * else failed. A PDF that arrived but could not be saved is no reason to
+     * spend one of the day's library requests.
      */
-    private fail(job: Job, entry: PdfRecoveryItemSnapshot): void {
-        const [next, ...rest] = entry.fallbacks ?? [];
+    private fail(job: Job, entry: PdfRecoveryItemSnapshot, reason?: string): void {
+        const [next, ...rest] = (entry.fallbacks ?? [])
+            .filter((copy) => reason !== 'not_saved' || copy.siteHost !== LIBRARY_TARGET_ID);
         if (!next) {
             this.setItem(job, entry, 'failed');
             return;

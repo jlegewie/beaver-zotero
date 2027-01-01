@@ -111,7 +111,8 @@ const SavedLibrary: React.FC<{
     const vpn = kind === 'vpn';
     const connecting = pending || status === 'connecting' || status === 'signing_in';
     const active = connected && state === 'live';
-    const label = pending || unsupported ? null : vpn ? 'VPN reminder' : connecting ? 'Signing in…' : active ? 'Connected'
+    const label = pending || unsupported ? null : vpn ? 'VPN reminder'
+        : status === 'signing_in' ? 'Waiting for sign-in' : connecting ? 'Signing in…' : active ? 'Connected'
         : status === 'timed_out' ? CONNECT_TEXT.timed_out
         : !connected ? 'Not connected' : state === 'needs_sign_in' ? 'Sign-in required' : null;
     const message = pending ? null
@@ -132,7 +133,7 @@ const SavedLibrary: React.FC<{
                         {label && (
                             <span className="library-access-status display-flex items-center gap-1 font-color-secondary text-sm" role="status">
                                 {active && !connecting && <Icon icon={CheckmarkCircleIcon} size={15} className="font-color-green" />}
-                                {connecting && <Spinner size={13} />}
+                                {status === 'connecting' && <Spinner size={13} />}
                                 {(status === 'timed_out' || (state === 'needs_sign_in' && !connecting)) && <Icon icon={AlertCircleIcon} size={14} className="font-color-orange" />}
                                 {label}
                             </span>

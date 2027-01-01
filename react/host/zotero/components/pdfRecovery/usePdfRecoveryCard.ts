@@ -12,7 +12,7 @@ import {
 } from '../../../../../src/services/pdfRecovery/service';
 import { recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
+import { libraryAttemptEnded, libraryRuledOut, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
 import { useLibraryAccess } from './useLibraryAccess';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { accountGenerationAtom, searchableLibraryIdsAtom } from '../../../../atoms/profile';
@@ -169,6 +169,27 @@ function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot)
 }
 
 /**
+ * A free-copy paper whose job went on to the library, which ruled it out: shown
+ * like any other paper the library can't give, with its article to open. Its
+ * free copies failed first, so it is not offered again.
+ */
+function ruledOutAfterFreeCopies(
+    paper: PdfRecoveryPaper,
+    job: PdfRecoveryJobSnapshot | null,
+    library: Pick<LibraryAccessSnapshot, 'outcomes' | 'details'>,
+): PdfRecoveryPaper {
+    const key = `${paper.libraryId}-${paper.itemKey}`;
+    const ended = !isLibraryPaper(paper) && libraryRuledOut(library, key) && job?.items.some((item) => (
+        item.state === 'failed' && isLibraryPaper(item) && `${item.libraryId}-${item.itemKey}` === key
+    ));
+    if (!ended) return paper;
+    return {
+        ...paper, siteHost: LIBRARY_TARGET_ID, fallbacks: undefined, needsPdf: false,
+        library: { outcome: library.outcomes[key], detail: library.details[key], waiting: false },
+    };
+}
+
+/**
  * The papers among `actions` whose PDF a recovery site's check stopped, as
  * the library has them now; `needsPdf` marks the ones the card offers. Null
  * when the answer has no such import; empty while the library is being read,
@@ -217,7 +238,7 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
     const [receipt, setReceipt] = useState<{ generation: number; job: PdfRecoveryJobSnapshot | null }>();
     const job = receipt && receipt.generation === generation && receipt.job?.key === key ? receipt.job : null;
     const hasPapers = papers !== null;
-    const { name: libraryName, state: libraryState, connected, kind, connectOutcome, configId } = useLibraryAccess();
+    const { name: libraryName, state: libraryState, connected, kind, connectOutcome, configId, outcomes, details } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -240,7 +261,8 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
         const library = { name, state: libraryState, vpn };
         // Without a library set up, its papers are only prospects (`useRecoveryPapers`
         // lists them until the line is dismissed): the card offers none of them.
-        const offered = connected || vpn ? papers : papers.filter((paper) => !isLibraryPaper(paper));
+        const offered = connected ? papers.map((paper) => ruledOutAfterFreeCopies(paper, job, { outcomes, details }))
+            : vpn ? papers : papers.filter((paper) => !isLibraryPaper(paper));
         const connectLibrary = connected || vpn ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
         const model = pdfRecoveryCardModel(offered, job, library);
         return model || connectLibrary > 0 ? {
@@ -248,5 +270,5 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
             linkDisabled: connectOutcome === 'not_enabled', vpn, needsSignIn: connected && libraryState === 'needs_sign_in',
             libraryConfigId: connected ? configId : undefined,
         } : null;
-    }, [key, papers, job, libraryName, libraryState, connected, kind, connectOutcome, configId]);
+    }, [key, papers, job, libraryName, libraryState, connected, kind, connectOutcome, configId, outcomes, details]);
 }

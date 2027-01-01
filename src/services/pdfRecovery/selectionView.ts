@@ -33,6 +33,8 @@ function emptyLibraryPage(page: LibraryPage): [string, string] {
     return ['No missing PDFs found', 'Beaver checks journal articles, conference papers and preprints with a valid DOI and no PDF or EPUB.'];
 }
 
+type SegmentState = 'existing' | 'added' | 'failed' | 'current' | 'checked' | 'pending';
+
 /** Trusted chrome only. No metadata or control is injected into a publisher's document. */
 export class SelectionView {
     private readonly root: HTMLElement;
@@ -42,8 +44,9 @@ export class SelectionView {
     private readonly body: HTMLElement;
     private readonly footer: HTMLElement;
     private readonly progress: HTMLElement;
-    private readonly segments = new Map<Paper, HTMLElement>();
+    private readonly states = new Map<Paper, SegmentState>();
     private current?: Paper;
+    private institutionPass = false;
     private readonly count: HTMLElement;
     refreshReview?: () => void;
     more?: () => void;
@@ -202,8 +205,9 @@ export class SelectionView {
         const left = `${remaining} PDF request${remaining === 1 ? '' : 's'} left`;
         const sources: string[] = [];
         if (free) {
-            const first = remaining && requests ? ' first' : '';
-            sources.push(`Beaver will check ${free} ${free === 1 ? 'paper' : 'papers'} for free copies${first}.`);
+            // Papers with a free source can still use a request.
+            const then = !remaining || !requests ? '' : requests > institutionOnly ? ` first, then try ${name} if needed` : ' first';
+            sources.push(`Beaver will check ${free} ${free === 1 ? 'paper' : 'papers'} for free copies${then}.`);
             if (institutionOnly) {
                 const subject = institutionOnly === 1 ? '1 paper needs' : `${institutionOnly} papers need`;
                 sources.push(`${subject} access through ${name}.`);
@@ -400,7 +404,7 @@ export class SelectionView {
         for (const paper of papers) {
             const element = this.node('span');
             element.className = 'bl-segment';
-            this.segments.set(paper, element);
+            this.states.set(paper, 'pending');
             this.progress.append(element);
         }
         this.updateProgress(0, 0);
@@ -410,10 +414,28 @@ export class SelectionView {
     }
 
     complete(paper: Paper, added: boolean, existing = false) {
-        const segment = this.segments.get(paper);
-        if (!segment) return;
         const state = existing ? 'existing' : added ? 'added' : 'failed';
-        if (segment.dataset.state !== state) segment.dataset.state = state;
+        if (!this.states.has(paper) || this.states.get(paper) === state) return;
+        // Re-adding it puts it after the papers that finished before.
+        this.states.delete(paper);
+        this.states.set(paper, state);
+        this.fillProgress();
+    }
+
+    /**
+     * Fill the bar from the left, whichever paper is searched next: free copies
+     * are searched before the institution's, so papers finish out of list order.
+     */
+    private fillProgress() {
+        // Finished papers sort first, in the order they finished. Once the institution is
+        // searched, a paper without a free copy is only waiting for its turn there.
+        const rest: SegmentState[] = ['checked', 'current', 'pending'];
+        const filled = [...this.states.values()].map(state => this.institutionPass && state === 'checked' ? 'pending' : state)
+            .sort((a, b) => rest.indexOf(a) - rest.indexOf(b));
+        for (const [i, state] of filled.entries()) {
+            const segment = this.progress.children[i] as HTMLElement;
+            if (segment.dataset.state !== state) segment.dataset.state = state;
+        }
     }
 
     waiting(done: number, saved: number, status: string) {
@@ -439,13 +461,13 @@ export class SelectionView {
     private updateProgress(done: number, saved: number, current?: Paper, institutionTotal?: number) {
         // A free search can leave a paper waiting for a second pass through the library.
         if (this.current !== current) {
-            const previous = this.current && this.segments.get(this.current);
-            if (previous?.dataset.state === 'current') previous.dataset.state = 'checked';
-            const active = current && this.segments.get(current);
-            if (active) active.dataset.state = 'current';
+            if (this.current && this.states.get(this.current) === 'current') this.states.set(this.current, 'checked');
+            if (current) this.states.set(current, 'current');
             this.current = current;
         }
-        const total = institutionTotal ?? this.segments.size;
+        this.institutionPass = institutionTotal !== undefined;
+        this.fillProgress();
+        const total = institutionTotal ?? this.states.size;
         // Papers still to resolve can outnumber the requests left today.
         const left = total - done;
         const progress = institutionTotal ? `${left} ${left === 1 ? 'paper' : 'papers'} left` : `${done} of ${total} checked`;
@@ -592,7 +614,7 @@ export class SelectionView {
         this.panel();
         this.progress.hidden = true;
         this.progress.replaceChildren();
-        this.segments.clear();
+        this.states.clear();
         this.current = undefined;
         this.detail.className = '';
         this.root.removeAttribute('data-running');
