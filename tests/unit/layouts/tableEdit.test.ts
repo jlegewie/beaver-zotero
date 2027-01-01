@@ -138,6 +138,12 @@ describe("editing a table", () => {
         const spec = base();
         const edit = { op: "clear" as const, row: spec.rows[0].id, column: "n", expectedCell: spec.rows[0].cells.n };
         expect(cellEditMutations(spec, edit).ok).toBe(true);
+        spec.rows[0].cells.n = { ...edit.expectedCell, reasoning: "Updated explanation", evidence: [] };
+        expect(cellEditMutations(spec, edit).ok).toBe(true);
+        const user = { ...edit.expectedCell, provenance: "user" as const, reasoning: "My note" };
+        spec.rows[0].cells.n = user;
+        expect(cellEditMutations(spec, edit).ok).toBe(false);
+        expect(cellEditMutations(spec, { ...edit, expectedCell: { ...user, reasoning: "Other note" } }).ok).toBe(false);
         expect(cellEditMutations(spec, { ...edit, expectedCell: null }).ok).toBe(false);
         delete spec.rows[0].cells.n;
         expect(cellEditMutations(spec, edit).ok).toBe(false);

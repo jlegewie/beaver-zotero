@@ -1,6 +1,6 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { isManualColumn, type Cell, type CellValue, type Column } from "@beaver/agent-core/layouts/table";
-import { cellConflict } from "@beaver/agent-core/layouts/tableEdit";
+import { CELL_CHANGED, editableCellKey } from "@beaver/agent-core/layouts/tableEdit";
 import { Icon, TickIcon } from "../../icons";
 import Button from "../../primitives/Button";
 import { isImeKeyEvent } from "../../primitives/ime";
@@ -143,12 +143,26 @@ function TextEditor(props: EditorProps): React.ReactElement {
     const initialNote = base?.provenance === "user" ? (base.reasoning ?? "") : "";
     const answer = edit?.answer ?? initial;
     const note = edit?.note ?? initialNote;
+    const latestKey = editableCellKey(cell);
+    const conflict = !!edit && editableCellKey(base) !== latestKey;
     const change = (answer: string, note: string) =>
-        setEdit(answer === initial && note === initialNote ? undefined : { base, answer, note });
-    const draft = answer !== initial ? answerRef : note !== initialNote ? noteRef : undefined;
-    const conflict = edit && cellConflict(base ?? null, cell);
-    const disabledReason = props.disabledReason ?? (conflict && "This cell changed elsewhere. Copy your draft before cancelling.");
-    const { rootRef, saving, protectedEdit, feedback, problem, removed, save, cancel } = useEditor({ ...props, disabledReason }, draft);
+        setEdit(!conflict && answer === initial && note === initialNote ? undefined : { base, answer, note });
+    const draft = answer !== initial ? answerRef : note !== initialNote ? noteRef : conflict ? answerRef : undefined;
+    const { rootRef, saving, protectedEdit, feedback, problem, removed, save, cancel } = useEditor(props, draft);
+    const canReplace = conflict && !saving && !props.disabledReason && !removed;
+    // A new entry must invalidate a press that began on the previous one.
+    const saveKey = `${canReplace ? "replace" : "save"}:${latestKey}`;
+    const focusedSave = useRef<HTMLButtonElement | null>(null);
+    useLayoutEffect(() => {
+        const previous = focusedSave.current;
+        if (previous && !previous.isConnected) {
+            focusedSave.current = null;
+            answerRef.current?.focus({ preventScroll: true });
+        }
+    }, [saveKey]);
+    const latest = cell?.outcome === "not_reported" ? "Not reported" :
+        cell?.outcome === "failed" ? cell.error : initialText(cell) || "Empty";
+    const latestNote = cell?.provenance === "user" ? cell.reasoning : undefined;
 
     useLayoutEffect(() => {
         const field = answerRef.current;
@@ -157,7 +171,7 @@ function TextEditor(props: EditorProps): React.ReactElement {
         field.setSelectionRange(field.value.length, field.value.length);
     }, [inline]);
 
-    const saveDisabled = saving || removed || !!disabledReason;
+    const saveDisabled = saving || removed || !!props.disabledReason;
     const [copied, setCopied] = useState<string>();
     const draftText = [answer, note].filter(Boolean).join("\n\n");
     const trimmed = answer.trim();
@@ -178,7 +192,7 @@ function TextEditor(props: EditorProps): React.ReactElement {
             cancel();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            submit();
+            if (!conflict) submit();
         }
     };
 
@@ -224,27 +238,28 @@ function TextEditor(props: EditorProps): React.ReactElement {
                 </label>
             )}
             {!manual && <p className="rt-cell-editor-hint">Fills won’t change your answer.</p>}
-            {feedback}
-            {conflict && !saving && !props.disabledReason && initialText(cell) ? (
-                <details className="rt-cell-editor-hint">
-                    <summary>Latest entry</summary>
-                    <div className="rt-editor-latest">{initialText(cell)}</div>
-                </details>
+            {canReplace && problem === CELL_CHANGED ? null : feedback}
+            {canReplace ? (
+                <div className="rt-cell-editor-hint" role="status">
+                    This cell changed elsewhere. Save mine replaces the latest entry.
+                    <div className="rt-editor-latest">{latest}{latestNote && `\nNote: ${latestNote}`}</div>
+                </div>
             ) : null}
             <div className="rt-cell-editor-actions">
-                {draft && problem && props.onCopy ? (
-                    <Button variant="ghost-secondary" onClick={() => {
+                {draft && (problem || canReplace) && props.onCopy ? (
+                    <Button key="copy" variant="ghost-secondary" onClick={() => {
                         props.onCopy?.(draftText);
                         setCopied(draftText);
                     }}>
                         {copied === draftText ? "Copied" : "Copy draft"}
                     </Button>
-                ) : manual ? (
-                    cell && <Button variant="ghost-secondary" disabled={saveDisabled} onClick={() => void save({ op: "clear" })}>
+                ) : canReplace ? null : manual ? (
+                    cell && <Button key={`clear:${latestKey}`} variant="ghost-secondary" disabled={saveDisabled} onClick={() => void save({ op: "clear" })}>
                         Clear entry
                     </Button>
                 ) : (
                     <Button
+                        key={`not-reported:${latestKey}`}
                         variant="ghost-secondary"
                         disabled={saveDisabled}
                         title="The item does not say"
@@ -257,8 +272,17 @@ function TextEditor(props: EditorProps): React.ReactElement {
                 <Button variant="outline" disabled={saving} onClick={cancel}>
                     Cancel
                 </Button>
-                <Button variant="solid" disabled={saveDisabled || !trimmed} loading={saving} title="⌘/Ctrl+Enter" onClick={submit}>
-                    Save
+                <Button
+                    key={saveKey}
+                    variant="solid"
+                    disabled={saveDisabled || !trimmed}
+                    loading={saving}
+                    title={canReplace ? undefined : "⌘/Ctrl+Enter"}
+                    onFocus={(event) => { focusedSave.current = event.currentTarget; }}
+                    onBlur={() => { focusedSave.current = null; }}
+                    onClick={submit}
+                >
+                    {canReplace ? "Save mine" : "Save"}
                 </Button>
             </div>
         </div>

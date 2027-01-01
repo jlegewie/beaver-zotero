@@ -120,8 +120,9 @@ describe('Beaver tab kinds', () => {
         pane.remove();
     });
 
-    it('guards moves and bulk closes until the editor releases its draft', async () => {
+    it('guards moves but leaves single and bulk tab closes to Zotero', async () => {
         const win = windows[0];
+        const close = win.Zotero_Tabs.close;
         notes.moveToNewWindow = vi.fn(async () => ({ ok: true as const }));
         await notes.open({ id: 'N1' }, { window: win });
         const [tab] = listBeaverTabs();
@@ -132,12 +133,18 @@ describe('Beaver tab kinds', () => {
         tab.pane.appendChild(field);
         await win.Zotero_Tabs.tabHooks.moveToNewWindow.beaver({ id: tab.tabID });
         expect(notes.moveToNewWindow).not.toHaveBeenCalled();
-        win.Zotero_Tabs.close([tab.tabID]);
+        expect(kept).toHaveBeenCalledOnce();
+        field.remove();
+        const moving = win.Zotero_Tabs.tabHooks.moveToNewWindow.beaver({ id: tab.tabID });
+        tab.pane.appendChild(field);
+        await moving;
+        expect(notes.moveToNewWindow).toHaveBeenCalledOnce();
         expect(kept).toHaveBeenCalledTimes(2);
         expect(released).toEqual([]);
-        field.remove();
-        win.Zotero_Tabs.close(tab.tabID);
-        expect(released).toEqual(['note:N1']);
+        await notes.open({ id: 'N2' }, { window: win });
+        expect(win.Zotero_Tabs.close).toBe(close);
+        win.Zotero_Tabs.close(listBeaverTabs().map((entry) => entry.tabID));
+        expect(released).toEqual(['note:N1', 'note:N2']);
     });
 
     it('types every kind as beaver-<kind>, which Zotero reads as the content type beaver', () => {

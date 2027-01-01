@@ -128,7 +128,7 @@ interface TabsApi {
         onClose?: () => void;
     }): { id: string; container: Element };
     select(id: string): void;
-    close(ids?: string | string[], options?: unknown): void;
+    close(ids: string | string[]): void;
     rename(id: string, title?: string): Promise<void>;
     getState(): SessionTab[];
     selectedID: string;
@@ -266,10 +266,6 @@ export function unregisterBeaverTabKind(kind: string): void {
 // Tab-type hooks
 // ---------------------------------------------------------------------------
 
-// Zotero calls onClose after removing the tab. Guard the synchronous
-// close command instead, including keyboard and multi-tab closes.
-const closeGuards = new WeakMap<TabsApi, () => void>();
-
 function retainEdit(entry: BeaverTabEntry): boolean {
     const editor = entry.pane.querySelector('[data-protected-edit]');
     if (!editor) return false;
@@ -294,38 +290,6 @@ export function closeAfterCellEdit(pane: HTMLElement | null, close: () => void):
     });
     observer.observe(pane, { childList: true, subtree: true, attributeFilter: ['data-protected-edit'] });
     editor.dispatchEvent(new win.Event('beaver-table-removed'));
-}
-
-function guardTabClose(win: Window, tabs: TabsApi): void {
-    if (closeGuards.has(tabs)) return;
-    const close = tabs.close;
-    const guarded: TabsApi['close'] = function (ids, options) {
-        if (active && !closingOwnTabs) {
-            for (const id of Array.isArray(ids) ? ids : [ids || tabs.selectedID]) {
-                const entry = entries.get(id);
-                if (entry?.win === win && !isClosing(win) && retainEdit(entry)) return;
-            }
-        }
-        return close.call(tabs, ids, options);
-    };
-    const guardWindow = (event: Event) => {
-        if (event.target !== win && event.target !== win.document) return;
-        for (const entry of entries.values()) {
-            if (entry.win === win && retainEdit(entry)) {
-                event.preventDefault();
-                return;
-            }
-        }
-    };
-    win.addEventListener('close', guardWindow);
-    win.addEventListener('DOMWindowClose', guardWindow);
-    tabs.close = guarded;
-    closeGuards.set(tabs, () => {
-        win.removeEventListener?.('close', guardWindow);
-        win.removeEventListener?.('DOMWindowClose', guardWindow);
-        if (tabs.close === guarded) tabs.close = close;
-        closeGuards.delete(tabs);
-    });
 }
 
 function installTabHooks(win: Window): boolean {
@@ -389,8 +353,6 @@ function focusBeaverTab(tabID: string, last: Element | null): void {
 }
 
 function uninstallTabHooks(win: Window): void {
-    const tabs = tabsOf(win);
-    if (tabs) closeGuards.get(tabs)?.();
     const hooks = tabsOf(win)?.tabHooks;
     if (!hooks) return;
     delete hooks.getTitle?.[BEAVER_TAB_CONTENT_TYPE];
@@ -472,7 +434,6 @@ export function addBeaverTab<Ref>(win: Window, options: AddBeaverTabOptions<Ref>
     };
     slot.entry = entry;
     entries.set(id, entry);
-    guardTabClose(win, tabs);
     return { tabID: id, pane };
 }
 
@@ -527,7 +488,8 @@ export async function moveBeaverTabToNewWindow(tabID: string): Promise<void> {
             if (!entry.win.closed) Zotero.alert(entry.win as any, 'Beaver', outcome.error);
             return;
         }
-        closeBeaverTab(tabID);
+        // Opening a window can take long enough to start another edit.
+        if (entries.get(tabID) === entry && !retainEdit(entry)) closeBeaverTab(tabID);
     } catch (error) {
         logger(`beaverTabs: move to a new window failed: ${String(error)}`, 1);
     }
@@ -554,8 +516,6 @@ function releaseEntry(entry: BeaverTabEntry): void {
         logger(`beaverTabs: releasing a ${entry.kind} tab failed: ${String(error)}`, 1);
     }
     entry.pane.remove();
-    const tabs = tabsOf(entry.win);
-    if (tabs && ![...entries.values()].some((other) => other.win === entry.win)) closeGuards.get(tabs)?.();
 }
 
 /**

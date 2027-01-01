@@ -1552,6 +1552,54 @@ describe('editing cells and filling from rows and columns', () => {
         expect(cellEditing.onEdit).not.toHaveBeenCalled();
         expect(editor()?.textContent).toContain('changed elsewhere');
         expect(field.value).toBe('My draft');
+        click(Array.from(editor()!.querySelectorAll('button')).find((button) => button.textContent === 'Save mine')!);
+        await flush();
+        expect(cellEditing.onEdit).toHaveBeenCalledWith(next.rows[2], expect.anything(),
+            expect.objectContaining({ value: { kind: 'text', text: 'My draft' } }));
+    });
+
+    it('never turns a Copy draft press into a Not reported write when a fill ends', () => {
+        const spec = table();
+        const cellEditing = editing();
+        const onCopy = vi.fn();
+        mount({ table: spec, cellEditing, onCopy });
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        type(editor()!.querySelector('textarea')!, 'My draft');
+        const blocked = { ...cellEditing, disabledReason: 'Fill in progress' };
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing: blocked, onCopy })));
+        const copy = Array.from(editor()!.querySelectorAll('button')).find((button) => button.textContent === 'Copy draft')!;
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing, onCopy })));
+        expect(copy.isConnected).toBe(false);
+        click(copy);
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+    });
+
+    it('keeps the original text as a draft and invalidates a replacement press on another update', () => {
+        const spec = table();
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'effect'));
+        click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        const original = field.value;
+        type(field, original + 'B');
+        const update = (text: string) => {
+            const next = structuredClone(spec);
+            next.rows[0].cells.effect = { outcome: 'answered', provenance: 'user', value: { kind: 'text', text } };
+            act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        };
+        update('C');
+        type(field, original);
+        expect(field.value).toBe(original);
+        expect(editor()?.hasAttribute('data-protected-edit')).toBe(true);
+        const replace = Array.from(editor()!.querySelectorAll('button')).find((button) => button.textContent === 'Save mine')!;
+        replace.focus();
+        update('D');
+        expect(replace.isConnected).toBe(false);
+        expect(document.activeElement).toBe(field);
+        click(replace);
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
     });
 
     it('lets the user retry or cancel a draft if the save rejects', async () => {

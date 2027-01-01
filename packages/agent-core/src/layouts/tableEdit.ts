@@ -11,6 +11,7 @@
  */
 
 import {
+    cellValueText,
     IDENTIFIER_COLUMN_ID,
     isManualColumn,
     isUserWritableColumn,
@@ -717,10 +718,15 @@ export type TableCellEdit =
         | { op: "restore" }
     ));
 
-/** Compare at render time and again under the write lock. Null means an empty cell. */
-export function cellConflict(expected: Cell | null, current?: Cell): string | undefined {
-    if (JSON.stringify(expected) !== JSON.stringify(current ?? null))
-        return "This cell changed elsewhere. Reopen it to see the latest entry.";
+export const CELL_CHANGED = "This cell changed elsewhere. Check the latest entry before trying again.";
+
+/** The entry an edit can overwrite. Saving keeps the latest model evidence. */
+export function editableCellKey(cell?: Cell | null): string {
+    return JSON.stringify([
+        cell?.outcome, cell?.provenance, cell?.stale, cell?.value?.kind,
+        cell?.value?.kind === "text" ? cell.value.text : cellValueText(cell?.value),
+        cell?.provenance === "user" ? cell.reasoning : undefined,
+    ]);
 }
 
 /** The engine mutations for a cell edit, checked against the table as it stands. */
@@ -742,8 +748,8 @@ export function cellEditMutations(
     if (!column) return { ok: false, code: "unknown_column", message: "This column is no longer in the table." };
     if (!isUserWritableColumn(column))
         return { ok: false, code: "invalid_edit", message: `“${column.header}” is not editable.` };
-    const conflict = edit.expectedCell !== undefined && cellConflict(edit.expectedCell, row.cells[column.id]);
-    if (conflict) return { ok: false, code: "invalid_edit", message: conflict };
+    if (edit.expectedCell !== undefined && editableCellKey(edit.expectedCell) !== editableCellKey(row.cells[column.id]))
+        return { ok: false, code: "invalid_edit", message: CELL_CHANGED };
     if (isManualColumn(column) && edit.op === "not_reported")
         return { ok: false, code: "invalid_edit", message: "Manual columns have no Not reported option." };
     if (edit.op === "restore" || (edit.op === "clear" && isManualColumn(column)))
