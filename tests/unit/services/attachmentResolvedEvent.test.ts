@@ -34,27 +34,13 @@ beforeEach(() => {
 });
 
 describe('emitAttachmentResolved', () => {
-    it('sends the failure reason and the attempt trail in snake_case', () => {
-        emitAttachmentResolved({
-            ...base,
-            failureReason: 'bot_challenge',
-            attempts: [
-                { accessMethod: 'doi', host: 'doi.org', outcome: 'bot_challenge', status: 403 },
-                { accessMethod: 'openalex', outcome: 'no_pdf_found' },
-            ],
+    it.each(['needs_sign_in', 'needs_check', 'bot_challenge'])('sends only attachment fields and the %s hint', failureReason => {
+        const payload = { ...base, failureReason, accessMethod: 'library', attempts: [{ host: 'private.example' }] };
+        emitAttachmentResolved(payload);
+        expect(wire()).toEqual({
+            type: 'attachment_resolved', thread_id: 'thread-1', library_id: 1, library_ref: 'u',
+            zotero_key: 'ITEM0001', attachment_status: 'failed', failure_reason: failureReason,
         });
-        expect(wire()).toMatchObject({
-            type: 'attachment_resolved',
-            thread_id: 'thread-1',
-            attachment_status: 'failed',
-            failure_reason: 'bot_challenge',
-            attempts: [
-                { access_method: 'doi', host: 'doi.org', outcome: 'bot_challenge', status: 403 },
-                { access_method: 'openalex', outcome: 'no_pdf_found' },
-            ],
-        });
-        expect(wire().attempts[1]).not.toHaveProperty('host');
-        expect(wire().attempts[1]).not.toHaveProperty('status');
     });
 
     it('sends the recovery site whose check stopped the fetch', () => {
@@ -65,23 +51,12 @@ describe('emitAttachmentResolved', () => {
         expect(wire()).not.toHaveProperty('blocked_host');
     });
 
-    it('sends the attempts of an available attachment without a failure reason', () => {
-        emitAttachmentResolved({
-            ...base,
-            attachmentStatus: 'available',
-            attachmentKey: '1-PDFKEY01',
-            accessMethod: 'openalex',
-            attempts: [{ accessMethod: 'openalex', host: 'oa.example', outcome: 'ok' }],
+    it('keeps the saved attachment key without diagnostics', () => {
+        emitAttachmentResolved({ ...base, attachmentStatus: 'available', attachmentKey: '1-PDFKEY01' });
+        expect(wire()).toEqual({
+            type: 'attachment_resolved', thread_id: 'thread-1', library_id: 1, library_ref: 'u',
+            zotero_key: 'ITEM0001', attachment_status: 'available', attachment_key: '1-PDFKEY01',
         });
-        expect(wire()).toMatchObject({ attachment_status: 'available', attempts: [{ outcome: 'ok' }] });
-        expect(wire()).not.toHaveProperty('failure_reason');
-    });
-
-    it('omits both fields for an old-style payload and for an empty trail', () => {
-        emitAttachmentResolved({ ...base, attempts: [] });
-        expect(wire()).not.toHaveProperty('attempts');
-        expect(wire()).not.toHaveProperty('failure_reason');
-        expect(wire()).toMatchObject({ elapsed_ms: 1200, library_ref: 'u' });
     });
 
     it('sends nothing without a thread or a connection', () => {

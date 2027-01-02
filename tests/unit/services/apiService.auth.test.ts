@@ -59,6 +59,18 @@ describe('ApiService authentication recovery', () => {
         vi.unstubAllGlobals();
     });
 
+    it('discards echoed private retrieval data even on validation errors', async () => {
+        const response = new Response(JSON.stringify({ detail: 'private attempt' }), { status: 422 });
+        fetchMock.mockResolvedValue(response);
+        const actions = new AgentActionsService('https://api.example.com');
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ status: 422 });
+        expect(response.bodyUsed).toBe(false);
+        fetchMock.mockResolvedValue(new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 403 }));
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ code: 'CREDENTIALS_BLOCKED' });
+        fetchMock.mockResolvedValue(new Response('private attempt', { status: 503 }));
+        await expect(actions.pdfFetchSummaries(['id'])).rejects.toMatchObject({ name: 'ServerError' });
+    });
+
     it.each(['retry', 'refresh failure'])('keeps search terms private during a 401 %s', async outcome => {
         const threads = new ThreadService('https://api.example.com');
         fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));

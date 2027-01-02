@@ -16,10 +16,7 @@ import { attachmentResolvedReport, type AttachmentResolvedPayload } from '../att
 export function emitAttachmentResolved(transport: AgentService, payload: AttachmentResolvedPayload): void {
     if (!payload.threadId) return;
     if (!transport.isConnected()) {
-        logger(
-            `emitAttachmentResolved: ws not connected; dropping event for ${payload.libraryId}-${payload.zoteroKey}`,
-            2,
-        );
+        logger('emitAttachmentResolved: socket disconnected, dropping attachment event', 2);
         return;
     }
     transport.send({ type: 'attachment_resolved', ...attachmentResolvedReport(payload), thread_id: payload.threadId });

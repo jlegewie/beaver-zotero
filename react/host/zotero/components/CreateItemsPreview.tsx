@@ -14,6 +14,7 @@ import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'awaiting';
 
 interface CreateItemsPreviewProps {
+    isCallOpen?: boolean;
     /** Array of create_item agent actions */
     actions: AgentAction[];
     /** Current status of the actions (batch status) */
@@ -66,9 +67,10 @@ function getStatusIndicator(status: ActionStatus): { icon: React.FC<React.SVGPro
  */
 const CreateItemPreviewRow: React.FC<{
     action: AgentAction;
+    isCallOpen: boolean;
     shouldShowStatusIcons: boolean;
     getTextClasses: (defaultClass?: string) => string;
-}> = ({ action, shouldShowStatusIcons, getTextClasses }) => {
+}> = ({ action, isCallOpen, shouldShowStatusIcons, getTextClasses }) => {
     const proposedData = action.proposed_data as CreateItemProposedData;
     const resultData = action.result_data as CreateItemResultData | undefined;
     const item = proposedData?.item;
@@ -77,8 +79,8 @@ const CreateItemPreviewRow: React.FC<{
 
     // Track background PDF fetch for applied items
     const pdfStatus = usePdfFetchStatus(
-        actionStatus === 'applied' ? resultData?.library_id : undefined,
-        actionStatus === 'applied' ? resultData?.zotero_key : undefined
+        isCallOpen && actionStatus === 'applied' ? resultData?.library_id : undefined,
+        isCallOpen && actionStatus === 'applied' ? resultData?.zotero_key : undefined
     );
     const { openItemMenu, itemMenu } = useItemContextMenu();
     // Only an applied action has created a library item for the menu to act on.
@@ -122,10 +124,10 @@ const CreateItemPreviewRow: React.FC<{
                 />
 
                 {/* Background PDF fetch indicator */}
-                {pdfStatus.isLoading && (
+                {isCallOpen && pdfStatus.isLoading && (
                     <div className="display-flex items-center gap-1 font-color-secondary text-sm">
                         <Spinner size={12} />
-                        <span>Fetching PDF…</span>
+                        <span>Getting PDF…</span>
                     </div>
                 )}
             </div>
@@ -160,6 +162,7 @@ const CreateItemPreviewRow: React.FC<{
 export const CreateItemsPreview: React.FC<CreateItemsPreviewProps> = ({
     actions,
     status: propStatus,
+    isCallOpen = false,
     showStatusIcons,
 }) => {
     // Compute overall status from actions if not provided
@@ -184,6 +187,7 @@ export const CreateItemsPreview: React.FC<CreateItemsPreviewProps> = ({
                     <CreateItemPreviewRow
                         key={action.id}
                         action={action}
+                        isCallOpen={isCallOpen}
                         shouldShowStatusIcons={shouldShowStatusIcons}
                         getTextClasses={getTextClasses}
                     />

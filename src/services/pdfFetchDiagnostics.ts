@@ -9,8 +9,17 @@
  * Esbuild-safe: no `react/*` imports, no bare `addon`.
  */
 
+import type { LibraryFailureDetail } from './pdfRecovery/library/types';
+
 /** Message of the error raised when the fetch budget elapses or the task is aborted. */
 export const PDF_FETCH_CANCELLED_MESSAGE = 'PDF fetch cancelled or timed out';
+
+/**
+ * Access method of a download through the user's library. Its checks are
+ * met in the library's own cookie container, so they say nothing about the
+ * site in Zotero's: they never count as challenged hosts.
+ */
+export const LIBRARY_ACCESS_METHOD = 'library';
 
 /** Most attempts reported for one fetch. */
 export const MAX_PDF_FETCH_ATTEMPTS = 12;
@@ -59,18 +68,26 @@ export interface PdfFetchAttempt {
      * or its redirect was skipped.
      */
     host?: string;
-    outcome: PdfFetchOutcome;
+    /** What happened; for the user's library (`LIBRARY_ACCESS_METHOD`), its own reason when it gave one. */
+    outcome: PdfFetchOutcome | LibraryFailureDetail;
+    /** The request was held back by local pacing. */
+    skipped?: boolean;
     /** HTTP status of the error that decided the outcome, when it had one. */
     status?: number;
 }
 
-/** Why the task failed: an attempt outcome or one of the task-level reasons. */
+/** Why the task failed: an attempt outcome, one of the task-level reasons, or the library's (`LibraryFailure`). */
 export type PdfFetchFailureReason =
     | PdfFailureOutcome
     | 'no_sources'
     | 'timeout'
     | 'unsupported_type'
-    | 'no_attempts';
+    | 'no_attempts'
+    | 'needs_sign_in'
+    | 'sign_in_failed'
+    | 'needs_check'
+    | 'no_pdf'
+    | 'library_limit';
 
 /**
  * A failure a source outside Zotero's resolver cascade has classified
@@ -78,22 +95,24 @@ export type PdfFetchFailureReason =
  */
 export class PdfFetchFailure extends Error {
     /** @param url The page that answered this way, when it says more than the site's host (a check on another host). */
-    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string) {
+    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string, readonly httpStatus?: number) {
         super(message);
         this.name = 'PdfFetchFailure';
     }
 }
 
 interface ClassifiedError {
+    skipped?: boolean;
     outcome: PdfFailureOutcome;
     status?: number;
 }
 
-/** The highest-priority error in `errors`, earliest first on ties. */
+/** Highest priority first. For equal outcomes prefer an actual response over a pacing skip. */
 function mostInformative<T extends ClassifiedError>(errors: T[]): T | undefined {
     let best: T | undefined;
     for (const error of errors) {
-        if (!best || PDF_FAILURE_PRIORITY.indexOf(error.outcome) < PDF_FAILURE_PRIORITY.indexOf(best.outcome)) {
+        if (!best || (best.skipped && !error.skipped && best.outcome === error.outcome)
+            || PDF_FAILURE_PRIORITY.indexOf(error.outcome) < PDF_FAILURE_PRIORITY.indexOf(best.outcome)) {
             best = error;
         }
     }
@@ -153,7 +172,7 @@ export function classifyRequestError(error: unknown): ClassifiedError {
     if (e?.name === 'PdfFetchFailure' && PDF_FAILURE_PRIORITY.includes(e.outcome)) return { outcome: e.outcome };
     if (e?.name === 'ChallengeUrlSkipped') return { outcome: 'captcha_skipped' };
     // Beaver's own pacing held the request back (`SiteBusySkipped`).
-    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited' };
+    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited', skipped: true };
     if (message.startsWith('BrowserRequest:')) return { outcome: 'bot_challenge' };
     if (message === PDF_FETCH_CANCELLED_MESSAGE) return { outcome: 'cancelled' };
 
@@ -217,10 +236,15 @@ interface Entry {
     accessMethod?: string;
     host?: string;
     requests: number;
+    /** Additional response evidence private to retrieval history. */
+    responseHost?: string;
+    httpStatus?: number;
     /** Each error with the host of the request it belongs to. */
     errors: Array<ClassifiedError & { host?: string }>;
     /** Set once the entry's outcome is known beyond what its errors say. */
     final?: PdfFetchOutcome;
+    /** The user's library's own account of its failure, classified separately. */
+    libraryDetail?: LibraryFailureDetail;
 }
 
 export interface PdfFetchDiagnostics {
@@ -234,7 +258,7 @@ export interface PdfFetchDiagnostics {
     /** The fetch was cancelled or abandoned. Later callbacks are ignored. */
     stop(): void;
     /** A file was downloaded by the latest entry. */
-    markSucceeded(): void;
+    markSucceeded(url?: string): void;
     /** The downloaded file's type cannot be attached. */
     markUnsupportedType(): void;
     /**
@@ -243,13 +267,15 @@ export interface PdfFetchDiagnostics {
      * classified like a cascade error. Recorded even after the cascade
      * stopped, since such a source runs on its own budget.
      */
-    recordSourceAttempt(accessMethod: string, host: string, error?: unknown): void;
+    recordSourceAttempt(accessMethod: string, host: string, error?: unknown, libraryDetail?: LibraryFailureDetail): void;
     /**
-     * Wire-ready attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
+     * Resolver attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
      * Over the cap the last attempt is kept, so a fallback source that runs
      * after a long cascade is still reported.
      */
     attempts(): PdfFetchAttempt[];
+    /** Library attempts are captured separately, including any session fallback. */
+    history(threw: boolean): { attempts: PdfFetchAttempt[]; failure: string };
     /**
      * Hosts any request was challenged on (`bot_challenge`) or skipped at for
      * a challenge (`captcha_skipped`). Unlike `attempts()`, which keeps one
@@ -295,19 +321,21 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
     // or a meta refresh ends on another host and still reads `no_pdf_found`,
     // and a DOI that doi.org answers with a page of its own (several registered
     // destinations) reads `already_tried`. Both are rare.
-    const resolve = (): PdfFetchAttempt[] => entries
+    const resolve = (history = false): PdfFetchAttempt[] => entries
         .filter(entry => entry.requests > 0)
         .map((entry) => {
             const worst = entry.final ? undefined : mostInformative(entry.errors);
             const outcome: PdfFetchOutcome = entry.final
                 ?? worst?.outcome
                 ?? (isDoiResolverHost(entry.host) ? 'already_tried' : 'no_pdf_found');
-            const host = worst?.host ?? entry.host;
+            const host = (history && entry.responseHost) || worst?.host || entry.host;
+            const status = history ? entry.httpStatus ?? worst?.status : worst?.status;
             return {
                 ...(entry.accessMethod ? { accessMethod: entry.accessMethod } : {}),
                 ...(host ? { host } : {}),
-                outcome,
-                ...(worst?.status !== undefined ? { status: worst.status } : {}),
+                outcome: entry.libraryDetail ?? outcome,
+                ...(worst?.skipped ? { skipped: true } : {}),
+                ...(status !== undefined ? { status } : {}),
             };
         });
 
@@ -318,6 +346,10 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
         if (inFlight && !inFlight.final && inFlight.errors.length === 0) inFlight.final = 'cancelled';
         stopped = true;
     };
+
+    const cap = (all: PdfFetchAttempt[]) => all.length <= MAX_PDF_FETCH_ATTEMPTS
+        ? all
+        : [...all.slice(0, MAX_PDF_FETCH_ATTEMPTS - 1), all[all.length - 1]];
 
     return {
         onAccessMethodStart(accessMethod) {
@@ -342,29 +374,35 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             stop();
         },
         stop,
-        markSucceeded() {
+        markSucceeded(url) {
             succeeded = true;
             const entry = latest();
-            if (entry) entry.final = 'ok';
+            if (entry) {
+                entry.final = 'ok';
+                if (url) entry.responseHost = hostOf(url);
+            }
         },
         markUnsupportedType() {
             unsupportedType = true;
             const entry = latest();
             if (entry) entry.final = 'not_pdf';
         },
-        recordSourceAttempt(accessMethod, host, error) {
+        recordSourceAttempt(accessMethod, host, error, libraryDetail) {
             const entry: Entry = { accessMethod, host, requests: 1, errors: [] };
             if (error === undefined) {
                 entry.final = 'ok';
                 succeeded = true;
             } else {
                 entry.errors.push({ ...classifyRequestError(error), host });
+                if (error instanceof PdfFetchFailure) entry.httpStatus = error.httpStatus;
+                if (libraryDetail) entry.libraryDetail = libraryDetail;
             }
             entries.push(entry);
         },
         challengedHosts() {
             const hosts = new Set<string>();
             for (const entry of entries) {
+                if (entry.accessMethod === LIBRARY_ACCESS_METHOD) continue;
                 for (const error of entry.errors) {
                     if (error.host && (error.outcome === 'bot_challenge' || error.outcome === 'captcha_skipped')) hosts.add(error.host);
                 }
@@ -372,10 +410,14 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             return hosts;
         },
         attempts() {
-            const all = resolve();
-            return all.length <= MAX_PDF_FETCH_ATTEMPTS
-                ? all
-                : [...all.slice(0, MAX_PDF_FETCH_ATTEMPTS - 1), all[all.length - 1]];
+            return cap(resolve());
+        },
+        history(threw) {
+            const attempts = resolve(true).filter(a => a.accessMethod !== LIBRARY_ACCESS_METHOD);
+            const outcomes = new Set(attempts.map(a => a.outcome));
+            const failure = outcomes.has('ok') ? 'not_saved' : timedOut ? 'timeout' : unsupportedType ? 'unsupported_type'
+                : PDF_FAILURE_PRIORITY.find(outcome => outcomes.has(outcome)) ?? (threw ? 'error' : 'no_attempts');
+            return { attempts, failure };
         },
         failureReason({ resolverCount, threw }) {
             if (resolverCount === 0) return 'no_sources';

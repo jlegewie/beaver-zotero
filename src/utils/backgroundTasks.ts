@@ -215,6 +215,7 @@ export function cancelTask(id: string): void {
  * @param itemKey - Item key
  */
 export function cancelTasksForItem(libraryId: number, itemKey: string): void {
+    Zotero.Beaver?.pdfRecovery?.cancelForItem(libraryId, itemKey);
     for (const [id, task] of tasks.entries()) {
         if (
             task.libraryId === libraryId &&

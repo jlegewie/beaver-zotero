@@ -33,6 +33,10 @@ export type VersionUpdateAction =
     | { type: 'open-beaver'; label: string }
     | { type: 'quick-prompt'; label: string }
     | { type: 'open-url'; label: string; url: string }
+    /** Open the University Library settings. Where Zotero can't sign in to a
+     *  library, a beta's note is skipped and a release's note opens Beaver
+     *  instead (`react/hooks/useUpgradeHandler.ts`). */
+    | { type: 'library-settings'; label: string }
     /** Open Beaver with an action's /command in the chat input, bound to the
      *  current selection like the home launcher. `requiresPlusTools`: the
      *  feature runs only with Plus Tools (Beaver model, or own model with Plus
@@ -787,6 +791,28 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         ],
         inPanel: true,
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.34.0" target='_blank'>Full changelog</a>`,
+    },
+    {
+        version: "0.35.0-beta.2",
+        title: "Get the PDF, open access or through your library",
+        text: "Beaver finds the PDF and attaches it to your Zotero item. If there is no free copy, it can now use your university library's subscriptions.",
+        featureList: [
+            {
+                title: "70 million open access PDFs",
+                description: "Beaver looks for a free copy first, for papers you import and papers you already have.",
+            },
+            {
+                title: "Paywalled PDFs through your library",
+                description: "Connect your university library, and Beaver can use its subscriptions to download PDFs. Requires Zotero 9 or later.",
+            },
+            {
+                title: "Find missing PDFs in Zotero",
+                description: "Select papers, right-click and choose “Find Missing PDFs with Beaver…”.  Requires Zotero 8 or later.",
+            },
+        ],
+        inPanel: false,
+        primaryAction: { type: 'library-settings', label: 'Connect your library' },
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.35.0-beta.2" target='_blank'>Full changelog</a>`,
     },
 ];
 

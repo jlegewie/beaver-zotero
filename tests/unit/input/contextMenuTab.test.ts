@@ -42,7 +42,7 @@ describe("ContextMenu tab order", () => {
         vi.clearAllMocks();
     });
 
-    function mount(footer?: React.ReactNode) {
+    function mount(footer?: React.ReactNode, onClose = vi.fn()) {
         container = document.createElement("div");
         document.body.appendChild(container);
         root = createRoot(container);
@@ -50,7 +50,7 @@ describe("ContextMenu tab order", () => {
             root?.render(
                 React.createElement(ContextMenu, {
                     isOpen: true,
-                    onClose: vi.fn(),
+                    onClose,
                     position: { x: 0, y: 0 },
                     menuItems: OPTIONS,
                     footer,
@@ -104,6 +104,17 @@ describe("ContextMenu tab order", () => {
         const event = pressTab(items[0]);
         expect(event.defaultPrevented).toBe(false);
         expect(document.activeElement).toBe(items[0]);
+    });
+
+    it("dismisses the menu when Tab moves focus to another control", () => {
+        const close = vi.fn();
+        const items = mount(undefined, close);
+        const next = document.createElement("button");
+        container!.appendChild(next);
+        pressTab(items[0]);
+        act(() => next.focus());
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(next);
     });
 
     it("leaves Ctrl/Alt/Meta+Tab to the host", () => {

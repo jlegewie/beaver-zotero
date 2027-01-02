@@ -52,7 +52,7 @@ describe('reportAttachmentResolved', () => {
         await reportAttachmentResolved(blocked);
 
         expect(mocks.report).toHaveBeenCalledTimes(1);
-        expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        expect(JSON.parse(JSON.stringify(mocks.report.mock.calls[0][0]))).toEqual({
             action_id: 'action-1',
             thread_id: 'thread-1',
             library_id: 1,
@@ -61,7 +61,6 @@ describe('reportAttachmentResolved', () => {
             attachment_status: 'failed',
             failure_reason: 'bot_challenge',
             blocked_host: 'academic.oup.com',
-            attempts: [{ access_method: 'doi', host: 'academic.oup.com', outcome: 'bot_challenge', status: 403 }],
         });
         expect(mocks.delay).not.toHaveBeenCalled();
     });
@@ -142,6 +141,30 @@ describe('reportAttachmentResolved', () => {
         await reportAttachmentResolved(blocked);
 
         expect(mocks.report).toHaveBeenCalledTimes(1);
+        expect(mocks.delay).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves recovery hints when the pending import loses its original parent', async () => {
+        Object.assign(Zotero.Beaver.account, { userId: 'test' });
+        Zotero.Beaver.libraryScopeInitialized = true;
+        let itemId = 1;
+        Object.assign(Zotero, {
+            Users: { getLocalUserKey: () => 'local', getCurrentUserID: () => 1 },
+            Items: { getIDFromLibraryAndKey: () => itemId, get: () => ({ isRegularItem: () => true }) },
+        });
+        const sent: any[] = [];
+        mocks.report.mockImplementation(async (report, options) => {
+            options.assertDispatch();
+            sent.push(JSON.parse(JSON.stringify(report)));
+            return { outcome: sent.length === 1 ? 'pending' : 'recorded' };
+        });
+        mocks.delay.mockImplementationOnce(async () => { itemId++; });
+        const pdfDiagnostics = { attempts: [{ access_method: 'doi', outcome: 'forbidden', status: 403 }] };
+        await reportAttachmentResolved({ ...blocked, pdfDiagnostics });
+        expect(sent).toHaveLength(2);
+        expect(sent[0].pdf_diagnostics).toEqual(pdfDiagnostics);
+        expect(sent[1]).toMatchObject({ failure_reason: 'bot_challenge', blocked_host: 'academic.oup.com' });
+        expect(sent[1]).not.toHaveProperty('pdf_diagnostics');
         expect(mocks.delay).toHaveBeenCalledTimes(1);
     });
 

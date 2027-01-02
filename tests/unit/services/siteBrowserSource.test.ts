@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
+import { catchFile, openPdfLink, siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
 import { OFF_SITE_MS, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
 import { ChallengeUrlSkipped } from '../../../src/utils/pdfChallengeUrls';
@@ -44,6 +44,8 @@ interface Scenario {
     pdfLink: 'pdf' | 'page' | 'nothing';
     /** What the PDF link answers when it answers with a page; the paper's page again by default. */
     pdfLinkAnswer?: FakeResponse;
+    /** Final file URL after any PDF link redirect. */
+    pdfUrl?: string;
     /** What the paper's page answers with. */
     pageResponse?: FakeResponse;
     /** How long the paper's page takes to load. */
@@ -116,7 +118,7 @@ class FakeBrowser {
                 this.loadedWith = { url: uri.spec, params };
                 setTimeout(() => {
                     if (scenario.pdfLink === 'pdf') {
-                        this.sendPdf(uri.spec);
+                        this.sendPdf(scenario.pdfUrl ?? uri.spec);
                     } else if (scenario.pdfLink === 'page') {
                         this.commit(scenario.pdfLinkAnswer ?? {});
                     }
@@ -219,7 +221,7 @@ beforeEach(() => {
         nsILoadContext: {},
         nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
         nsIWebProgress: { NOTIFY_LOCATION: 1 },
-        nsIReferrerInfo: { UNSAFE_URL: 5 },
+        nsIReferrerInfo: { UNSAFE_URL: 5, SAME_ORIGIN: 6, STRICT_ORIGIN_WHEN_CROSS_ORIGIN: 8 },
         nsIWebNavigation: { LOAD_FLAGS_BYPASS_CACHE: 256 },
         nsIHttpChannel: {},
         nsITraceableChannel: {},
@@ -259,14 +261,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
 /** Run the source for the OUP paper, letting `ms` of the fake browser's timers run. */
-async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}, ms = 60_000) {
+async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}, ms = 60_000, item = ITEM) {
     const diagnostics = createPdfFetchDiagnostics();
     const pending = siteBrowserSource(site, options)({
-        item: ITEM,
+        item,
         signal: new AbortController().signal,
         assertAccess: () => {},
         diagnostics,
@@ -279,7 +282,68 @@ async function run(site = OUP, options: { pageUrl?: string; version?: string } =
     return { file: await pending, attempts: diagnostics.attempts(), challenged: diagnostics.challengedHosts() };
 }
 
+describe('catchFile', () => {
+    /** A PDF response in the library's container, as the observers of `topic` see it; returns what reached the watcher. */
+    function sendPdf(topic: string, options: { cached?: boolean }) {
+        const files: string[] = [];
+        const pages: string[] = [];
+        const stop = catchFile({ userContextId: 4_000_001 }, (bytes) => files.push(new TextDecoder().decode(bytes)), (response) => pages.push(response.url), () => {}, options);
+        const channel: any = {
+            URI: { spec: 'https://journals.example.org/a.pdf' },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true, originAttributes: { userContextId: 4_000_001 } },
+            responseStatus: 200,
+            getResponseHeader: (name: string) => {
+                if (name.toLowerCase() === 'content-type') return 'application/pdf';
+                throw new Error('NS_ERROR_NOT_AVAILABLE');
+            },
+            setNewListener: (next: unknown) => { channel.listener = next; return replacedListener; },
+        };
+        channel.QueryInterface = () => channel;
+        const calls = (globalThis as any).Services.obs.addObserver.mock.calls as Array<[unknown, string]>;
+        for (const [observer, observed] of calls) if (observed === topic) (observer as any).observe(channel, topic);
+        if (channel.listener) {
+            const bytes = new TextEncoder().encode(PDF_BYTES);
+            channel.listener.onDataAvailable(channel, bytes, 0, bytes.length);
+            channel.listener.onStopRequest(channel, 0);
+        }
+        stop();
+        return { files, pages };
+    }
+
+    it('takes a PDF read from the cache only when asked to', () => {
+        expect(sendPdf('http-on-examine-cached-response', {})).toEqual({ files: [], pages: [] });
+        expect(sendPdf('http-on-examine-cached-response', { cached: true }))
+            .toEqual({ files: [PDF_BYTES], pages: ['https://journals.example.org/a.pdf'] });
+    });
+});
+
 describe('siteBrowserSource', () => {
+    it.each(['direct', 'redirect', 'matching'])('checks the final SAGE file against the item DOI (%s)', async (route) => {
+        const doi = '10.1177/00031224241292352';
+        const origin = 'https://journals.sagepub.com';
+        const pageUrl = `${origin}/doi/${doi}`;
+        const other = `${origin}/doi/pdf/10.1177/12345`;
+        const site = pdfRecoverySite('journals.sagepub.com')!;
+        const item = { ...ITEM, getField: () => doi };
+        const pdfLink = vi.spyOn(site, 'pdfLink').mockReturnValue(`${origin}/doi/pdf/${doi}?download=true`);
+        if (route === 'direct') scenario.pageIsPdf = other;
+        if (route === 'redirect') scenario.pdfUrl = other;
+        const { file } = await run(site, { pageUrl }, 60_000, item);
+        expect(pdfLink).toHaveBeenCalledTimes(route === 'direct' ? 0 : 1);
+        expect(!!file).toBe(route === 'matching');
+        expect(written.size).toBe(route === 'matching' ? 1 : 0);
+    });
+
+    it.each([['SAME_ORIGIN', 6], ['STRICT_ORIGIN_WHEN_CROSS_ORIGIN', 8]] as const)('passes the library referrer policy %s to Gecko', (policy, value) => {
+        const target = { getAttribute: () => '4000001', loadURI: vi.fn() };
+        const article = 'https://www.science.org/article?session=private';
+        for (const host of ['www.science.org', 'pdf.science.org']) {
+            openPdfLink(target, `https://${host}/doi/pdf/10.1126/x`, article, policy);
+            expect(target.loadURI.mock.calls.at(-1)?.[1].referrerInfo).toMatchObject({ policy: value, uri: { spec: article } });
+        }
+    });
+
     it("loads the page under a plain identity and opens the site's PDF link with the page as referrer", async () => {
         const { file, attempts } = await run();
 
@@ -288,7 +352,7 @@ describe('siteBrowserSource', () => {
         expect(new TextDecoder().decode(written.get('/tmp/storage/file.pdf'))).toBe(PDF_BYTES);
         expect(browsers[0].options).toEqual({ customUserAgent: 'Mozilla/5.0 Firefox' });
         expect(browsers[0].loadedWith.url).toBe(PDF_LINK);
-        expect(browsers[0].loadedWith.params.referrerInfo.uri.spec).toBe(PAGE);
+        expect(browsers[0].loadedWith.params.referrerInfo).toMatchObject({ policy: 5, uri: { spec: PAGE } });
         // A cached PDF would never reach Zotero's PDF handler.
         expect(browsers[0].loadedWith.params.loadFlags).toBe(256);
         expect(attempts).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'academic.oup.com', outcome: 'ok' }]);

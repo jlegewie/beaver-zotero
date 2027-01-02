@@ -697,7 +697,7 @@ it('reports a metadata index error without failed items, and disables Rebuild wh
     });
 });
 
-it.each(['pending', 'declined', 'accepted'] as const)('locks accepted cloud preparation and leaves consent %s to the Search & Files banner', async consent => {
+it.each(['pending', 'declined', 'accepted'] as const)('locks accepted cloud preparation and leaves consent %s to the Libraries & Files banner', async consent => {
     access.search = true;
     const store = createStore();
     store.set(cloudConsentAtom, consent);

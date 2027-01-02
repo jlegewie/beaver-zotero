@@ -62,11 +62,6 @@
       "count": 2
     }
   },
-  "react/agents/toolResultProcessing.ts": {
-    "@typescript-eslint/no-floating-promises": {
-      "count": 1
-    }
-  },
   "react/atoms/agentRunAtoms.ts": {
     "@typescript-eslint/no-floating-promises": {
       "count": 1
@@ -92,7 +87,7 @@
   },
   "react/atoms/threads.ts": {
     "@typescript-eslint/no-floating-promises": {
-      "count": 2
+      "count": 1
     }
   },
   "react/components/Header.tsx": {
@@ -477,9 +472,6 @@
   "react/host/zotero/components/ActionButtons.tsx": {
     "@typescript-eslint/no-floating-promises": {
       "count": 1
-    },
-    "react-hooks/exhaustive-deps": {
-      "count": 2
     }
   },
   "react/host/zotero/components/ActionPreview.tsx": {
@@ -487,11 +479,6 @@
       "count": 1
     },
     "beaver/sync-item-lookup": {
-      "count": 1
-    }
-  },
-  "react/host/zotero/components/AgentActionItemButtons.tsx": {
-    "@typescript-eslint/no-floating-promises": {
       "count": 1
     }
   },
@@ -548,7 +535,7 @@
   },
   "react/host/zotero/components/pdfRecovery/usePdfRecoveryCard.ts": {
     "react-hooks/exhaustive-deps": {
-      "count": 2
+      "count": 1
     }
   },
   "react/host/zotero/components/reviewChanges/NoteArtifactCards.tsx": {

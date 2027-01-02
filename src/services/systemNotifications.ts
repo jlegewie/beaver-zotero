@@ -100,6 +100,23 @@ function alertsService() {
         .getService(Components.interfaces.nsIAlertsService);
 }
 
+/** A named, clickable Gecko alert. Its owner decides when a click is still relevant. */
+export function showSystemAlert(name: string, title: string, body: string, observe: (topic: string) => void): void {
+    const alert = (Components.classes as any)["@mozilla.org/alert-notification;1"]
+        .createInstance(Components.interfaces.nsIAlertNotification);
+    const text = body.replace(/\s+/g, " ").trim();
+    alert.init(name, NOTIFICATION_ICON, title, text.length > 160 ? `${text.slice(0, 159).trimEnd()}…` : text, true, "");
+    alertsService().showAlert(alert, { observe: (_subject: unknown, topic: string) => observe(topic) });
+}
+
+export function closeSystemAlert(name: string): void {
+    try {
+        alertsService().closeAlert(name);
+    } catch {
+        // Some platforms dismiss alerts themselves. Their callbacks are already revoked.
+    }
+}
+
 export class SystemNotifications {
     private readonly pending = new Map<string, { timer: ReturnType<typeof setTimeout>; actions: Set<string> }>();
     private readonly shown = new Map<string, symbol>();
@@ -157,11 +174,7 @@ export class SystemNotifications {
     drop(threadId: string): void {
         this.cancelPending(threadId);
         if (!this.shown.delete(threadId)) return;
-        try {
-            alertsService().closeAlert(alertName(threadId));
-        } catch {
-            // Some platforms dismiss alerts themselves. Their callbacks are already revoked.
-        }
+        closeSystemAlert(alertName(threadId));
     }
 
     clear(): void {
@@ -188,21 +201,14 @@ export class SystemNotifications {
         try {
             // Gecko replaces by name. A late callback from the replaced alert
             // must never dismiss its successor or navigate another account.
-            const alert = (Components.classes as any)["@mozilla.org/alert-notification;1"]
-                .createInstance(Components.interfaces.nsIAlertNotification);
-            const text = body.replace(/\s+/g, " ").trim();
-            alert.init(alertName(threadId), NOTIFICATION_ICON, title,
-                text.length > 160 ? `${text.slice(0, 159).trimEnd()}…` : text, true, "");
             this.shown.set(threadId, token);
-            alertsService().showAlert(alert, {
-                observe: (_subject: unknown, topic: string) => {
-                    if (this.shown.get(threadId) !== token) return;
-                    if (topic === "alertfinished") this.shown.delete(threadId);
-                    if (topic !== "alertclickcallback") return;
-                    this.drop(threadId);
-                    if (current(chat)) void this.open(chat).catch(error =>
-                        logger(`systemNotifications: Failed to open chat: ${error}`, 1));
-                },
+            showSystemAlert(alertName(threadId), title, body, topic => {
+                if (this.shown.get(threadId) !== token) return;
+                if (topic === "alertfinished") this.shown.delete(threadId);
+                if (topic !== "alertclickcallback") return;
+                this.drop(threadId);
+                if (current(chat)) void this.open(chat).catch(error =>
+                    logger(`systemNotifications: Failed to open chat: ${error}`, 1));
             });
         } catch (error) {
             this.drop(threadId);

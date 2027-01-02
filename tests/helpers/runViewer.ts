@@ -7,7 +7,6 @@ import type { RunViewer } from '../../src/services/agentRuns/runViewer';
 
 export function fakeViewer(overrides: Partial<RunViewer> = {}): RunViewer {
     const methods: Record<string, unknown> = {
-        externalReferences: () => ({ externalRefs: { ext: { library_id: 1, zotero_key: 'KEY' } } as any, externalItemMapping: {} }),
         getUserId: () => 'user-1',
         getModel: () => null,
         hostWindow: () => null,

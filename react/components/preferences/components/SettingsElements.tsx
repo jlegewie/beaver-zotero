@@ -25,6 +25,11 @@ export const DocLink: React.FC<{ path: string; children: React.ReactNode }> = ({
     <DocsLink path={path}>{children}</DocsLink>
 );
 
+/** Marks a section whose feature is still being tried out, beside its title. */
+export const ExperimentalBadge: React.FC = () => (
+    <span className="text-xs font-color-secondary px-15 py-05 rounded-md bg-quinary border-quinary" style={{ fontWeight: 400 }}>Experimental</span>
+);
+
 /**
  * Link to a page outside the Beaver documentation site.
  *
@@ -32,13 +37,15 @@ export const DocLink: React.FC<{ path: string; children: React.ReactNode }> = ({
  * host's navigation slice exactly as {@link DocLink} does; only the href is
  * absolute here rather than resolved from a docs base URL.
  */
-export const ExternalLink: React.FC<{ href: string; children: React.ReactNode; className?: string }> = ({
+export const ExternalLink: React.FC<{ href: string; children: React.ReactNode; className?: string; title?: string }> = ({
     href,
     children,
     className,
+    title,
 }) => (
     <a
         href={href}
+        title={title}
         onClick={(event) => {
             const navigation = getHost().navigation;
             if (!navigation) return;

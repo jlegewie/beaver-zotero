@@ -89,7 +89,7 @@ export async function downloadServerPdf({ item, signal, assertAccess, diagnostic
     } catch (error) {
         assertCurrent();
         diagnostics?.recordSourceAttempt(SERVER_PDF_ACCESS_METHOD, SERVER_PDF_HOST, error);
-        logger(`serverPdfSource: no server PDF for ${item.key}: ${(error as Error)?.message ?? error}`, 2);
+        logger('serverPdfSource: no server PDF', 2);
         return null;
     }
 

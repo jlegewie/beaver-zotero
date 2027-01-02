@@ -4,7 +4,7 @@
 import { atom, type Getter } from 'jotai';
 import type { Action, ActionCategory, ActionTargetType } from '@beaver/agent-core/types/actions';
 import { agentItemFilterAsync } from '../../src/utils/agentItemSupport';
-import { filterPdfAttachments, isPdfDocument } from '../../src/utils/attachmentFiles';
+import { filterDocumentAttachments, isPdfDocument } from '../../src/utils/attachmentFiles';
 import { SignalItem } from '@beaver/agent-core/types/librarySuggestions';
 import { getActiveItems, getRecentItems, toSignalItem } from '../../src/utils/librarySignals';
 import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
@@ -87,7 +87,7 @@ async function firstPdf(signals: SignalItem[]) {
         const parent = await Zotero.Items.getByLibraryAndKeyAsync(signal.library_id, signal.zotero_key);
         if (!parent || parent.deleted) continue;
         await Zotero.Items.loadDataTypes([parent], ['itemData', 'childItems']);
-        const pdfs = await filterPdfAttachments(parent.getAttachments());
+        const pdfs = (await filterDocumentAttachments(parent.getAttachments())).filter(isPdfDocument);
         if (pdfs.length > 1) {
             const best = await parent.getBestAttachment();
             if (best) pdfs.sort((a, b) => Number(b.id === best.id) - Number(a.id === best.id));

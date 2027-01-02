@@ -1,0 +1,701 @@
+/*
+ * The library's window (libraryWindow.xhtml): a banner over the library page.
+ * Every slot keeps its place and size in every state; `data-mode` on the root
+ * (working, attention, done, partial, done_empty) only changes text and tone.
+ */
+
+:root {
+    --bl-bg: #ffffff;
+    --bl-banner: #f7f8fa;
+    --bl-fg: #1f2328;
+    --bl-muted: #636c76;
+    --bl-border: #d9dee3;
+    --bl-card: #ffffff;
+    --bl-track: #e3e7eb;
+    --bl-accent: #2f6fde;
+    --bl-success: #1f8a4c;
+    --bl-success-bg: #eef8f1;
+    --bl-success-border: #b7e0c5;
+    --bl-failed: #a3abb3;
+    --bl-needs-bg: #fff6dc;
+    --bl-needs-border: #e0b030;
+    --bl-needs-fg: #5c3d00;
+    --bl-needs-icon: #c98a00;
+    background: var(--bl-bg);
+    color: var(--bl-fg);
+    font: message-box;
+    font-size: 13px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bl-bg: #1e1f22;
+        --bl-banner: #25272b;
+        --bl-fg: #e6e7e9;
+        --bl-muted: #a0a6ad;
+        --bl-border: #3a3d42;
+        --bl-card: #1e1f22;
+        --bl-track: #3a3e44;
+        --bl-accent: #6aa0ff;
+        --bl-success: #4cc27a;
+        --bl-success-bg: #1d2e23;
+        --bl-success-border: #2f5a3d;
+        --bl-failed: #6b7179;
+        --bl-needs-bg: #3a2f12;
+        --bl-needs-border: #a57d1c;
+        --bl-needs-fg: #f3d68a;
+        --bl-needs-icon: #e0a82e;
+    }
+}
+
+[hidden] {
+    display: none !important;
+}
+
+#beaver-library-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px 14px;
+    background: var(--bl-banner);
+    border-bottom: 1px solid var(--bl-border);
+}
+
+/* Header: who, the window's job, and the papers counted. */
+
+.bl-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.bl-logo {
+    width: 30px;
+    height: 30px;
+    flex: none;
+}
+
+.bl-job {
+    flex: 1;
+    min-width: 0;
+}
+
+.bl-brand {
+    font-weight: 600;
+    font-size: 14px;
+    line-height: 18px;
+}
+
+.bl-headline,
+.bl-tally {
+    color: var(--bl-muted);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bl-counts {
+    flex: none;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+
+.bl-count {
+    font-weight: 600;
+    line-height: 18px;
+    min-height: 18px;
+}
+
+.bl-tally {
+    min-height: 16px;
+}
+
+/* Bar: one segment per paper. */
+
+.bl-bar {
+    display: flex;
+    gap: 3px;
+    height: 6px;
+}
+
+.bl-bar:empty {
+    border-radius: 3px;
+    background: var(--bl-track);
+}
+
+.bl-segment {
+    flex: 1;
+    border-radius: 3px;
+    background: var(--bl-track);
+}
+
+.bl-segment[data-state="added"] {
+    background: var(--bl-success);
+}
+
+.bl-segment[data-state="checked"] {
+    background: color-mix(in srgb, var(--bl-accent) 58%, var(--bl-track));
+}
+
+.bl-segment[data-state="existing"] { background: var(--bl-muted); }
+
+.bl-segment[data-state="failed"] {
+    background: repeating-linear-gradient(120deg, var(--bl-failed) 0 4px, var(--bl-track) 4px 6px);
+}
+
+.bl-segment[data-state="current"] {
+    background: var(--bl-accent);
+    animation: bl-pulse 1.6s ease-in-out infinite;
+}
+
+:root[data-mode="attention"] .bl-segment[data-state="current"] {
+    background: var(--bl-needs-icon);
+}
+
+@keyframes bl-pulse {
+    50% { opacity: 0.45; }
+}
+
+/* Subject: the paper being tried. */
+
+.bl-subject {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 18px;
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-paper-icon {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+
+.bl-subject[data-paper="false"] .bl-paper-icon {
+    display: none;
+}
+
+.bl-subject-text {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Status card: what the window does now, what the user can do, how it went. */
+
+.bl-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    /* One line each for the status and its detail, in every state. */
+    height: 58px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--bl-border);
+    border-radius: 8px;
+    background: var(--bl-card);
+}
+
+.bl-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.bl-icon > * {
+    display: none;
+    width: 16px;
+    height: 16px;
+}
+
+.bl-spinner {
+    box-sizing: border-box;
+    border: 2px solid var(--bl-track);
+    border-top-color: var(--bl-accent);
+    border-radius: 50%;
+    animation: bl-spin 0.9s linear infinite;
+}
+
+@keyframes bl-spin {
+    to { transform: rotate(360deg); }
+}
+
+:root[data-mode="working"] .bl-spinner,
+:root[data-mode="partial"] .bl-icon-attention,
+:root[data-mode="attention"] .bl-icon-attention,
+:root[data-mode="done"] .bl-icon-done,
+:root[data-mode="done_empty"] .bl-icon-none {
+    display: block;
+}
+
+.bl-icon-attention {
+    color: var(--bl-needs-icon);
+}
+
+.bl-icon-done {
+    color: var(--bl-success);
+}
+
+.bl-icon-none {
+    color: var(--bl-failed);
+}
+
+.bl-card-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.bl-status,
+.bl-detail {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bl-status {
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.bl-detail {
+    margin-top: 2px;
+    color: var(--bl-muted);
+    font-size: 12.5px;
+    line-height: 17px;
+}
+
+:root[data-mode="attention"] .bl-card {
+    background: var(--bl-needs-bg);
+    border-color: var(--bl-needs-border);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bl-needs-border) 30%, transparent);
+}
+
+:root[data-mode="attention"] .bl-status,
+:root[data-mode="attention"] .bl-detail {
+    color: var(--bl-needs-fg);
+}
+
+:root[data-mode="done"] .bl-card {
+    background: var(--bl-success-bg);
+    border-color: var(--bl-success-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bl-spinner,
+    .bl-segment[data-state="current"] {
+        animation: none;
+    }
+}
+
+/* The page's address, over the page: always there, so nothing moves when it changes. */
+
+.bl-address {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    box-sizing: border-box;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--bl-border);
+    background: var(--bl-bg);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-lock {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    visibility: hidden;
+}
+
+.bl-address[data-secure="true"] .bl-lock {
+    visibility: visible;
+}
+
+.bl-host {
+    min-width: 0;
+    color: var(--bl-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The library page, and the footer under it. */
+
+#beaver-library-page {
+    min-height: 120px;
+}
+
+#beaver-library-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 16px;
+    border-top: 1px solid var(--bl-border);
+    background: var(--bl-banner);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-timer {
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+}
+
+/* The trusted heading, paper and controls stay in place around either browser. */
+:root:not([data-selection]) #pdf-selection,
+:root[data-selection] #beaver-library-footer,
+:root[data-selection="panel"] > :is(#beaver-library-banner, #beaver-library-address, #beaver-library-page),
+:root[data-selection="browser"] :is(.bl-header, .bl-bar, .bl-subject) {
+    display: none;
+}
+:root[data-selection="browser"] #pdf-selection { display: contents; }
+:root[data-selection="browser"] #pdf-selection section { display: none; }
+:root[data-selection="browser"] #pdf-selection header,
+:root[data-selection="browser"] #pdf-selection p {
+    background: var(--bl-bg);
+}
+:root[data-selection="browser"] #beaver-library-banner {
+    background: var(--bl-bg);
+    padding: 0 26px 12px;
+}
+:root[data-selection="browser"] .bl-card {
+    height: auto;
+    background: var(--bl-banner);
+}
+:root[data-selection="browser"] .bl-detail { white-space: normal; }
+:root[data-selection="browser"] .bl-detail:empty { display: none; }
+:root[data-selection="browser"] #beaver-library-page { min-height: 60px; }
+
+:root[data-selection] {
+    min-width: 400px;
+    min-height: 360px;
+}
+
+#pdf-selection {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bl-bg);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+#pdf-selection header, #pdf-selection footer, #pdf-selection aside, #pdf-selection label, #pdf-selection .paper {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#pdf-selection header {
+    padding: 24px 26px 0;
+}
+
+#pdf-selection img { width: 38px; }
+#pdf-selection header > div { min-width: 0; }
+#pdf-selection header > div > div {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--bl-muted);
+}
+#pdf-selection h1 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
+#pdf-selection p {
+    margin: 12px 26px 18px;
+    color: var(--bl-muted);
+    overflow-wrap: anywhere;
+    max-height: 6em;
+    overflow: auto;
+}
+
+#pdf-selection p:empty { margin-block: 8px; }
+#pdf-selection section {
+    flex: 1;
+    overflow: auto;
+    min-height: 0;
+    border-top: 1px solid var(--bl-border);
+    padding-inline: 26px;
+    scroll-padding-top: 56px;
+    overflow-x: hidden;
+}
+#pdf-selection aside {
+    position: sticky;
+    top: 0;
+    background: var(--bl-bg);
+    padding-block: 10px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+#pdf-selection aside label, #pdf-selection footer .more-papers { margin-inline-end: auto; }
+#pdf-selection aside :is(.previous-page, .next-page) { background: transparent; }
+#pdf-selection .previous-page::before, #pdf-selection .next-page::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-block-start: 1.5px solid;
+    border-inline-end: 1.5px solid;
+    transform: rotate(45deg);
+    margin-inline-start: 5px;
+    vertical-align: 1px;
+}
+#pdf-selection .previous-page::before {
+    transform: rotate(-135deg);
+    margin-inline: 0 5px;
+}
+#pdf-selection .history-note { margin-top: 10px; }
+#pdf-selection .paper {
+    padding-block: 14px;
+    border-top: 1px solid var(--bl-border);
+    overflow-wrap: anywhere;
+}
+#pdf-selection .paper:first-child { border: none; }
+#pdf-selection .paper > div { flex: 1; min-width: 0; }
+#pdf-selection b { font-weight: 550; }
+#pdf-selection small {
+    display: block;
+    color: var(--bl-muted);
+    font-size: 13px;
+    margin-top: 3px;
+}
+#pdf-selection strong { font-size: 13px; font-weight: 600; }
+#pdf-selection .paper .outcome { flex: 0 1 auto; max-width: 36%; text-align: end; }
+#pdf-selection .saved { color: var(--bl-success); }
+#pdf-selection label.paper { align-items: flex-start; }
+#pdf-selection label, #pdf-selection summary { cursor: pointer; }
+#pdf-selection summary {
+    padding-block: 14px;
+    color: var(--bl-muted);
+    font-weight: 550;
+}
+#pdf-selection button.reveal {
+    padding: 0;
+    border: none;
+    text-align: start;
+    background: transparent;
+    color: var(--bl-accent);
+    overflow-wrap: anywhere;
+}
+#pdf-selection .paper button.reveal, #pdf-selection .skip-item button.reveal { display: block; font-size: 13px; margin-top: 4px; }
+#pdf-selection .skip-item { padding-block: 8px; overflow-wrap: anywhere; }
+#pdf-selection .skip-item:last-child { padding-bottom: 14px; }
+#pdf-selection .busy-notice { order: 1; background: var(--bl-needs-bg); color: var(--bl-needs-fg); padding: 8px 26px; }
+#pdf-selection .busy-notice:empty, #beaver-library-deadline:empty,
+#pdf-selection #pdf-sign-in { display: none; }
+:root[data-selection="browser"][data-sign-in="true"] #pdf-selection h1:first-of-type { display: none; }
+:root[data-selection="browser"][data-sign-in="true"] #pdf-selection #pdf-sign-in {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#beaver-library-deadline { padding-top: 4px; font-size: 12px; }
+#pdf-selection .allowance-warning summary {
+    padding: 3px 0 0;
+    color: inherit;
+}
+#pdf-selection .allowance-warning details { margin-top: 2px; }
+#pdf-selection details > summary.skipped { display: list-item; }
+#pdf-selection .skipped strong { margin-inline-end: 10px; }
+#pdf-selection .skipped span { font-weight: 400; }
+#pdf-selection summary + .paper { border-top: none; }
+#pdf-selection details:not(:first-child) > summary { border-top: 1px solid var(--bl-border); }
+#pdf-selection footer strong { flex: 1; min-width: 0; }
+#pdf-selection button.reveal:hover { text-decoration: underline; }
+#pdf-selection label:hover { background: var(--bl-banner); }
+#pdf-selection input {
+    margin: 2px;
+    width: 16px;
+    height: 16px;
+    accent-color: #2765cd;
+    flex: none;
+}
+#pdf-selection .skipped, #pdf-selection .current-paper {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+#pdf-selection .skipped {
+    margin: 0;
+    padding-block: 14px;
+    border-bottom: 1px solid var(--bl-border);
+    max-height: none;
+}
+#pdf-selection .skipped strong, #pdf-selection .current-paper strong {
+    flex: none;
+    color: var(--bl-fg);
+}
+/* Reserve the same line between papers and on either side of sign-in. */
+#pdf-selection p.current-paper {
+    flex: none;
+    box-sizing: content-box;
+    height: 1.45em;
+    margin: 0;
+    padding: 12px 26px 10px;
+    overflow: hidden;
+}
+#pdf-selection .current-paper cite {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-style: normal;
+    color: var(--bl-fg);
+}
+#pdf-selection .paper-progress {
+    display: flex;
+    flex: none;
+    gap: clamp(0px, 100% / var(--papers) - 3px, 3px);
+    height: 6px;
+    padding: 0 26px 16px;
+    background: var(--bl-bg);
+}
+#pdf-selection .paper-progress .bl-segment[data-state="current"] {
+    min-width: 5px;
+}
+#pdf-selection .paper-progress:not([hidden]) + section {
+    border-top: none;
+}
+#pdf-selection footer:has(.more-papers) { flex-wrap: wrap; }
+#pdf-selection footer {
+    order: 2;
+    padding: 16px 24px;
+    background: var(--bl-banner);
+    border-top: 1px solid var(--bl-border);
+    justify-content: flex-end;
+}
+#pdf-selection button {
+    margin: 0;
+    padding: 7px 16px;
+    border-radius: 7px;
+    border: 1px solid var(--bl-border);
+    color: var(--bl-fg);
+    background: var(--bl-bg);
+    font: inherit;
+    font-weight: 550;
+    cursor: pointer;
+}
+#pdf-selection aside button {
+    color: var(--bl-accent);
+    border: none;
+    font-size: 13px;
+    padding: 5px;
+}
+#pdf-selection button.primary {
+    background: #2563c6;
+    color: white;
+    border-color: transparent;
+}
+#pdf-selection button:disabled { opacity: .5; cursor: default; }
+#pdf-selection button:enabled:hover { filter: brightness(.92); }
+#pdf-selection :focus-visible {
+    outline: 2px solid var(--bl-accent);
+    outline-offset: 2px;
+}
+
+#pdf-selection footer strong {
+    margin-inline-end: auto;
+    color: var(--bl-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+#pdf-selection .allowance-warning {
+    position: relative;
+    padding: 9px 16px 9px 40px;
+    background: var(--bl-needs-bg);
+    border: 1px solid color-mix(in srgb, var(--bl-needs-border) 55%, transparent);
+    border-radius: 9px;
+    color: var(--bl-needs-fg);
+    font-size: 13px;
+    max-height: 32vh;
+    flex: none;
+}
+
+#pdf-selection .allowance-warning::before {
+    content: "!";
+    position: absolute;
+    inset: 13px auto auto 14px;
+    width: 16px;
+    line-height: 16px;
+    text-align: center;
+    font-weight: 700;
+    border-radius: 50%;
+    background: var(--bl-needs-icon);
+    color: var(--bl-bg);
+}
+
+#pdf-selection .allowance-warning strong { display: block; margin-bottom: 3px; }
+#pdf-selection .allowance-warning span { display: block; margin-top: 4px; }
+
+#pdf-selection .review-allowance {
+    order: 1;
+    margin-block: 10px;
+}
+#pdf-selection:has(.review-allowance) header { padding-bottom: 16px; }
+#pdf-selection:has(.review-allowance) section { border-bottom: 1px solid var(--bl-border); }
+@media (max-height: 500px) {
+    #pdf-selection header { padding: 12px 16px 0; }
+    #pdf-selection p { margin: 8px 16px 12px; }
+    #pdf-selection p.current-paper { padding: 8px 16px; }
+    #pdf-selection .paper-progress { padding: 0 16px 10px; }
+    :root[data-selection="browser"] #beaver-library-banner { padding: 0 16px 8px; }
+    #pdf-selection section { padding-inline: 16px; }
+    #pdf-selection footer { padding: 10px 16px; }
+    #pdf-selection .paper { padding-block: 9px; }
+    #pdf-selection .review-allowance { margin-block: 7px; }
+    #pdf-selection:has(.review-allowance) header { padding-bottom: 10px; }
+    #pdf-selection .allowance-warning { padding: 8px 10px 8px 32px; font-size: 12px; line-height: 1.32; }
+    #pdf-selection .allowance-warning::before { inset: 8px auto auto 9px; }
+    #pdf-selection aside { padding-block: 6px; }
+}
+@media (max-height: 420px) {
+    #pdf-selection:has(.review-allowance) header > div > div { display: none; }
+    #pdf-selection img { width: 28px; }
+    #pdf-selection h1 { font-size: 18px; }
+    #pdf-selection .allowance-warning span { display: inline; }
+    #pdf-selection .history-note { margin-top: 4px; line-height: 1.25; }
+    #pdf-selection:has(.history-note) aside { padding-block: 2px; }
+    #pdf-selection:has(.history-note) .paper { padding-block: 6px; }
+    #pdf-selection:has(.history-note) .review-allowance { margin-block: 4px; }
+    #pdf-selection:has(.history-note) footer { padding-block: 6px; }
+}
+
+#pdf-selection footer { flex-wrap: wrap; }
+#pdf-selection button.report-problem { margin-inline-end: auto; font-size: 13px; padding-block: 6px; }
+#pdf-selection footer .report-problem ~ .more-papers { margin-inline-end: 0; }
+#pdf-report-note {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    min-height: 4em;
+    margin-top: 14px;
+    padding: 8px 10px;
+    font: inherit;
+    color: var(--bl-fg);
+    background: var(--bl-bg);
+    border: 1px solid var(--bl-border);
+    border-radius: 7px;
+}
+#pdf-selection #pdf-report-hint:empty { display: none; }
+#pdf-selection #pdf-report-hint { color: var(--bl-needs-fg); background: var(--bl-needs-bg); }
+#pdf-selection .pdf-report { scroll-padding-top: 0; }
+#pdf-selection .pdf-report details > summary { border: none; }
+#pdf-selection .pdf-report pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    margin-top: 0;
+    user-select: text;
+}

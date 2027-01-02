@@ -9,7 +9,7 @@ import { createProvenanceNote } from '../../utils/noteProvenance';
 import { getPref } from '../../utils/prefs';
 import { TimingAccumulator } from '../../utils/timing';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
-import { filterPdfAttachments, schedulePdfFetchTask } from './pdfFetch';
+import { filterDocumentAttachments, schedulePdfFetchTask } from './pdfFetch';
 import { stampBeaverProvenanceExtra } from './provenance';
 import { loadWebTranslationModules } from './zoteroApis';
 
@@ -370,7 +370,7 @@ async function finishZoteroItemImport(
     if (!options?.skipBackgroundPdfFetch) {
         // Check if item already has a PDF (may have been added by translation)
         const existingAttachments = await item.getAttachments();
-        const existingPdfAttachments = await filterPdfAttachments(existingAttachments);
+        const existingPdfAttachments = await filterDocumentAttachments(existingAttachments);
 
         if (existingPdfAttachments.length === 0 && !isPdfFetchInProgress(libraryId, item.key)) {
             schedulePdfFetchTask(libraryId, item.key, {
@@ -516,7 +516,7 @@ async function finishCreateItemData(
     // Check for existing PDF attachments (may have been added by translation)
     const pdfCheckStart = Date.now();
     const existingAttachments = item.getAttachments();
-    const existingPdfAttachments = await filterPdfAttachments(existingAttachments);
+    const existingPdfAttachments = await filterDocumentAttachments(existingAttachments);
     timing?.record('pdf_check_ms', Date.now() - pdfCheckStart);
 
     // Schedule PDF fetching as background task (non-blocking)

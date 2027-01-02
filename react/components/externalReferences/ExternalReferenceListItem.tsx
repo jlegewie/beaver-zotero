@@ -30,7 +30,7 @@ export const ReferenceRowFrame: React.FC<ReferenceRowFrameProps> = ({
     children,
 }) => {
     const itemMapping = useAtomValue(externalReferenceItemMappingAtom);
-    const libraryItem = (item.source_id && itemMapping[item.source_id]) || item.library_items?.[0];
+    const libraryItem = item.source_id ? itemMapping[item.source_id] : item.library_items?.[0];
     const { openItemMenu, itemMenu } = useItemContextMenu();
 
     return (

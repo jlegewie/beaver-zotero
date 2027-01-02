@@ -37,13 +37,13 @@ export function resolveVersionUpdateAction(
     const configured = action ?? DEFAULT_ACTION;
     if (configured.type === 'open-url' || configured.type === 'open-beaver') return configured;
 
-    // The quick prompt and a staged action both need a chat. Without one,
+    // The rest need a signed-in account that is set up. Without one,
     // open Beaver, which shows the screen that resolves it (sign-in,
     // onboarding, ...).
     if (access.status === 'signed-out') return { type: 'open-beaver', label: 'Sign in to try' };
     if (access.status === 'not-ready') return { type: 'open-beaver', label: 'Open Beaver' };
 
-    if (configured.type === 'quick-prompt') return configured;
+    if (configured.type === 'quick-prompt' || configured.type === 'library-settings') return configured;
 
     // The server grants a task's credits before the run's credit check, and
     // its setup card says what else the task needs (the Beaver model for

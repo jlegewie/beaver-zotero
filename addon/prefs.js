@@ -235,3 +235,11 @@ pref("tables.fillWaitSeconds", 480);
 pref("tables.columnWidths", "");
 
 pref("cloudPreparationConsent", "");
+
+// Only a successful sign-in on this device confirms an account's method.
+pref("libraryAccessConfirmation", "");
+// Today's library attempts, as JSON {"date":"YYYY-MM-DD","count":n}.
+pref("libraryAccessDaily", "");
+pref("libraryAccessTest", false);
+// The import card's "Connect your library" line was dismissed.
+pref("libraryAccessPromptDismissed", false);

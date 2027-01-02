@@ -7,7 +7,9 @@
 export function itemDoi(item: Zotero.Item): string | null {
     let doi = '';
     try { doi = (item.getField('DOI') as string) || ''; } catch { /* the type has no DOI field */ }
-    if (!doi) doi = /^DOI:\s*(\S+)/im.exec((item.getField('extra') as string) || '')?.[1] ?? '';
+    const field = (Zotero.Utilities as any).cleanDOI?.(doi);
+    if (field) return field;
+    doi = /^DOI:\s*(\S+)/im.exec((item.getField('extra') as string) || '')?.[1] ?? '';
     return (Zotero.Utilities as any).cleanDOI?.(doi) || null;
 }
 

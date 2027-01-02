@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     runAction: vi.fn(),
     setPref: vi.fn(),
     openPreferences: vi.fn(),
+    openLibrarySettings: vi.fn(),
     startFeatureTask: vi.fn(async () => {}),
     featureTasks: null as { key: string; credits: number; completed_at: string | null }[] | null,
     /** Tasks the task list shows as unavailable (a small library). */
@@ -63,6 +64,7 @@ vi.mock('../../../../react/hooks/useActionRunner', () => ({
 }));
 vi.mock('../../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => mocks.surfaceWindow }));
 vi.mock('../../../../react/ui/openPreferencesWindow', () => ({ openPreferencesWindow: mocks.openPreferences }));
+vi.mock('../../../../react/host/zotero/components/pdfRecovery/libraryPrompt', () => ({ openLibrarySettings: mocks.openLibrarySettings }));
 vi.mock('../../../../src/utils/prefs', () => ({ getPref: vi.fn(), setPref: mocks.setPref }));
 vi.mock('../../../../react/atoms/quickPrompt', async () => {
     const { atom } = await import('jotai');
@@ -119,6 +121,17 @@ afterEach(() => {
 });
 
 describe('VersionUpdateMessageContent', () => {
+    it.each([
+        [null, 'Connect your library', true],
+        ['signed-out', 'Sign in to try', false],
+    ])('opens the library settings from the note when the gate is %s', (gate, label, opens) => {
+        mocks.gate = gate as string | null;
+        render({ primaryAction: { type: 'library-settings', label: 'Connect your library' } }, true);
+        act(() => { Array.from(container.querySelectorAll('button')).find(b => b.textContent === label)!.click(); });
+        expect(mocks.dismiss).toHaveBeenCalledOnce();
+        expect(mocks.openLibrarySettings.mock.calls).toEqual(opens ? [[false]] : []);
+    });
+
     it.each([
         [null, 'Try now', true],
         ['signed-out', 'Sign in to try', false],

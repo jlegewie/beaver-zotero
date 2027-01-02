@@ -16,7 +16,7 @@ import {
 } from '../cloudFeatures/cloudFeatures';
 
 /**
- * Banner at the top of Search & Files while cloud consent is outstanding: the
+ * Banner at the top of Libraries & Files while cloud consent is outstanding: the
  * same pitch and disclosure as the welcome popup, for users who clicked
  * "Not now" there or never saw it. Gone once consent is accepted.
  */

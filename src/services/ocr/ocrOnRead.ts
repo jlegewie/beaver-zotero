@@ -112,7 +112,7 @@ export function scanReasonText(
     const scan = 'This PDF is a scan without a text layer';
     switch (reason) {
         case 'off':
-            return `${scan}. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.`;
+            return `${scan}. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Libraries & Files.`;
         case 'not_available':
             return `${scan}, and OCR is not available for it.`;
         case 'too_many_pages': {

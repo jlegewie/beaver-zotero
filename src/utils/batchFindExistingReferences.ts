@@ -26,7 +26,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
-import { FindReferenceData } from '../../react/utils/findExistingReference';
+import type { FindReferenceData } from './findExistingReference';
 import { libraryRefForLibraryID } from './libraryIdentity';
 import { nctFromExternalId } from '@beaver/agent-core/citations/externalRecords';
 import { findItemsByUrl } from './findItemsByUrl';

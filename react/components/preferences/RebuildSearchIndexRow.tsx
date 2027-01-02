@@ -12,7 +12,7 @@ import EmbeddingIndexProgress from '../pages/onboarding/EmbeddingIndexProgress';
 
 /**
  * Manual rebuild of the local metadata search index. The index maintains
- * itself and failures surface on the Search & Files page, so this is a
+ * itself and failures surface on the Libraries & Files page, so this is a
  * troubleshooting control: something to try when search results look stale.
  */
 const RebuildSearchIndexRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = false }) => {

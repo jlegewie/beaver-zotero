@@ -672,6 +672,11 @@ const ContextMenu: React.FC<ContextMenuProps> = ({
             tabIndex={-1}
             role="menu"
             aria-orientation="vertical"
+            onBlur={(event) => {
+                // Once Tab leaves the menu its document listener must not activate the
+                // old selection. Let the newly focused control keep focus.
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) onClose();
+            }}
             onClick={(e) => e.stopPropagation()} // Prevent clicks from propagating
         >
             {/* Custom header section */}

@@ -5,7 +5,7 @@ import { formatPlanTier } from '../../utils/billingPlans';
 
 /**
  * Copy shared by every surface that asks for cloud consent (the welcome popup
- * and the Search & Files banner), so the two never drift apart. The consent
+ * and the Libraries & Files banner), so the two never drift apart. The consent
  * covers full-text search; OCR of scanned PDFs has its own consent.
  */
 export const CLOUD_FEATURES = [

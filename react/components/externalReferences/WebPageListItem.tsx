@@ -92,7 +92,7 @@ interface WebPageListItemProps {
  */
 const WebPageListItem: React.FC<WebPageListItemProps> = ({ item, siteIcon, isHovered, onMouseEnter, onMouseLeave }) => {
     const itemMapping = useAtomValue(externalReferenceItemMappingAtom);
-    const libraryItem = (item.source_id && itemMapping[item.source_id]) || item.library_items?.[0];
+    const libraryItem = item.source_id ? itemMapping[item.source_id] : item.library_items?.[0];
     const { openItemMenu, itemMenu } = useItemContextMenu();
     const details = webPageDetails(item);
     const url = item.url || undefined;

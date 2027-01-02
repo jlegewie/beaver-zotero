@@ -7,13 +7,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 const mockLoadFullItemDataWithAllTypes = vi.fn();
 const mockExtractZoteroReferences = vi.fn();
 
-vi.mock('../../../react/atoms/externalReferences', () => ({
-    checkExternalReferencesAtom: {},
-}));
-
-vi.mock('@beaver/agent-core/citations/externalReferences', () => ({
-    addExternalReferencesToMappingAtom: {},
-}));
+import { externalReferencesOfToolReturn } from '../../../src/services/agentRuns/toolReturnReferences';
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     loadFullItemDataWithAllTypes: (...args: unknown[]) => mockLoadFullItemDataWithAllTypes(...args),
@@ -100,13 +94,7 @@ describe('processToolReturnResults — eager item loading', () => {
                 },
             },
         };
-        const set = vi.fn();
-
-        await processToolReturnResults(part, set as any);
-
-        expect(set).toHaveBeenCalledTimes(2);
-        const expected = [...references, relatedWork];
-        expect(set.mock.calls.map(([, value]) => value)).toEqual([expected, expected]);
+        expect(externalReferencesOfToolReturn(part)).toEqual([...references, relatedWork]);
     });
 
     it('loads resolvable refs and skips an unresolvable portable group ref without rejecting', async () => {
@@ -115,7 +103,7 @@ describe('processToolReturnResults — eager item loading', () => {
             { library_id: 0, library_ref: 'g999', zotero_key: 'GONEKEY1' },
         ]);
 
-        await expect(processToolReturnResults(makePart(), vi.fn() as any)).resolves.toBeUndefined();
+        await expect(processToolReturnResults(makePart())).resolves.toBeUndefined();
 
         expect(mockLoadFullItemDataWithAllTypes).toHaveBeenCalledWith([foundItem]);
         // The unresolvable ref must never reach a Zotero lookup with library 0.
@@ -128,7 +116,7 @@ describe('processToolReturnResults — eager item loading', () => {
             { library_id: 1, zotero_key: 'MISSING1' },
         ]);
 
-        await expect(processToolReturnResults(makePart(), vi.fn() as any)).resolves.toBeUndefined();
+        await expect(processToolReturnResults(makePart())).resolves.toBeUndefined();
 
         expect(mockLoadFullItemDataWithAllTypes).toHaveBeenCalledWith([]);
     });
@@ -136,7 +124,7 @@ describe('processToolReturnResults — eager item loading', () => {
     it('skips a non-success return, whose content is a message rather than results', async () => {
         const failed = { ...makePart(), outcome: 'failed', content: 'Reading files is not available.' };
 
-        await expect(processToolReturnResults(failed, vi.fn() as any)).resolves.toBeUndefined();
+        await expect(processToolReturnResults(failed)).resolves.toBeUndefined();
 
         expect(mockExtractZoteroReferences).not.toHaveBeenCalled();
         expect(mockLoadFullItemDataWithAllTypes).not.toHaveBeenCalled();
@@ -148,7 +136,7 @@ describe('processToolReturnResults — eager item loading', () => {
         const legacy = makePart();
         expect('outcome' in legacy).toBe(false);
 
-        await processToolReturnResults(legacy, vi.fn() as any);
+        await processToolReturnResults(legacy);
 
         expect(mockExtractZoteroReferences).toHaveBeenCalled();
         expect(mockLoadFullItemDataWithAllTypes).toHaveBeenCalledWith([foundItem]);

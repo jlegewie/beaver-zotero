@@ -443,6 +443,23 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
     });
 
+    it('ignores a late challenge for an undone paper and downloads the next one', async () => {
+        const t = setup();
+        const check = controllableWindow();
+        check.state.clear = true;
+        const downloads = controllableWindow();
+        downloads.window.browser = async () => {
+            t.service.cancelForItem(1, 'O');
+            return {};
+        };
+        vi.mocked(t.deps.openCheck).mockReturnValueOnce(check.window).mockReturnValueOnce(downloads.window);
+        t.results.set('O', [BLOCKED, BLOCKED, BLOCKED]);
+        t.service.start('batch', [item('O', OUP), item('P', OUP)]);
+        await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+        expect(inWindow(t)).toEqual(['O', 'O', 'O@window', 'P@window']);
+        expect(t.last().items.map(entry => entry.state)).toEqual(['failed', 'added']);
+    });
+
     it('leaves a paper waiting when the window goes in the middle of its download', async () => {
         const t = setup({
             fetch: vi.fn((_ref, _site, signal: AbortSignal, options?: { window?: CheckWindow }) => (options?.window
@@ -846,10 +863,13 @@ describe('InstancePdfRecovery jobs', () => {
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.setGeneration(2);
+        const published = t.published.length;
+        t.service.resetAccount();
         t.windows[0].state.clear = true;
         await flush();
         expect(t.fetched()).toEqual([]);
-        expect(t.last().phase).toBe('cancelled');
+        expect(t.published).toHaveLength(published);
+        expect(t.service.job('answer-1')).toBeNull();
         expect(t.windows[0].window.close).toHaveBeenCalled();
     });
 
@@ -901,6 +921,322 @@ describe('InstancePdfRecovery jobs', () => {
         t.service.dispose();
         expect(t.windows[0].window.close).toHaveBeenCalled();
         expect(t.service.job('answer-1')?.phase).toBe('cancelled');
+    });
+});
+
+describe('InstancePdfRecovery: library papers', () => {
+    const lib = (itemKey: string) => item(itemKey, 'library');
+
+    /** A library the test drives: its state, its papers' outcomes, and how its sign-in window ends. */
+    function fakeLibrary(state: 'unknown' | 'live' | 'needs_sign_in' = 'live') {
+        const outcomes = new Map<string, string>();
+        let signIn: (outcome: 'signed_in' | 'closed' | 'timed_out' | 'unconfirmed', closedByBeaver?: boolean) => void = () => {};
+        const signInWindow = controllableWindow();
+        const opened: ReturnType<typeof controllableWindow>[] = [];
+        let turn: Promise<unknown> = Promise.resolve();
+        const library = {
+            connected: vi.fn(() => true),
+            kind: vi.fn((): string | null => 'openathens'),
+            name: () => 'Example Library',
+            state: vi.fn(() => state),
+            outcome: (ref: PdfRecoveryItemRef) => outcomes.get(ref.itemKey),
+            holdForSignIn: vi.fn(() => Symbol()),
+            releaseSignIn: vi.fn(),
+            expect: vi.fn(),
+            unexpect: vi.fn(),
+            signInLink: () => 'https://go.openathens.net/redirector/example.edu?url=test',
+            exclusive: vi.fn((task: () => Promise<unknown>) => {
+                const run = turn.then(task);
+                turn = run.catch(() => undefined);
+                return run;
+            }),
+            signInHere: vi.fn(() => new Promise((resolve) => {
+                signIn = (outcome, closedByBeaver) => {
+                    if (outcome === 'signed_in') state = 'live';
+                    resolve({ outcome, closedByBeaver, window: outcome === 'signed_in' ? { window: signInWindow.window, chain: {} } : null });
+                };
+            })),
+            openWindow: vi.fn(() => {
+                const win = controllableWindow();
+                opened.push(win);
+                return { window: win.window, chain: {} };
+            }),
+            closeWindow: vi.fn(),
+            focusWindow: vi.fn(),
+            dispose: vi.fn(),
+        };
+        return { library: library as any, outcomes, signInWindow, opened, finishSignIn: (...args: Parameters<typeof signIn>) => signIn(...args) };
+    }
+
+    function libraryJob(state?: 'unknown' | 'live' | 'needs_sign_in') {
+        const fake = fakeLibrary(state);
+        const fetchLibrary = vi.fn(async (ref: PdfRecoveryItemRef, _signal: AbortSignal, _options?: { window?: CheckWindow }) => (
+            { status: 'added', attachmentKey: `LIB${ref.itemKey}`, downloaded: true } as PdfRecoveryFetchResult
+        ));
+        const t = setup({ library: fake.library, fetchLibrary });
+        const libraryCalls = () => fetchLibrary.mock.calls.map(([ref, , options]) => `${ref.itemKey}${options?.window ? '@window' : ''}`);
+        return { ...t, ...fake, fetchLibrary, libraryCalls };
+    }
+
+    it('downloads every library paper in the library window, the user having asked for them', async () => {
+        const t = libraryJob('live');
+        t.outcomes.set('A', 'needs_check');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.openWindow).toHaveBeenCalledTimes(1);
+        expect(t.library.openWindow).toHaveBeenCalledWith('about:blank');
+        expect(t.libraryCalls()).toEqual(['A@window', 'B@window']);
+        expect(t.opened[0].window.close).toHaveBeenCalled();
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ itemKey: 'A', state: 'added', attachmentKey: 'LIBA' }, { state: 'added' }] });
+        // Counted in the window from the start, and no longer once the job is done.
+        expect(t.library.expect).toHaveBeenCalledWith([expect.objectContaining({ itemKey: 'A' }), expect.objectContaining({ itemKey: 'B' })]);
+        expect(t.library.unexpect).toHaveBeenCalledWith(vi.mocked(t.library.expect).mock.calls[0][0]);
+    });
+
+    it('signs a university sign-in\'s papers in through their own links, without a separate sign-in first', async () => {
+        const t = libraryJob('unknown');
+        vi.mocked(t.library.kind).mockReturnValue('saml');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.library.holdForSignIn).not.toHaveBeenCalled();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.openWindow).toHaveBeenCalledWith('about:blank');
+        expect(t.libraryCalls()).toEqual(['A@window', 'B@window']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+    });
+
+    it('says the sign-in timed out when a university sign-in\'s paper ran out of time at the university', async () => {
+        const t = libraryJob('unknown');
+        vi.mocked(t.library.kind).mockReturnValue('saml');
+        t.library.signInTimedOut = vi.fn(() => true);
+        t.fetchLibrary.mockImplementationOnce(async (_ref, _signal, options) => {
+            (options!.window as any).close();
+            return { status: 'failed', challenged: false };
+        });
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        expect(t.last()).toMatchObject({ items: [{ itemKey: 'A', state: 'waiting' }] });
+        expect(t.service.job('answer-1')).toMatchObject({ signInTimedOut: true });
+    });
+
+    it('signs in first when the library needs it, then downloads in the same window', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.library.holdForSignIn).toHaveBeenCalled();
+        expect(t.last()).toMatchObject({ phase: 'checking', checking: { host: 'library', name: 'Example Library', signIn: true } });
+        expect(t.libraryCalls()).toEqual([]);
+
+        t.finishSignIn('signed_in');
+        await flush();
+        expect(t.libraryCalls()).toEqual(['A@window', 'B@window']);
+        expect(t.library.openWindow).not.toHaveBeenCalled();
+        expect(t.signInWindow.window.keepOpen).toHaveBeenCalled();
+        expect(t.signInWindow.window.close).toHaveBeenCalled();
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+    });
+
+    it('signs in at its turn when an import ahead of it found the sign-in expired', async () => {
+        const t = libraryJob('live');
+        let release!: () => void;
+        void t.library.exclusive(() => new Promise<void>((resolve) => { release = resolve; }));
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        vi.mocked(t.library.state).mockReturnValue('needs_sign_in');
+        release();
+        await flush();
+        expect(t.library.signInHere).toHaveBeenCalled();
+        expect(t.libraryCalls()).toEqual([]);
+    });
+
+    it('does not open a replacement library or release its sign-in when a queued job was live', async () => {
+        const t = libraryJob('live');
+        let release!: () => void;
+        void t.library.exclusive(() => new Promise<void>((resolve) => { release = resolve; }));
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        t.library.connectionVersion = 1;
+        t.library.state.mockReturnValue('unknown');
+        release();
+        await flush();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.releaseSignIn).not.toHaveBeenCalled();
+        expect(t.last().phase).toBe('interrupted');
+    });
+
+    it('lets go of its sign-in hold at its turn when an import ahead of it signed the library in', async () => {
+        const t = libraryJob('unknown');
+        let release!: () => void;
+        void t.library.exclusive(() => new Promise<void>((resolve) => { release = resolve; }));
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        expect(t.library.holdForSignIn).toHaveBeenCalled();
+        vi.mocked(t.library.state).mockReturnValue('live');
+        release();
+        await flush();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
+        expect(t.libraryCalls()).toEqual(['A@window']);
+    });
+
+    it('leaves the rest waiting when the user closes the window', async () => {
+        const t = libraryJob('live');
+        t.fetchLibrary.mockImplementation(async (ref: PdfRecoveryItemRef, _signal: AbortSignal, options?: { window?: CheckWindow }) => {
+            if (ref.itemKey === 'A') t.opened[0].end();
+            return { status: 'failed', challenged: false } as PdfRecoveryFetchResult;
+        });
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.libraryCalls()).toEqual(['A@window']);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ itemKey: 'A', state: 'waiting' }, { itemKey: 'B', state: 'waiting' }] });
+    });
+
+    it('leaves the papers waiting when the user closes the sign-in window, and says when it timed out', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        t.finishSignIn('timed_out');
+        await flush();
+        expect(t.libraryCalls()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', signInTimedOut: true, items: [{ itemKey: 'A', state: 'waiting' }] });
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
+    });
+
+    it('starts no job for library papers when no library is connected', async () => {
+        const t = libraryJob('live');
+        t.library.connected.mockReturnValue(false);
+        expect(t.service.start('answer-1', [lib('A')])).toBeNull();
+        await flush();
+        expect(t.libraryCalls()).toEqual([]);
+    });
+
+    it('fails the papers when OpenAthens turns the library\'s link away at the sign-in', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        t.finishSignIn('not_enabled' as any);
+        await flush();
+        expect(t.libraryCalls()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'failed' }] });
+    });
+
+    describe('through a VPN', () => {
+        function vpnJob() {
+            const t = libraryJob('unknown');
+            t.library.connected.mockReturnValue(false);
+            t.library.kind.mockReturnValue('vpn');
+            t.results.set('A', [{ status: 'added', attachmentKey: 'NETA', downloaded: true }]);
+            t.results.set('B', [{ status: 'failed', challenged: false }, { status: 'failed', challenged: false }]);
+            const fetchNetwork = vi.mocked(t.deps.fetch);
+            return { ...t, fetchNetwork };
+        }
+
+        it('tries each library paper again in the background, with no sign-in and no window', async () => {
+            const t = vpnJob();
+            expect(t.service.start('answer-1', [lib('A'), lib('B')])).not.toBeNull();
+            await flush();
+            expect(t.fetchNetwork.mock.calls.map(([ref, site]) => [ref.itemKey, site])).toEqual([['A', null], ['B', null]]);
+            expect(t.library.signInHere).not.toHaveBeenCalled();
+            expect(t.library.holdForSignIn).not.toHaveBeenCalled();
+            expect(t.library.openWindow).not.toHaveBeenCalled();
+            expect(t.libraryCalls()).toEqual([]);
+            expect(t.last()).toMatchObject({
+                phase: 'done',
+                items: [{ itemKey: 'A', state: 'added', attachmentKey: 'NETA' }, { itemKey: 'B', state: 'failed' }],
+            });
+        });
+
+        it('tries a paper again after its last try gave nothing', async () => {
+            const t = vpnJob();
+            t.service.start('answer-1', [lib('B')]);
+            await flush();
+            expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
+            t.service.start('answer-1', [lib('B')]);
+            await flush();
+            expect(t.fetchNetwork).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('fails library papers whose library was disconnected while the job waited', async () => {
+        const t = libraryJob('live');
+        t.service.start('answer-1', [lib('A')]);
+        t.library.connected.mockReturnValue(false);
+        await flush();
+        expect(t.libraryCalls()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
+    });
+
+    it('runs the library before the sites', async () => {
+        const t = libraryJob('live');
+        (t.service as any).openUntil.set(SD.host, Number.POSITIVE_INFINITY);
+        t.service.start('answer-1', [item('S'), lib('A')]);
+        await flush();
+        const order = [...t.fetchLibrary.mock.invocationCallOrder.map((n) => ['lib', n] as const), ...vi.mocked(t.deps.fetch).mock.invocationCallOrder.map((n) => ['site', n] as const)]
+            .sort((a, b) => a[1] - b[1]).map(([kind]) => kind);
+        expect(order).toEqual(['lib', 'site']);
+        expect(t.last()).toMatchObject({ phase: 'done' });
+    });
+
+    it.each(['undo', 'user close', 'user close then undo'])('respects the first sign-in close in a mixed batch: %s', async (reason) => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('batch', [lib('A'), item('S')]);
+        await flush();
+        if (reason !== 'user close') {
+            t.service.cancelForItem(1, 'A');
+            expect(t.library.closeWindow).toHaveBeenCalledOnce();
+        }
+        t.finishSignIn('closed', reason === 'undo');
+        await flush();
+        if (reason === 'undo') {
+            expect(t.windows).toHaveLength(1);
+            t.windows[0].state.clear = true;
+            await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+            expect(t.fetched()).toEqual(['S']);
+        } else {
+            expect(t.last().phase).toBe('interrupted');
+            expect(t.windows).toHaveLength(0);
+            expect(t.fetched()).toEqual([]);
+        }
+        expect(t.libraryCalls()).toEqual([]);
+    });
+
+    it('keeps a second library paper in the same sign-in when the first is undone', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('batch', [lib('A'), lib('B')]);
+        await flush();
+        t.service.cancelForItem(1, 'A');
+        expect(t.library.closeWindow).not.toHaveBeenCalled();
+        expect(t.library.unexpect).toHaveBeenCalledWith([expect.objectContaining({ itemKey: 'A' })]);
+        t.finishSignIn('signed_in');
+        await flush();
+        expect(t.libraryCalls()).toEqual(['B@window']);
+    });
+
+    it('does not requeue an undone paper when its library window also closes', async () => {
+        const t = libraryJob('live');
+        t.fetchLibrary.mockImplementationOnce(async () => {
+            t.service.cancelForItem(1, 'A');
+            t.opened[0].end();
+            return { status: 'failed', challenged: false };
+        });
+        t.service.start('batch', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'failed' }, { state: 'waiting' }] });
+    });
+
+    it('routes cancel and focus to the library window during a sign-in', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        t.service.focus('answer-1');
+        expect(t.library.focusWindow).toHaveBeenCalled();
+        t.service.cancel('answer-1');
+        expect(t.library.closeWindow).toHaveBeenCalled();
+        t.finishSignIn('closed');
+        await flush();
+        expect(t.last()).toMatchObject({ phase: 'cancelled' });
     });
 });
 
@@ -1179,4 +1515,41 @@ describe('admitChallengeUrl', () => {
         expect(classifyRequestError(await skipped.catch((error) => error)).outcome).toBe('captcha_skipped');
         await expect(admitChallengeUrl('https://arxiv.org/pdf/1')).resolves.toBeUndefined();
     });
+});
+
+it('undo advances a site check to the next paper and lets the batch finish normally', async () => {
+    const t = setup();
+    t.service.start('batch', [item('A'), item('B')]);
+    await flush();
+    t.service.cancelForItem(1, 'A');
+    await vi.waitFor(() => expect(t.windows[0].window.show).toHaveBeenCalledWith('https://doi.org/10.1016/B', SD));
+    t.service.cancelForItem(1, 'B');
+    await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+    expect(t.windows[0].window.close).toHaveBeenCalled();
+    expect(t.fetched()).toEqual([]);
+    expect(t.published.some(job => job.phase === 'cancelled')).toBe(false);
+});
+
+it('undo cancels only that paper, including queued work, without starting a fallback', async () => {
+    const aborts: string[] = [];
+    const t = setup({
+        fetch: vi.fn(async (ref, _site, signal) => {
+            if (ref.itemKey === 'A') {
+                await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                aborts.push(ref.itemKey);
+                return BLOCKED;
+            }
+            return { status: 'added', attachmentKey: 'SAVED222', downloaded: true };
+        }),
+    });
+    t.service.start('batch', [{ ...item('A'), fallbacks: [item('A', 'papers.ssrn.com')] }, item('B'), item('C')]);
+    await flush();
+    t.windows[0].state.clear = true;
+    await vi.waitFor(() => expect(t.fetched()).toEqual(['A']));
+    t.service.cancelForItem(1, 'B');
+    t.service.cancelForItem(1, 'A');
+    await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+    expect(aborts).toEqual(['A']);
+    expect(t.fetched()).toEqual(['A', 'C']);
+    expect(t.last().items[2].state).toBe('added');
 });

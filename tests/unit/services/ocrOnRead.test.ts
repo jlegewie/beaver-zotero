@@ -301,7 +301,7 @@ describe('scanAttachmentStatus', () => {
 
 describe('scanReasonText', () => {
     it.each([
-        ['off', 4, 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.'],
+        ['off', 4, 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Libraries & Files.'],
         ['not_available', 4, 'This PDF is a scan without a text layer, and OCR is not available for it.'],
         ['too_many_pages', 600, 'This PDF is a scan without a text layer, and OCR is not available for it: it has 600 pages, more than the 500 pages OCR accepts.'],
         ['too_many_pages', null, 'This PDF is a scan without a text layer, and OCR is not available for it: it has more pages than the 500 pages OCR accepts.'],
