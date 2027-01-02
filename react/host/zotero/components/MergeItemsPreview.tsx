@@ -8,7 +8,7 @@ import type {
     MergeItemsResultData,
 } from '@beaver/agent-core/protocol/duplicates';
 import { agentActionsInProgressAtom } from '../agentActionExecution';
-import { mergeItemsChoicesAtom, updateMergeItemsChoices } from '../../../atoms/mergeItemsChoices';
+import { mergeItemsChoicesAtom, replacedMergeIdsAtom, updateMergeItemsChoices } from '../../../atoms/mergeItemsChoices';
 import { formatFieldName } from '../../../utils/fieldLabels';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { AlertIcon, ArrowDownIcon, Icon } from '../../../components/icons/icons';
@@ -247,6 +247,8 @@ function appliedContentLines(group: DuplicateGroup, masterIndex: number, result:
     });
 }
 
+const REPLACED_LINE = 'This attempt was not applied. Another attempt merged these records.';
+
 /** One subtle line saying why the merge or its undo did not go through. */
 const MergeErrorLine: React.FC<{ text: string; inset?: boolean }> = ({ text, inset = true }) => (
     <div
@@ -271,6 +273,7 @@ export const MergeItemsPreview: React.FC<{
     const [openField, setOpenField] = useState<string | null>(null);
     const inFlight = useAtomValue(agentActionsInProgressAtom);
     const [drafts, setDrafts] = useAtom(mergeItemsChoicesAtom);
+    const replacedIds = useAtomValue(replacedMergeIdsAtom);
     const group = inProposalOrder(result?.preview, data.preview) ?? data.preview;
     if (!group)
         return <div className="p-3 text-sm font-color-secondary">Preparing merge preview…</div>;
@@ -307,7 +310,8 @@ export const MergeItemsPreview: React.FC<{
     const memberLabels = groupMemberLines(group, contentLines);
     const othersPhrase = otherCount === 1 ? 'The other record' : `The other ${otherCount} records`;
 
-    const errorLine = mergeErrorLine(action);
+    const replaced = !!action && replacedIds.has(action.id);
+    const errorLine = replaced ? null : mergeErrorLine(action);
     // A merge that failed to apply is still only a proposal: describe it conditionally.
     const notMerged = !result && action?.status === 'error';
 
@@ -325,6 +329,7 @@ export const MergeItemsPreview: React.FC<{
                 </div>
                 <DuplicateWarnings warnings={group.warnings} />
                 {errorLine && <MergeErrorLine text={errorLine} inset={false} />}
+                {replaced && <div className="font-color-secondary">{REPLACED_LINE}</div>}
             </div>
         );
     }
@@ -432,6 +437,7 @@ export const MergeItemsPreview: React.FC<{
                 kept record.
             </div>
             {errorLine && <MergeErrorLine text={errorLine} />}
+            {replaced && <div className="text-sm font-color-secondary px-2">{REPLACED_LINE}</div>}
         </div>
     );
 };

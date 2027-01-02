@@ -121,6 +121,36 @@ async function snapshots(
     }
     return state;
 }
+/**
+ * The part of a snapshot that decides whether a proposal is stale: the records
+ * and, by the parents it holds, their children. Items that only link to them
+ * are left out, and so are relations: the preview does not show them, merging
+ * keeps whatever links exist, and merging a linked paper's duplicates redirects them.
+ */
+function reviewedState(
+    state: Record<string, Record<string, unknown>>,
+    records: Zotero.Item[],
+): Record<string, Record<string, unknown>> {
+    const { libraryID } = records[0];
+    const recordIDs = new Set(records.map((i) => modelObjectId(libraryID, i.key)));
+    const isReviewed = (id: string): boolean => {
+        if (recordIDs.has(id)) return true;
+        const parent = state[id]?.parentItem;
+        return typeof parent === "string" && isReviewed(modelObjectId(libraryID, parent));
+    };
+    return Object.fromEntries(
+        Object.entries(state)
+            .filter(([id]) => isReviewed(id))
+            .map(([id, value]) => [
+                id,
+                Object.fromEntries(
+                    Object.entries(value).filter(
+                        ([field]) => field !== "relations" && !OMIT.has(field),
+                    ),
+                ),
+            ]),
+    );
+}
 function checkWritable(items: Zotero.Item[]): void {
     const libraryID = items[0].libraryID;
     const excluded = checkLibraryExcluded(libraryID);
@@ -338,19 +368,11 @@ export async function applyMerge(
                 checkWritable(items);
                 if (ctx) checkAborted(ctx, "merge_items:before_merge");
                 const before = await snapshots(affected, ctx);
-                // Older proposals can contain the reader's volatile timestamp too.
-                const reviewed = Object.fromEntries(
-                    Object.entries(data.snapshot!).map(([id, value]) => [
-                        id,
-                        Object.fromEntries(
-                            Object.entries(value).filter(
-                                ([field]) => !OMIT.has(field),
-                            ),
-                        ),
-                    ]),
+                const changes = snapshotChanges(
+                    reviewedState(data.snapshot!, items),
+                    reviewedState(before, items),
                 );
-                if (stableJSON(before) !== stableJSON(reviewed)) {
-                    const changes = snapshotChanges(reviewed, before);
+                if (changes.length) {
                     const summary = describeSnapshotChanges(changes);
                     throw duplicateError(
                         `Items changed since this merge was proposed${summary ? ` (${summary})` : ""}. Inspect and propose the merge again.`,
@@ -386,7 +408,7 @@ export async function applyMerge(
                     if (!afterItems.some((i) => i.id === old.id))
                         afterItems.push(old);
                 const after = await snapshots(afterItems, ctx);
-                const changes: MergeItemSnapshot[] = [];
+                const undoRecord: MergeItemSnapshot[] = [];
                 for (const item of afterItems) {
                     const item_id = modelObjectId(item.libraryID, item.key);
                     const created = item.id > lastExistingID;
@@ -405,7 +427,7 @@ export async function applyMerge(
                         stableJSON(before[item_id]) !==
                         stableJSON(after[item_id])
                     )
-                        changes.push({
+                        undoRecord.push({
                             item_id,
                             before: before[item_id] ?? null,
                             after: after[item_id],
@@ -421,7 +443,7 @@ export async function applyMerge(
                     master_item_id: data.master_item_id,
                     merged_item_ids: data.other_item_ids,
                     preview,
-                    changes,
+                    changes: undoRecord,
                 };
                 // Serialization and cancellation must succeed before SQLite commits.
                 JSON.stringify(result);
@@ -585,6 +607,23 @@ export async function executeMergeItemsAction(
     action: AgentAction,
 ): Promise<MergeItemsResultData> {
     return applyMerge(action.proposed_data as MergeItemsProposedData);
+}
+/**
+ * Whether `later` merged after `earlier` and rewrote links that `earlier` had
+ * rewritten. Undoing `earlier` first would leave `later` impossible to undo.
+ */
+export function mergeBuildsOn(
+    later: MergeItemsResultData | undefined,
+    earlier: MergeItemsResultData | undefined,
+): boolean {
+    return !!earlier?.changes?.some(({ item_id, before, after }) => {
+        const links = stableJSON(after.relations);
+        if (links === stableJSON(before?.relations)) return false;
+        const next = later?.changes?.find((change) => change.item_id === item_id);
+        return !!next?.before
+            && stableJSON(next.before.relations) === links
+            && stableJSON(next.after.relations) !== links;
+    });
 }
 export async function undoMergeItemsAction(action: AgentAction): Promise<void> {
     const data = action.result_data as MergeItemsResultData | undefined;

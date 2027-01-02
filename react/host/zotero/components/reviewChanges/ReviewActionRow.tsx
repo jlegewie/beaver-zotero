@@ -23,6 +23,7 @@ import {
     getAgentActionToolIcon,
     getStatusConfig,
     isStaleProposal,
+    REPLACED_STATUS_CONFIG,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
     wasRefusedAsStale,
@@ -127,8 +128,9 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
     // proposal fails the same way on every retry; only a new proposal helps.
     // A merge can be proposed again from here (Refresh).
     const isStaleMerge = row.actions.some(isStaleMergeProposal);
-    const showRefresh = isStaleMerge && status === 'error';
-    const baseConfig = getStatusConfig(status, row.actions);
+    const isReplaced = row.replaced === true && status === 'error';
+    const showRefresh = isStaleMerge && status === 'error' && !isReplaced;
+    const baseConfig = isReplaced ? REPLACED_STATUS_CONFIG : getStatusConfig(status, row.actions);
     const config = isStaleMerge || row.actions.some(isStaleNoteEdit)
         ? { ...baseConfig, showRetry: false }
         : baseConfig;
