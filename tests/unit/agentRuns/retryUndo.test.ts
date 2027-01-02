@@ -64,4 +64,43 @@ describe('the changes a retry undoes', () => {
             ['undoCreateCollectionAction', 'applied'],
         ]);
     });
+
+    it('undo a merge after the merges that started from the links it rewrote', async () => {
+        const merge = (id: string, created_at: string, before: string[], after: string[]): AgentAction => ({
+            ...collection(id, 'applied', {
+                changes: [{
+                    item_id: 'u-AAAA1111',
+                    before: { relations: { 'dc:relation': before } },
+                    after: { relations: { 'dc:relation': after } },
+                }],
+            }),
+            action_type: 'merge_items',
+            created_at,
+        } as AgentAction);
+        // Created together and applied first, second, third.
+        await undoAppliedActions([
+            merge('third', '2027-01-01T00:00:01Z', ['C'], ['D']),
+            merge('first', '2027-01-01T00:00:03Z', ['A'], ['B']),
+            merge('second', '2027-01-01T00:00:02Z', ['B'], ['C']),
+        ], context);
+
+        expect(run.mock.calls.map(([, [action]]: any) => action.id)).toEqual(['third', 'second', 'first']);
+    });
+
+    it('hold a merge back without moving its dependent ahead of a later edit', async () => {
+        const at = (action: AgentAction, created_at: string) => ({ ...action, created_at }) as AgentAction;
+        const merge = (id: string, before: string[], after: string[]) => ({
+            ...collection(id, 'applied', {
+                changes: [{ item_id: 'u-AAAA1111', before: { relations: { r: before } }, after: { relations: { r: after } } }],
+            }),
+            action_type: 'merge_items',
+        } as AgentAction);
+        await undoAppliedActions([
+            at(merge('dependent', ['B'], ['C']), '2027-01-01T00:00:01Z'),
+            at(collection('edit', 'applied', { collection_key: 'AAAA1111' }), '2027-01-01T00:00:02Z'),
+            at(merge('base', ['A'], ['B']), '2027-01-01T00:00:03Z'),
+        ], context);
+
+        expect(run.mock.calls.map(([, [action]]: any) => action.id)).toEqual(['edit', 'dependent', 'base']);
+    });
 });

@@ -18,7 +18,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { ACK_NOT_RECORDED, isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
-import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
+import type { MergeItemsChoices, MergeItemsResultData } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
@@ -30,7 +30,7 @@ import { excludedLibraryUserMessage } from '../../utils/libraryMessages';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
 import type { MutationOptions } from '../libraryMutations';
 import type { UndoResult } from '../manualActions/editMetadataActions';
-import { refreshMergeProposal } from '../duplicates/merge';
+import { mergeBuildsOn, refreshMergeProposal } from '../duplicates/merge';
 import { withMergeChoices } from '../duplicates/mergeChoices';
 import { isTransientNetworkError } from '../threads/isTransientNetworkError';
 import { getUserFacingErrorMessage } from '../../utils/userFacingError';
@@ -778,6 +778,24 @@ async function undoWithOverwriteConfirmation(
     return result;
 }
 
+/**
+ * Refuse to undo a merge while another merge of this chat that built on it
+ * stands: that one could not be undone afterwards.
+ */
+function assertNoDependentMerge({ get }: OperationScope, action: AgentAction): void {
+    const resultOf = (merge: AgentAction) => merge.result_data as MergeItemsResultData | undefined;
+    const dependent = get(threadAgentActionsAtom).find((other) => (
+        other.id !== action.id && other.action_type === 'merge_items' && isUndoable(other)
+        && mergeBuildsOn(resultOf(other), resultOf(action))
+    ));
+    if (!dependent) return;
+    const kept = resultOf(dependent)?.preview?.members.find((member) => member.item_id === resultOf(dependent)?.master_item_id);
+    throw Object.assign(
+        new Error(`A later merge${kept ? ` ("${kept.title}")` : ''} changed links between the same papers. Undo that merge first.`),
+        { code: 'undo_conflict' },
+    );
+}
+
 async function undoClaimed(scope: OperationScope, actions: AgentAction[], persist: Persist): Promise<UndoAgentActionsResult> {
     const { set, session, run } = scope;
     const undone: string[] = [];
@@ -825,6 +843,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
             undone.push(action.id);
             logger(`agentActionOperations: Undone ${actionType} action ${action.id} (${result.fieldsReverted} fields reverted)`, 1);
         } else {
+            if (actionType === 'merge_items') assertNoDependentMerge(scope, action);
             if (!(await undoByOneOperation(action, run, () => scope.noteContext()))) {
                 return { undone, failed: unsupportedActionTypeFailures(actions, actionType, 'undo') };
             }

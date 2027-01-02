@@ -74,6 +74,7 @@ const operations = {
     executeCreateNoteAction: vi.fn(),
     undoCreateNoteAction: vi.fn(),
     executeMergeItemsAction: vi.fn(),
+    undoMergeItemsAction: vi.fn(),
 };
 
 /** A store that is the shown chat's session store, with `actions`. */
@@ -217,6 +218,32 @@ const createItemAction = (id: string, overrides: Partial<AgentAction> = {}): Age
     result_data: { library_id: 1, zotero_key: `KEY-${id}` },
     ...overrides,
 } as AgentAction);
+
+describe('undo of a merge another merge built on', () => {
+    it('is refused until the later merge is undone', async () => {
+        const merge = (id: string, before: string, after: string): AgentAction => ({
+            ...action(),
+            id,
+            action_type: 'merge_items',
+            status: 'applied',
+            result_data: {
+                master_item_id: 'u-A',
+                preview: { members: [{ item_id: 'u-A', title: `Paper ${id}` }] },
+                changes: [{ item_id: 'u-A', before: { relations: { r: before } }, after: { relations: { r: after } } }],
+            },
+        } as unknown as AgentAction);
+        const [first, later] = [merge('first', '1', '2'), merge('later', '2', '3')];
+        const store = chatWith([first, later]);
+
+        const refused = await store.set(undoAgentActionsAtom, { actions: [first] });
+        expect(refused.failed[0].error).toContain('"Paper later"');
+        expect(operations.undoMergeItemsAction).not.toHaveBeenCalled();
+
+        expect((await store.set(undoAgentActionsAtom, { actions: [later] })).undone).toEqual(['later']);
+        const retry = store.get(threadAgentActionsAtom).find(({ id }) => id === 'first')!;
+        expect((await store.set(undoAgentActionsAtom, { actions: [retry] })).undone).toEqual(['first']);
+    });
+});
 
 describe('create_item undo retry', () => {
     it.each([{ zotero_key: 'REPLACED' }, { library_id: 7 }, { linked: true }])(

@@ -17,9 +17,13 @@ export interface ReviewRow {
     bulkApplicable: boolean;
     /** True when nothing in the row is pending any more. */
     resolved: boolean;
+    /** True for a failed merge whose records a later attempt merged (`replacedMergeIds`). */
+    replaced?: boolean;
 }
 
 export interface BuildReviewRowsOptions {
+    /** Ids of failed merges a later attempt took the place of. */
+    replacedActionIds?: ReadonlySet<string>;
     /** Action ids with a live approval (pendingApprovalsAtom) — those belong to the in-stream card. */
     liveApprovalActionIds?: ReadonlySet<string>;
     /** Which half of the run's actions to build. Defaults to `'changes'`. */
@@ -321,7 +325,7 @@ export function buildReviewRows(
     actions: AgentAction[],
     options: BuildReviewRowsOptions = {},
 ): ReviewRow[] {
-    const { liveApprovalActionIds, include = 'changes' } = options;
+    const { liveApprovalActionIds, replacedActionIds, include = 'changes' } = options;
     const rowsByToolcall = new Map<string, ReviewRow>();
 
     // A live approval claims its whole tool call, not just the action it names:
@@ -367,6 +371,7 @@ export function buildReviewRows(
     for (const row of rows) {
         row.bulkApplicable = row.actions.every(isBulkApplicable);
         row.resolved = !row.actions.some((action) => action.status === 'pending');
+        if (replacedActionIds && row.actions.every((action) => replacedActionIds.has(action.id))) row.replaced = true;
     }
     // Undecided rows first, so the card's row cap cuts into settled rows before
     // it reaches work the user still has to decide. This seeds the order the
@@ -579,10 +584,13 @@ const MAX_TRAIL_CLAUSES = 2;
  * The trail is ordered by what the user most needs to see and capped, so an
  * unfinished decision is never crowded out by a count of settled changes. A run
  * that applied cleanly has nothing to flag, so its trail names the changes
- * ("10 edited items") instead of counting them.
+ * ("10 edited items") instead of counting them. Replaced attempts are counted
+ * only when there is nothing else: their records are merged.
  */
 export function getChangesCardHeading(rows: ReviewRow[]): { lead: string; trail?: string } {
-    const actions = uniqueActionsFromRows(rows);
+    const current = rows.filter((row) => !row.replaced);
+    if (rows.length > 0 && current.length === 0) return { lead: CHANGES_CARD_LEAD, trail: `${rows.length} replaced` };
+    const actions = uniqueActionsFromRows(current);
     const applied = actions.filter((action) => action.status === 'applied');
 
     // `error` splits three ways, because the card states what the library now

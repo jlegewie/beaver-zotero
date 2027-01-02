@@ -23,6 +23,7 @@ import {
     GlobalSearchIcon,
     NoteIcon,
     EditIcon,
+    RepeatIcon,
 } from '../../../components/icons/icons';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { countEditAnnotationTargets, isUnconfirmedAction } from './reviewChangeRows';
@@ -264,6 +265,20 @@ const STALE_PROPOSAL_STATUS_CONFIG: StatusConfig = {
     showUndo: false,
     showRetry: false,
     showApplyAnyway: true,
+};
+
+/**
+ * How a card shows a failed merge whose records a later attempt merged (see
+ * `replacedMergeIds`). There is nothing left to do from it.
+ */
+export const REPLACED_STATUS_CONFIG: StatusConfig = {
+    icon: RepeatIcon,
+    label: 'Replaced',
+    iconClassName: 'font-color-secondary',
+    showApply: false,
+    showReject: false,
+    showUndo: false,
+    showRetry: false,
 };
 
 /**

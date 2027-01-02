@@ -1,15 +1,26 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { createStore, Provider } from "jotai";
+import { threadAgentActionsAtom } from "../../../src/services/agentRuns/chatAgentActions";
 vi.mock("../../../react/host/zotero/agentActionExecution", async () => {
     const { atom } = await import("jotai");
-    return { agentActionsInProgressAtom: atom(new Set<string>()) };
+    const command = atom(null, () => {});
+    return {
+        agentActionsInProgressAtom: atom(new Set<string>()),
+        applyAgentActionsAtom: command,
+        refreshMergeProposalsAtom: command,
+        rejectAgentActionsAtom: command,
+        undoAgentActionsAtom: command,
+    };
 });
 import {
     MergeItemsPreview,
     fieldOptions,
     mergeFieldPlan,
 } from "../../../react/host/zotero/components/MergeItemsPreview";
+import { ReviewActionRow } from "../../../react/host/zotero/components/reviewChanges/ReviewActionRow";
+import { buildReviewRows } from "../../../react/host/zotero/components/reviewChangeRows";
 import { DuplicatesResultView } from "../../../react/components/agentRuns/toolResultViews/DuplicatesResultView";
 import {
     groupFieldValues,
@@ -500,6 +511,46 @@ describe("merge card after the merge or its undo fails", () => {
         expect(html).toContain(
             "Not merged. Zotero was busy saving another change, so nothing was changed. Try again in a moment.",
         );
+    });
+
+    it("says another attempt merged the records instead of asking for a refresh", () => {
+        const failed = {
+            id: "a",
+            action_type: "merge_items",
+            status: "error",
+            proposed_data: data,
+            error_message: "Items changed since this merge was proposed. Inspect and propose the merge again.",
+        };
+        const store = createStore();
+        store.set(threadAgentActionsAtom, [failed, { ...failed, id: "b", status: "applied", result_data: result }] as any);
+        for (const compact of [false, true]) {
+            const html = renderToStaticMarkup(
+                React.createElement(Provider, { store }, React.createElement(MergeItemsPreview, { action: failed, actionId: "a", editable: false, data, compact } as any)),
+            );
+            expect(html).toContain("Another attempt merged these records.");
+        }
+    });
+
+    it("offers Refresh on a stale merge's row only while no other attempt merged the records", () => {
+        const failed: any = {
+            id: "a",
+            run_id: "run",
+            toolcall_id: "call",
+            action_type: "merge_items",
+            status: "error",
+            proposed_data: data,
+            error_message: "Items changed since this merge was proposed. Inspect and propose the merge again.",
+        };
+        const row = (replaced: boolean) =>
+            renderToStaticMarkup(
+                React.createElement(
+                    Provider,
+                    { store: createStore() },
+                    React.createElement(ReviewActionRow, { row: buildReviewRows([failed], { replacedActionIds: new Set(replaced ? ["a"] : []) })[0] }),
+                ),
+            );
+        expect(row(false)).toContain("Refresh");
+        expect(row(true)).not.toMatch(/Refresh|Try again|Retry/i);
     });
 
     it("keeps the error in the compact Changes row", () => {

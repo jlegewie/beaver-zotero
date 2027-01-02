@@ -12,6 +12,7 @@ import {
     RunActionRowSet,
     summarizeNoteEdits,
 } from '../reviewChangeRows';
+import { replacedMergeIdsAtom } from '../../../../atoms/mergeItemsChoices';
 import { actionsInAnswerOrder } from './runArtifacts';
 
 /**
@@ -39,11 +40,12 @@ function useActionsByRun(runIds: string[]) {
 
 function useRunActionRows(runIds: string[], include: RunActionRowSet): ReviewRow[] {
     const liveApprovalActionIds = useLiveApprovalActionIds(runIds);
+    const replacedActionIds = useAtomValue(replacedMergeIdsAtom);
     const actionsByRun = useActionsByRun(runIds);
 
     return useMemo(
-        () => buildReviewRowsForRunChain(actionsByRun, { liveApprovalActionIds, include }),
-        [actionsByRun, include, liveApprovalActionIds],
+        () => buildReviewRowsForRunChain(actionsByRun, { liveApprovalActionIds, replacedActionIds, include }),
+        [actionsByRun, include, liveApprovalActionIds, replacedActionIds],
     );
 }
 

@@ -26,6 +26,8 @@ import {
     isItemChangeAgentAction,
     isUndoable,
 } from '@beaver/agent-core/agents/agentActionTypes';
+import type { MergeItemsResultData } from '@beaver/agent-core/protocol/duplicates';
+import { mergeBuildsOn } from '../duplicates/merge';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
 import type { MutationOptions } from '../libraryMutations';
@@ -72,6 +74,29 @@ export function retryUndoes(action: AgentAction): boolean {
 }
 
 /**
+ * Hold a merge back until the merges that built on it are undone; the rest
+ * keep their order. Merges of linked papers approved together run in approval
+ * order, which their creation times do not show.
+ */
+function dependentMergesFirst(actions: AgentAction[]): AgentAction[] {
+    const resultOf = (action: AgentAction) => action.result_data as MergeItemsResultData | undefined;
+    const merges = actions.filter((action) => action.action_type === 'merge_items');
+    const dependents = new Map(merges.map((merge) => [
+        merge,
+        merges.filter((other) => other !== merge && mergeBuildsOn(resultOf(other), resultOf(merge))),
+    ]));
+    const ordered: AgentAction[] = [];
+    const waiting = new Set(actions);
+    while (waiting.size) {
+        const [first] = waiting;
+        const next = [...waiting].find((action) => !dependents.get(action)?.some((other) => waiting.has(other))) ?? first;
+        waiting.delete(next);
+        ordered.push(next);
+    }
+    return ordered;
+}
+
+/**
  * Undo the changes of removed runs (`retryUndoes`) in reverse chronological order.
  *
  * A single ordered loop is required because actions have cross-type dependencies.
@@ -97,7 +122,7 @@ export async function undoAppliedActions(actions: AgentAction[], context: UndoCo
         return b.index - a.index;
     });
 
-    for (const { action } of indexed) {
+    for (const action of dependentMergesFirst(indexed.map((entry) => entry.action))) {
         try {
             if (await undoByOneOperation(action, run, context.noteContext)) continue;
             if (isEditAnnotationsAgentAction(action)) {

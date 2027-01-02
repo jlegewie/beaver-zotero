@@ -82,12 +82,14 @@ import {
     createItemsFullTextSummary,
     type PdfRecoveryRowState,
     getStatusConfig,
+    REPLACED_STATUS_CONFIG,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
     wasRefusedAsStale,
     unconfirmedCaption,
 } from './agentActionViewHelpers';
 import { StaleProposalNote } from './StaleProposalNote';
+import { replacedMergeIdsAtom } from '../../../atoms/mergeItemsChoices';
 import { isStaleMergeProposal } from './mergeItemsErrors';
 import { ActionPreview } from './ActionPreview';
 import { useItemEditsView } from './ItemEditsActionPreview';
@@ -391,7 +393,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const isConfirmExternalSearch = toolName === 'confirm_external_search';
     const isConfirmAction = isConfirmExtraction || isConfirmExternalSearch;
     const hasNoActionData = !action && !pendingApproval && !isStreaming;
-    const baseConfig = getStatusConfig(status, actions);
+    const replacedActionIds = useAtomValue(replacedMergeIdsAtom);
+    const isReplaced = status === 'error' && actions.length > 0 && actions.every(({ id }) => replacedActionIds.has(id));
+    const baseConfig = isReplaced ? REPLACED_STATUS_CONFIG : getStatusConfig(status, actions);
     // A stale merge fails the same way on every retry; Refresh proposes it
     // again for review instead.
     const isStaleMerge = actions.some(isStaleMergeProposal);
@@ -400,7 +404,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         : isStaleMerge
             ? { ...baseConfig, showRetry: false }
             : baseConfig;
-    const showRefresh = isStaleMerge && !isConfirmAction && status === 'error';
+    const showRefresh = isStaleMerge && !isReplaced && !isConfirmAction && status === 'error';
     const isUndoRetry = actions.some(errorKeepsChange);
 
     // Every action on this card has settled, but the tool call has not returned:

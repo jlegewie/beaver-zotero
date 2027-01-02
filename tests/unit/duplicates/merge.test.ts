@@ -25,6 +25,7 @@ vi.mock("../../../src/utils/libraryIdentity", () => ({
 }));
 import {
     applyMerge,
+    mergeBuildsOn,
     refreshMergeProposal,
     undoMergeItemsAction,
     validateMergeItemsAction,
@@ -245,15 +246,74 @@ describe("native merge action", () => {
         });
         expect(error.message).not.toContain("Changed");
     });
-    it("names a record that joined the merge since the proposal", async () => {
+    it("names a child that joined the merge since the proposal", async () => {
         const data = await proposal();
-        items.push(makeItem(3, "CCCC3333", { itemType: "journalArticle", relations: { "dc:relation": ["uri:BBBB2222"] } }));
-        Zotero.Relations.getByObject = async (_: string, uri: string) =>
-            uri === "uri:BBBB2222" ? [{ subject: items[2], predicate: "dc:relation" }] : [];
+        items.push(Object.assign(makeItem(3, "CCCC3333", { itemType: "note", parentItem: "BBBB2222" }), { isRegularItem: () => false }));
+        items[1].getNotes = () => [3];
         const error: any = await applyMerge(data).catch((e) => e);
         expect(error.code).toBe("stale_snapshot");
         expect(error.details.stale_changes).toEqual([{ item_id: "u-CCCC3333", change: "added" }]);
         expect(error.message).toContain("u-CCCC3333: now part of the merge");
+    });
+    describe("papers that only link to the records", () => {
+        /** CCCC3333 links to the duplicate BBBB2222; merging redirects its link to the kept record. */
+        function linkPaper() {
+            items.push(makeItem(3, "CCCC3333", { itemType: "journalArticle", extra: "", relations: { "dc:relation": ["uri:BBBB2222"] } }));
+            Zotero.Relations.getByObject = async (_: string, uri: string) =>
+                items[2].json.relations["dc:relation"].includes(uri) ? [{ subject: items[2], predicate: "dc:relation" }] : [];
+            vi.mocked(Zotero.Items.merge).mockImplementation((master: any, others: any[]) =>
+                Zotero.DB.executeTransaction(async () => {
+                    const links = items[2].json.relations["dc:relation"].map((uri: string) =>
+                        others.some((i) => uri === `uri:${i.key}`) ? `uri:${master.key}` : uri);
+                    items[2].json.relations = { ...items[2].json.relations, "dc:relation": links };
+                    master.json.relations = { "dc:replaces": [`uri:${others[0].key}`] };
+                    for (const i of others) i.deleted = true;
+                }),
+            );
+        }
+        it("merges after a linked paper changed, and undo restores the link as it was at the merge", async () => {
+            linkPaper();
+            const data = await proposal();
+            // What merging CCCC3333's own duplicate does to it.
+            items[2].json.extra = "PMID: 1";
+            items[2].json.relations["dc:replaces"] = ["uri:DDDD4444"];
+            const before = clone(items[2].json);
+            const result = await applyMerge(data);
+            expect(items[2].json.relations["dc:relation"]).toEqual(["uri:AAAA1111"]);
+            await undoMergeItemsAction({ result_data: result } as any);
+            expect(items[2].json).toEqual(before);
+        });
+        it("merges when a linked paper appeared after the proposal", async () => {
+            const data = await proposal();
+            linkPaper();
+            await applyMerge(data);
+            expect(items[1].deleted).toBe(true);
+        });
+        it("merges when a paper no longer links to the records", async () => {
+            linkPaper();
+            const data = await proposal();
+            items[2].json.relations = { "dc:relation": [] };
+            await applyMerge(data);
+            expect(items[1].deleted).toBe(true);
+        });
+        it("still refuses when a reviewed child moved to another paper but kept its link", async () => {
+            linkPaper();
+            Object.assign(items[2], { isRegularItem: () => false });
+            items[2].json.parentItem = "BBBB2222";
+            items[1].getNotes = () => [3];
+            const data = await proposal();
+            items[2].json.parentItem = "DDDD4444";
+            items[1].getNotes = () => [];
+            const error: any = await applyMerge(data).catch((e) => e);
+            expect(error.details.stale_changes).toEqual([{ item_id: "u-CCCC3333", change: "removed" }]);
+        });
+        it("merges when another merge redirected a link of its own records", async () => {
+            items[0].json.relations = { "dc:relation": ["uri:DDDD4444"] };
+            const data = await proposal();
+            items[0].json.relations = { "dc:relation": ["uri:EEEE5555"] };
+            await applyMerge(data);
+            expect(items[1].deleted).toBe(true);
+        });
     });
     it("waits for another write's transaction to end before merging", async () => {
         Zotero.DB.inTransaction = () => true;
@@ -711,4 +771,14 @@ it("writes nothing when the native merge enters its transaction asynchronously",
     expect(state.bodyRan).toBe(false);
     expect(items.map((i) => i.json)).toEqual(before);
     expect(Zotero.DB.executeTransaction).toBe(original);
+});
+
+it("counts a merge as built on another only when it rewrote the links the other left", () => {
+    const merge = (before: object, after: object): any => ({ changes: [{ item_id: "u-NOTE0001", before, after }] });
+    const earlier = merge({ relations: { r: "1" } }, { relations: { r: "2" } });
+    const relinked = merge({ relations: { r: "2" } }, { relations: { r: "3" } });
+    const moved = merge({ relations: { r: "2" }, parentItem: "A" }, { relations: { r: "2" }, parentItem: "B" });
+    expect(mergeBuildsOn(relinked, earlier)).toBe(true);
+    expect(mergeBuildsOn(moved, earlier)).toBe(false);
+    expect(mergeBuildsOn(earlier, relinked)).toBe(false);
 });

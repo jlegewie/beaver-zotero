@@ -276,6 +276,18 @@ describe('getChangesCardHeading trail', () => {
         expect(getChangesCardHeading(rows).trail).toBe('1 changed since proposed, 1 failed');
     });
 
+    it('leaves replaced merge attempts out of the counts unless there is nothing else', () => {
+        const actions = [
+            action({ id: 'first', toolcall_id: 'call-1', action_type: 'merge_items', status: 'error' }),
+            action({ id: 'retry', toolcall_id: 'call-2', action_type: 'merge_items', status: 'applied' }),
+        ];
+        const replacedActionIds = new Set(['first']);
+        const rows = buildReviewRows(actions, { replacedActionIds });
+        expect(rows.map((row) => row.replaced ?? false)).toEqual([true, false]);
+        expect(getChangesCardHeading(rows).trail).toBe('1 merged group');
+        expect(getChangesCardHeading(buildReviewRows(actions.slice(0, 1), { replacedActionIds })).trail).toBe('1 replaced');
+    });
+
     it('counts an undone item edit by the items it changed, not every item it named', () => {
         const rows = rowsOf([action({
             action_type: 'edit_item_tags',
