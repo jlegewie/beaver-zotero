@@ -31,7 +31,7 @@ import {
     type PackedTreeModel,
 } from "../models/runtime";
 import type { DraftItemKind } from "../pipeline/draftItems";
-import { FEATURES, FEATURE_SET, FEATURE_VERSION, itemTypeFeatures } from "./features";
+import { FEATURE_SET, itemTypeFeatureNames, itemTypeFeatures } from "./features";
 import type { TypedDocument } from "./input";
 
 export type ItemTypeClass = "caption" | "footnote" | "furniture" | "heading" | "reference" | "text";
@@ -63,9 +63,9 @@ export interface ItemTypeModel {
     publicKind: Record<ItemTypeClass, DraftItemKind>;
     /** The stage-2 context definition, for humans; `contextFeatures` implements it. */
     context: { neighbors: readonly number[]; style: string; features: string };
-    /** Over `FEATURES`. */
+    /** Over the features of `featureVersion` (`itemTypeFeatureNames`). */
     stage1: StageModel;
-    /** Over `FEATURES` followed by `contextFeatureNames(classes)`. */
+    /** Over the same features followed by `contextFeatureNames(classes)`. */
     stage2: Stage2Model;
 }
 
@@ -207,8 +207,9 @@ export function assertItemTypeModel(model: ItemTypeModel): void {
     if (model.featureSet !== FEATURE_SET) {
         throw new Error(`Item-type model was trained on feature set "${model.featureSet}"; the runtime computes "${FEATURE_SET}"`);
     }
-    assertModelFeatures(model.stage1, FEATURE_VERSION, FEATURES, "Item-type stage-1");
-    assertModelFeatures(model.stage2, FEATURE_VERSION, [...FEATURES, ...contextFeatureNames(model.classes)], "Item-type stage-2");
+    const features = itemTypeFeatureNames(model.featureVersion);
+    assertModelFeatures(model.stage1, model.featureVersion, features, "Item-type stage-1");
+    assertModelFeatures(model.stage2, model.featureVersion, [...features, ...contextFeatureNames(model.classes)], "Item-type stage-2");
     for (const stage of [model.stage1, model.stage2]) {
         if (stage.format !== PACKED_TREES_FORMAT) {
             throw new Error(`Item-type model stages must be in ${PACKED_TREES_FORMAT}, got ${String(stage.format)}`);
@@ -274,7 +275,8 @@ export function classifyItemTypes(doc: TypedDocument, model: ItemTypeModel): Ite
     // One row per item holds the stage-2 input: the item-type features, then
     // the context features once stage 1 has run. Stage 1 reads the head only.
     const width = model.stage2.features.length;
-    const rows = itemTypeFeatures(doc)
+    const featureCount = itemTypeFeatureNames(model.featureVersion).length;
+    const rows = itemTypeFeatures(doc, model.featureVersion)
         .flat()
         .map((features) => {
             const row = new Float64Array(width);
@@ -287,7 +289,7 @@ export function classifyItemTypes(doc: TypedDocument, model: ItemTypeModel): Ite
     const p1 = s1.map(scoreProbabilities);
     const t2 = performance.now();
     const context = contextFeatures(contextUnits(doc), p1);
-    rows.forEach((row, i) => row.set(context[i], FEATURES.length));
+    rows.forEach((row, i) => row.set(context[i], featureCount));
     const t3 = performance.now();
     const { skipAbove } = model.stage2;
     const p2 = rows.map((x, i) =>

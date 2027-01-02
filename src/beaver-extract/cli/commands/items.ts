@@ -30,6 +30,15 @@
  *     (manifest `grid_features`); `--preset gridTableCandidates=false` leaves
  *     them out.
  *
+ *   items export --task hierarchy ...
+ *     The heading-level model's export (`pipeline/hierarchyExport.ts`, format
+ *     `beaver-headings-v1`): per document, its headings in reading order with
+ *     page, box, typography, parsed numbering and item-type probabilities.
+ *     Needs a schema with the item-type model.
+ *
+ * Under schema 6 (in development) the units of the item-type task include the
+ * isolated margin rows (`isolated`), and its rows are features version 3.
+ *
  * List rows are JSONL with `doc_id` and `pdf_path`.
  */
 import { appendFile, link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
@@ -49,7 +58,8 @@ import {
     requireFiles,
     sourceCommit,
 } from "../batch";
-import { ITEMS_EXPORT_FORMAT, ITEMS_EXPORT_TASKS } from "../../pipeline/itemsExport";
+import { HIERARCHY_EXPORT_FORMAT, HIERARCHY_EXPORT_TASK } from "../../pipeline/hierarchyExport";
+import { ITEMS_EXPORT_FORMAT, ITEMS_EXPORT_TASKS, itemsExportTask } from "../../pipeline/itemsExport";
 import { REGIONS_EXPORT_TASK, regionsExportManifest } from "../../pipeline/regionsExport";
 import { CURRENT_PDF_EXTRACTION_PRESET } from "../../schema";
 import { applyPresetOverrides, pdfExtractionPreset } from "../../schema/presets";
@@ -121,11 +131,13 @@ async function readPageList(path: string): Promise<{ pages: Map<string, number[]
     return { pages, sha256: createHash("sha256").update(pairs.join("\n")).digest("hex") };
 }
 
+const TASK_NAMES = [...Object.keys(ITEMS_EXPORT_TASKS), HIERARCHY_EXPORT_TASK, REGIONS_EXPORT_TASK].join(", ");
+
 async function runExport(deps: CliDeps, opts: ExportOptions): Promise<void> {
     const regions = opts.task === REGIONS_EXPORT_TASK;
-    const task = ITEMS_EXPORT_TASKS[opts.task];
-    if (!task && !regions) {
-        throw new Error(`unknown task "${opts.task}" (known: ${[...Object.keys(ITEMS_EXPORT_TASKS), REGIONS_EXPORT_TASK].join(", ")})`);
+    const hierarchy = opts.task === HIERARCHY_EXPORT_TASK;
+    if (!ITEMS_EXPORT_TASKS[opts.task] && !regions && !hierarchy) {
+        throw new Error(`unknown task "${opts.task}" (known: ${TASK_NAMES})`);
     }
     if (opts.pageList && !regions) throw new Error(`--page-list is only for --task ${REGIONS_EXPORT_TASK}`);
     checkSchemaOption(opts.schema);
@@ -135,38 +147,40 @@ async function runExport(deps: CliDeps, opts: ExportOptions): Promise<void> {
     requireFiles([opts.pdfList, ...(opts.pageList ? [opts.pageList] : [])]);
     const { commit, dirty } = sourceCommit();
     const schemaVersion = opts.schema ?? CURRENT_PDF_EXTRACTION_PRESET.schemaVersion;
-    if (regions && !pdfExtractionPreset(schemaVersion)?.regions) {
+    const preset = pdfExtractionPreset(schemaVersion)!;
+    const task = itemsExportTask(opts.task, preset);
+    if (hierarchy && !preset.itemPasses.includes("itemTypes")) {
+        throw new Error(`--task ${HIERARCHY_EXPORT_TASK} needs a schema with the item-type model (got ${schemaVersion})`);
+    }
+    if (regions && !preset.regions) {
         throw new Error(`--task ${REGIONS_EXPORT_TASK} needs a schema with region detection (got ${schemaVersion})`);
     }
     const pageList = opts.pageList ? await readPageList(opts.pageList) : undefined;
     const presetOverrides = opts.preset ? parsePresetOverrides(opts.preset) : undefined;
     await mkdir(join(opts.out, "docs"), { recursive: true });
-    await claimManifest(
-        join(opts.out, "manifest.json"),
-        task
-            ? {
-                format: ITEMS_EXPORT_FORMAT,
-                task: opts.task,
-                feature_set: task.featureSet,
-                feature_version: task.featureVersion,
-                names: task.features,
-                schema_version: schemaVersion,
-                ...(presetOverrides ? { preset_overrides: presetOverrides } : {}),
-                bbox_precision: bboxPrecision,
-                commit,
-                dirty,
-            }
+    const taskManifest: Manifest = task
+        ? {
+            format: ITEMS_EXPORT_FORMAT,
+            task: opts.task,
+            feature_set: task.featureSet,
+            feature_version: task.featureVersion,
+            names: task.features,
+        }
+        : hierarchy
+            ? { format: HIERARCHY_EXPORT_FORMAT, task: opts.task }
             : {
-                ...regionsExportManifest(applyPresetOverrides(pdfExtractionPreset(schemaVersion)!, presetOverrides).gridTableCandidates),
+                ...regionsExportManifest(applyPresetOverrides(preset, presetOverrides).gridTableCandidates),
                 task: opts.task,
-                schema_version: schemaVersion,
-                ...(presetOverrides ? { preset_overrides: presetOverrides } : {}),
-                bbox_precision: bboxPrecision,
                 page_list_sha256: pageList?.sha256 ?? null,
-                commit,
-                dirty,
-            },
-    );
+            };
+    await claimManifest(join(opts.out, "manifest.json"), {
+        ...taskManifest,
+        schema_version: schemaVersion,
+        ...(presetOverrides ? { preset_overrides: presetOverrides } : {}),
+        bbox_precision: bboxPrecision,
+        commit,
+        dirty,
+    });
     // Shards run as separate processes; each keeps its own ledger.
     const ledgerPath = join(opts.out, shard.count > 1 ? `ledger-${shard.index}of${shard.count}.jsonl` : "ledger.jsonl");
     await dropTornLine(ledgerPath);
@@ -181,13 +195,16 @@ async function runExport(deps: CliDeps, opts: ExportOptions): Promise<void> {
         const t0 = performance.now();
         // Only loading and extracting the PDF can fail the document; output
         // and ledger I/O errors stop the run and leave it to be retried.
-        let result: Awaited<ReturnType<CliDeps["api"]["itemsExport"] | CliDeps["api"]["regionsExport"]>>;
+        let result: Awaited<ReturnType<CliDeps["api"]["itemsExport"] | CliDeps["api"]["hierarchyExport"] | CliDeps["api"]["regionsExport"]>>;
         const pages = pageList?.pages.get(row.doc_id);
         try {
             const pdfData = await deps.loadPdf(row.pdf_path);
+            const input = { pdfData, bboxPrecision, schemaVersion, ...(presetOverrides ? { presetOverrides } : {}) };
             result = regions
-                ? await deps.api.regionsExport({ pdfData, bboxPrecision, schemaVersion, ...(pages ? { pages } : {}), ...(presetOverrides ? { presetOverrides } : {}) })
-                : await deps.api.itemsExport({ pdfData, task: opts.task, bboxPrecision, schemaVersion, ...(presetOverrides ? { presetOverrides } : {}) });
+                ? await deps.api.regionsExport({ ...input, ...(pages ? { pages } : {}) })
+                : hierarchy
+                    ? await deps.api.hierarchyExport(input)
+                    : await deps.api.itemsExport({ ...input, task: opts.task });
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             const fatal = recoverRuntime(deps, e);
@@ -221,7 +238,7 @@ export function buildItemsCommand(deps: CliDeps): Command {
     const cmd = new Command("items").description("Training exports for item models.");
     cmd.command("export")
         .description("Export items, lines and a task's feature rows for a list of PDFs (resumable).")
-        .requiredOption("--task <task>", `model task (${[...Object.keys(ITEMS_EXPORT_TASKS), REGIONS_EXPORT_TASK].join(", ")})`)
+        .requiredOption("--task <task>", `model task (${TASK_NAMES})`)
         .requiredOption("--pdf-list <jsonl>", "JSONL rows with doc_id and pdf_path")
         .option("--page-list <jsonl>", `${REGIONS_EXPORT_TASK}: JSONL rows with doc_id and page_index; only these documents run, only these pages are written`)
         .requiredOption("--out <dir>", "output directory")

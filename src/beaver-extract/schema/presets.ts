@@ -67,9 +67,25 @@ export interface PdfExtractionPreset {
      * furniture come from the model instead of the paragraph detector's
      * heading heuristic. `references` splits and joins the reference items
      * into one item per entry (`references/pass.ts`); it reads the kinds
-     * `itemTypes` gave.
+     * `itemTypes` gave. `isolatedRows` puts the isolated margin rows that
+     * `itemTypes` read as content in their place (see `isolatedMarginRows`).
+     * `headingLevels` gives the headings their levels, marks the document's
+     * title and what may be no heading (`sectionLevels/pass.ts`); without it
+     * every heading has level 1. It reads the finished headings, so it is last.
      */
-    itemPasses: readonly ("itemTypes" | "references")[];
+    itemPasses: readonly ("itemTypes" | "isolatedRows" | "references" | "headingLevels")[];
+    /**
+     * Weights the `itemTypes` pass runs (`itemTypes/models.ts`). `m6` is
+     * trained on the units of `isolatedMarginRows` and reads their margin
+     * evidence (features version 3), so the two belong together.
+     */
+    itemTypeModel: "m3" | "m6";
+    /**
+     * The `itemTypes` pass also removes notices printed once (copyright,
+     * license and DOI lines at the bottom of a first page), which `m6` keeps
+     * as text (`itemTypes/notices.ts`).
+     */
+    noticeRule: boolean;
     /** How item and sentence ids are numbered (see `ExtractIdScheme`). */
     idScheme: ExtractIdScheme;
     /**
@@ -117,6 +133,12 @@ export interface PdfExtractionPreset {
      */
     learnedBoundaries: boolean;
     /**
+     * A heading in a style of its own ends before the paragraph below it,
+     * also where the boundary model continues the item
+     * (`ParagraphDetectionSettings.displayHeadings`).
+     */
+    displayHeadings: boolean;
+    /**
      * Table rows read from the drawing and layout first: row rules and fill bands, an anchor
      * column; then the text, cell by cell. Column headers are read in levels (spanning headers
      * above the headings under them). Changes how a table's lines form rows, not which tables
@@ -135,11 +157,25 @@ export interface PdfExtractionPreset {
      * as `document.derivedPageLabels` (see `derivedPageLabels.ts`).
      */
     derivedPageLabels: boolean;
+    /**
+     * Structured extraction deletes no margin text. Margin rows set apart from
+     * the text are held back from region and column detection and reach the item
+     * passes as items of their own (`margins/isolatedRows.ts`); other text in
+     * the margins stays with the text it stands by. Needs `regions` and the
+     * `isolatedRows` pass. The markdown engines, which have no item types, keep
+     * the margin filter.
+     */
+    isolatedMarginRows: boolean;
 }
 
+const SCHEMA_5_PRESET: PdfExtractionPreset = { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], itemTypeModel: "m3", noticeRule: false, idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true, isolatedMarginRows: false, displayHeadings: false };
+
 const PDF_EXTRACTION_PRESETS: Record<string, PdfExtractionPreset> = {
-    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false },
-    "5": { schemaVersion: "5", textRepair: true, styleRuns: true, hangingIndentBlocks: true, headingLabelFilters: true, isolatedHeadings: true, pageBodyStyles: true, captionLabels: true, marginTextRows: true, itemPasses: ["itemTypes", "references"], idScheme: "page", regions: true, pageNumberRuns: true, exclusiveColumnLines: true, lineJoins: true, noteMarkers: true, learnedBoundaries: true, tableRowEvidence: true, gridTableCandidates: true, derivedPageLabels: true },
+    "4": { schemaVersion: "4", textRepair: false, styleRuns: false, hangingIndentBlocks: false, headingLabelFilters: false, isolatedHeadings: false, pageBodyStyles: false, captionLabels: false, marginTextRows: false, itemPasses: [], itemTypeModel: "m3", noticeRule: false, idScheme: "document", regions: false, pageNumberRuns: false, exclusiveColumnLines: false, lineJoins: false, noteMarkers: false, learnedBoundaries: false, tableRowEvidence: false, gridTableCandidates: false, derivedPageLabels: false, isolatedMarginRows: false, displayHeadings: false },
+    "5": SCHEMA_5_PRESET,
+    // In development: the CLI can extract with it, the plugin does not produce it
+    // (`PRODUCIBLE_PDF_SCHEMA_VERSIONS`), and its output may change at any time.
+    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, displayHeadings: true, itemPasses: ["itemTypes", "isolatedRows", "references", "headingLevels"], itemTypeModel: "m6", noticeRule: true },
 };
 
 /** Preset for a PDF schema version, or `undefined` when it can't be produced. */
@@ -151,7 +187,8 @@ export function pdfExtractionPreset(schemaVersion: string): PdfExtractionPreset 
  * Paragraph detection settings with the preset's switches applied. The caller
  * may override `hangingIndentBlocks`; `headingLabelFilters`,
  * `isolatedHeadings`, `pageBodyStyles`, `exclusiveColumnLines`, `lineJoins`,
- * `noteMarkers` and `learnedBoundaries` always follow the preset.
+ * `noteMarkers`, `learnedBoundaries` and `displayHeadings` always follow the
+ * preset.
  */
 export function presetParagraphSettings(
     preset: PdfExtractionPreset,
@@ -167,6 +204,7 @@ export function presetParagraphSettings(
         lineJoins: preset.lineJoins,
         noteMarkers: preset.noteMarkers,
         learnedBoundaries: preset.learnedBoundaries,
+        displayHeadings: preset.displayHeadings,
     };
 }
 
@@ -181,7 +219,7 @@ export function presetRegionSettings(preset: PdfExtractionPreset): RegionItemSet
  * plugin never overrides presets: the output is no longer the schema version
  * it names.
  */
-export const OVERRIDABLE_PRESET_SWITCHES = ["learnedBoundaries", "tableRowEvidence", "gridTableCandidates"] as const;
+export const OVERRIDABLE_PRESET_SWITCHES = ["learnedBoundaries", "displayHeadings", "tableRowEvidence", "gridTableCandidates"] as const;
 
 export type PresetOverrides = Partial<Pick<PdfExtractionPreset, (typeof OVERRIDABLE_PRESET_SWITCHES)[number]>>;
 

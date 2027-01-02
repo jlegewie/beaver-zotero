@@ -21,7 +21,8 @@
  * barrel (see `worker/ops.ts`).
  */
 
-import { getEffectiveRepeatThreshold } from "../MarginFilter";
+import { getEffectiveRepeatThreshold, pageNumberObservations } from "../MarginFilter";
+import { findPageNumbering, pageEdgeRowObservations, type PageNumbering } from "../derivedPageLabels";
 import { logColumnDetection, type ColumnDetectionResult } from "../ColumnDetector";
 import { documentBodyExtents, regionFurnitureLines, runningMarginLines } from "../FilteredParagraphPipeline";
 import { detectDominantTextOrientation, rotateBBox, type RotationAngle } from "../PageRotationNormalizer";
@@ -37,7 +38,7 @@ import type {
     StructuredPagePhaseTimings,
     StyleProfile,
 } from "@beaver/agent-core/extract/types";
-import { bboxFromXYWH } from "@beaver/agent-core/extract/types";
+import { DEFAULT_MARGIN_ZONE } from "@beaver/agent-core/extract/types";
 import {
     ITEM_KINDS,
     assignDocumentIds,
@@ -47,12 +48,16 @@ import {
     type PdfExtractionPreset,
     type StructuredExtractResult,
 } from "../schema";
+import { findIsolatedRows, isolatedRowsPass, type IsolatedRow } from "../margins/isolatedRows";
+import { studyMargins, type MarginStudy } from "../margins/marginStudy";
+import { ITEM_TYPE_MODELS } from "../itemTypes/models";
 import { ITEM_TYPE_PASS, itemTypePass } from "../itemTypes/pass";
 import { REFERENCE_PASS, referencePass } from "../references/pass";
+import { HEADING_LEVELS_PASS, headingLevelsPass } from "../sectionLevels/pass";
 import { detectRegions, type RegionDetection } from "../regions/RegionDetector";
 import { pageImageHashes, pageRegionDocContext } from "../regions/docContext";
 import type { RegionDocContext } from "../regions/features";
-import { regionItemsForPage, type PageRegionItems, type RegionItemDraft, type RegionItemSettings } from "../regions/regionItems";
+import { regionItemsForPage, withoutLines, type PageRegionItems, type RegionItemDraft, type RegionItemSettings } from "../regions/regionItems";
 import { REGION_MODEL } from "../regions/weights";
 import { postLog } from "../worker/errors";
 import type { DocumentLike } from "../worker/mupdfApi";
@@ -71,20 +76,22 @@ import {
     type PageWalkCache,
     type ResolvedExtractionSettings,
 } from "./documentAnalysis";
-import { runPasses, type ItemPass, type PagePassTimings } from "./itemPasses";
+import { runPasses, type DraftDocument, type ItemPass, type PagePassTimings } from "./itemPasses";
 import { pageLabelsToStringKeys, projectColumnRect, replaceControlCharsInResult } from "./output";
 
 /** Item pass factories, by the name presets list them under. */
-const ITEM_PASSES: Record<ItemPassName, () => ItemPass> = {
-    itemTypes: () => itemTypePass(),
+const ITEM_PASSES: Record<ItemPassName, (preset: PdfExtractionPreset) => ItemPass> = {
+    itemTypes: (preset) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], noticeRule: preset.noticeRule }),
+    isolatedRows: () => isolatedRowsPass(),
     references: () => referencePass(),
+    headingLevels: () => headingLevelsPass(),
 };
 
 export type ItemPassName = PdfExtractionPreset["itemPasses"][number];
 
 /** The item passes of a preset, in order. */
 export function createItemPasses(preset: PdfExtractionPreset): ItemPass[] {
-    return preset.itemPasses.map((name) => ITEM_PASSES[name]());
+    return preset.itemPasses.map((name) => ITEM_PASSES[name](preset));
 }
 
 /** Inputs shared by the per-page phases of one structured run. */
@@ -161,6 +168,14 @@ export interface StructuredDocumentStudy extends DocumentAnalysisContext {
     detailedTargets: Map<number, RawPageDataDetailed>;
     /** Time each target's detailed walk took, attributed to that page. */
     detailedMsByTarget: Map<number, number>;
+    /** Where the document's pages keep their text and margins, with the preset's `isolatedMarginRows`. */
+    marginStudy?: MarginStudy;
+    /**
+     * The page numbers the document prints, with the preset's
+     * `derivedPageLabels`. Needs the margins of every page, so it is absent
+     * when the analysis read only some.
+     */
+    numbering?: PageNumbering;
 }
 
 /** Step 2 result for one page. */
@@ -170,6 +185,13 @@ export interface SegmentedPage {
     regions?: Pick<PageSentenceArgs, "regionItems" | "regionMargin" | "regionsMs">;
     /** Page time so far: its detailed walk and segmentation. */
     ms: number;
+}
+
+/** Step 3 result; the passes edit the draft items in place. */
+export interface ItemPassResult {
+    /** Each page's pass timings. */
+    timings: PagePassTimings[];
+    headingLevels?: InternalExtractionResult["headingLevels"];
 }
 
 /** Step 4 result. */
@@ -225,8 +247,28 @@ export function analyzeDocument(
     const preWalkMs = performance.now() - tPreWalk;
 
     const analysis = buildAnalysisFromDoc(input, preWalkedTargets);
+    const tStudy = performance.now();
+    const marginStudy = input.preset.isolatedMarginRows
+        ? studyMargins({
+              pages: analysis.analysisPages,
+              rotationOf: (page) => detectDominantTextOrientation(page, input.opts.marginZone ?? DEFAULT_MARGIN_ZONE),
+          })
+        : undefined;
+    const { analysisPages, analysisPageByIndex, marginAnalysis, marginRemoval } = analysis;
+    const numbering = input.preset.derivedPageLabels && analysisPageByIndex.size === input.pageCount
+        ? findPageNumbering(
+              [
+                  ...pageNumberObservations(marginAnalysis, marginRemoval.removalsByPage, analysisPageByIndex),
+                  ...pageEdgeRowObservations(analysisPages, undefined, input.opts.marginZone),
+              ],
+              input.pageCount,
+          )
+        : undefined;
     return {
         ...analysis,
+        analysisMs: analysis.analysisMs + (performance.now() - tStudy),
+        ...(marginStudy ? { marginStudy } : {}),
+        ...(numbering ? { numbering } : {}),
         walkMs: analysis.walkMs + preWalkMs,
         detailedTargets,
         detailedMsByTarget,
@@ -274,13 +316,16 @@ export function segmentPages(
         let pageRotation: RotationAngle | undefined;
         let pagesForTarget = analysisPages;
         let observed: Omit<RegionPassPage, "regionPieces"> | undefined;
+        let isolatedRows: IsolatedRow[] | undefined;
         if (regionImages && detailed) {
             const tRegions = performance.now();
             // Orientation is read from the full page: removing region text can
             // leave too little text to detect it.
             const rotation = detectDominantTextOrientation(detailed, opts.marginZone);
+            const isolated = study.marginStudy ? findIsolatedRows(study.marginStudy, i, opts.marginZone) : undefined;
+            const isolatedLines = isolated && new Set([...isolated.offPage, ...isolated.rows.flatMap((row) => row.lines.map((line) => line.source))]);
             // Running headers, footers and page numbers stay page furniture.
-            const margin = regionFurnitureLines(detailed, {
+            const margin = isolatedLines ?? regionFurnitureLines(detailed, {
                 marginRemoval,
                 marginAnalysis,
                 styleProfile,
@@ -317,6 +362,21 @@ export function segmentPages(
             }
             regionItems = regions.items;
             regionMargin = regions.margin;
+            if (isolated) {
+                // A table can take the isolated rows that run on into it, and text
+                // no reader sees is set aside.
+                const left = new Set<RawLine>(detailed.blocks.flatMap((block) => (block.type === "text" ? (block.lines ?? []) : [])));
+                isolatedRows = isolated.rows.flatMap((row) => {
+                    const lines = row.lines.filter((line) => left.has(line.source));
+                    return lines.length > 0 ? [{ ...row, lines }] : [];
+                });
+                const offPage = isolated.offPage.filter((line) => left.has(line));
+                if (offPage.length > 0) {
+                    detailed = withoutLines(detailed, new Set(offPage));
+                    regionMargin = [...regionMargin, ...offPage];
+                }
+                pageRotation = rotation;
+            }
             regionsMs = performance.now() - tRegions;
             if (ctx.regionObserver) {
                 observed = {
@@ -356,10 +416,10 @@ export function segmentPages(
             regionMargin,
             regionsMs,
             pageRotation,
+            isolatedRows,
             ...(ctx.boundaryObserver ? { boundaries: ctx.boundaryObserver } : {}),
         });
         const { pageRotation: rotation, sourceWidth, sourceHeight, columnResult } = paragraphs.filteredResult;
-        paragraphs.draft.columns = columnResult.columns.map((col) => bboxFromXYWH(col.x, col.y, col.w, col.h, "top-left"));
         paragraphs.draft.frame = { rotation, sourceWidth, sourceHeight };
         if (regionItems) {
             paragraphs.draft.regions = regionItems.map((region) => ({
@@ -381,23 +441,31 @@ export function segmentPages(
 /**
  * Step 3. Runs the item passes in order over the draft items of every page;
  * they edit them in place, and join the lines of items they rebuild with the
- * document's line-break vocabulary. Returns each page's pass timings.
+ * document's line-break vocabulary.
  */
 export function runItemPasses(
+    source: Pick<DocumentLike, "loadOutline">,
     pages: SegmentedPage[],
-    study: Pick<StructuredDocumentStudy, "styleProfile" | "marginAnalysis" | "analysisPages" | "compoundVocabulary">,
+    study: StructuredDocumentStudy,
     pageCount: number,
     passes: readonly ItemPass[],
     paragraphSettings: ParagraphDetectionSettings,
-): PagePassTimings[] {
-    const doc = {
+): ItemPassResult {
+    const doc: DraftDocument = {
         pages: pages.map(({ paragraphs }) => paragraphs.draft),
         pageCount,
         styleProfile: study.styleProfile,
         marginAnalysis: study.marginAnalysis,
         analysisPageIndices: study.analysisPages.map((page) => page.pageIndex),
+        ...(study.marginStudy ? { marginStudy: study.marginStudy } : {}),
+        ...(study.numbering ? { numbering: study.numbering } : {}),
+        source: {
+            outline: () => source.loadOutline(),
+            page: (pageIndex) => study.detailedTargets.get(pageIndex),
+        },
     };
-    return runPasses(passes, doc, { ...paragraphSettings, lineJoinVocabulary: study.compoundVocabulary });
+    const timings = runPasses(passes, doc, { ...paragraphSettings, lineJoinVocabulary: study.compoundVocabulary });
+    return { timings, ...(doc.headingLevels !== undefined ? { headingLevels: doc.headingLevels } : {}) };
 }
 
 /**
@@ -422,6 +490,7 @@ export function mapSentences(
         const passTimings: Partial<StructuredPagePhaseTimings> = {
             ...(byPass[REFERENCE_PASS] !== undefined ? { referencesMs: byPass[REFERENCE_PASS] } : {}),
             ...(byPass[ITEM_TYPE_PASS] !== undefined ? { itemTypesMs: byPass[ITEM_TYPE_PASS], ...parts } : {}),
+            ...(byPass[HEADING_LEVELS_PASS] !== undefined ? { headingLevelsMs: byPass[HEADING_LEVELS_PASS] } : {}),
         };
         const { sentenceResult, phaseTimings } = mapPageSentences(
             { ...sentenceArgs, ...regions },
@@ -504,6 +573,7 @@ export function project(
                     engine: "structured",
                     timings: result.metadata.timings,
                     ...(degradation ? { degradation } : {}),
+                    ...(result.headingLevels ? { headingLevels: result.headingLevels } : {}),
                 },
             }
             : {}),
@@ -513,6 +583,7 @@ export function project(
             ...(result.derivedPageLabels
                 ? { derivedPageLabels: pageLabelsToStringKeys(result.derivedPageLabels) }
                 : {}),
+            ...(result.headingLevels === null ? { headingLevelsMissing: true as const } : {}),
             bboxOrigin: "top-left",
             bboxPrecision,
             pages,

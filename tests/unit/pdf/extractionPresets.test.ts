@@ -23,6 +23,8 @@ describe("PDF extraction presets", () => {
             captionLabels: false,
             marginTextRows: false,
             itemPasses: [],
+            itemTypeModel: "m3",
+            noticeRule: false,
             idScheme: "document",
             regions: false,
             pageNumberRuns: false,
@@ -33,6 +35,8 @@ describe("PDF extraction presets", () => {
             tableRowEvidence: false,
             gridTableCandidates: false,
             derivedPageLabels: false,
+            isolatedMarginRows: false,
+            displayHeadings: false,
         });
     });
 
@@ -48,6 +52,8 @@ describe("PDF extraction presets", () => {
             captionLabels: true,
             marginTextRows: true,
             itemPasses: ["itemTypes", "references"],
+            itemTypeModel: "m3",
+            noticeRule: false,
             idScheme: "page",
             regions: true,
             pageNumberRuns: true,
@@ -58,7 +64,25 @@ describe("PDF extraction presets", () => {
             tableRowEvidence: true,
             gridTableCandidates: true,
             derivedPageLabels: true,
+            isolatedMarginRows: false,
+            displayHeadings: false,
         });
+    });
+
+    it("isolates margin rows, ends display headings before the text, runs the item-type model trained on them with the notice rule and gives headings levels in schema 6 and otherwise extracts like schema 5", () => {
+        expect(pdfExtractionPreset("6")).toEqual({
+            ...pdfExtractionPreset("5"),
+            schemaVersion: "6",
+            isolatedMarginRows: true,
+            displayHeadings: true,
+            itemPasses: ["itemTypes", "isolatedRows", "references", "headingLevels"],
+            itemTypeModel: "m6",
+            noticeRule: true,
+        });
+    });
+
+    it("has a preset for schema 6 without producing it", () => {
+        expect(PRODUCIBLE_PDF_SCHEMA_VERSIONS).not.toContain("6");
     });
 
     it("returns undefined for a version it can't produce", () => {

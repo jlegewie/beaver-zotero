@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { usesMarginEvidence } from "../../../src/beaver-extract/itemTypes/features";
+import { ITEM_TYPE_MODELS } from "../../../src/beaver-extract/itemTypes/models";
 import { extractPdf, itemsExport } from "../../../src/beaver-extract/node/api";
+import { itemsExportTask } from "../../../src/beaver-extract/pipeline/itemsExport";
 import { createItemPasses } from "../../../src/beaver-extract/pipeline/structured";
 import { pdfExtractionPreset, type StructuredExtractResult } from "../../../src/beaver-extract/schema";
 import { buildPdf, syntheticFigurePdf } from "../../helpers/syntheticRegionPdf";
@@ -20,6 +23,23 @@ describe("item passes of the presets", () => {
     it("runs the item-type model, then reference entry segmentation, in schema 5 and no pass in schema 4", () => {
         expect(createItemPasses(pdfExtractionPreset("5")!).map((pass) => pass.name)).toEqual(["itemTypes", "references"]);
         expect(createItemPasses(pdfExtractionPreset("4")!)).toEqual([]);
+    });
+});
+
+describe("item-type models of the presets", () => {
+    it("reads the margin evidence only in presets that isolate margin rows", () => {
+        for (const version of ["4", "5", "6"]) {
+            const preset = pdfExtractionPreset(version)!;
+            const model = ITEM_TYPE_MODELS[preset.itemTypeModel];
+            expect(usesMarginEvidence(model.featureVersion), `schema ${version}`).toBe(preset.isolatedMarginRows);
+        }
+    });
+
+    it("exports the features its model reads", () => {
+        for (const version of ["5", "6"]) {
+            const preset = pdfExtractionPreset(version)!;
+            expect(itemsExportTask("item-type", preset)?.featureVersion).toBe(ITEM_TYPE_MODELS[preset.itemTypeModel].featureVersion);
+        }
     });
 });
 

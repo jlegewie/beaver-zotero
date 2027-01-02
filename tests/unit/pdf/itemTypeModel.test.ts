@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { FEATURES, FEATURE_SET, FEATURE_VERSION, itemTypeFeatures } from "../../../src/beaver-extract/itemTypes/features";
+import { FEATURES, FEATURE_SET, itemTypeFeatureNames, itemTypeFeatures } from "../../../src/beaver-extract/itemTypes/features";
 import type { TypedDocument } from "../../../src/beaver-extract/itemTypes/input";
 import {
     assertItemTypeModel,
@@ -17,6 +17,7 @@ import {
 import { modelProbabilities, modelScores, scoreProbabilities, type PackedTreeModel } from "../../../src/beaver-extract/models/runtime";
 import { passClass } from "../../../src/beaver-extract/itemTypes/pass";
 import { ITEM_TYPE_MODEL } from "../../../src/beaver-extract/itemTypes/weights";
+import { ITEM_TYPE_MODEL_V6 } from "../../../src/beaver-extract/itemTypes/weightsV6";
 import { expectModelParity, type ModelParityFixture } from "../../helpers/modelParity";
 
 const fixtures = join(__dirname, "fixtures");
@@ -32,24 +33,35 @@ interface ContextParityFixture {
     }>;
 }
 
-const modelParity = JSON.parse(readFileSync(join(fixtures, "itemTypeModelParity.json"), "utf8")) as {
+interface ModelParity {
     stage1: ModelParityFixture;
     /** Expected: the full stage-2 output (stage-1 scores added when `initFromStage1`), without the skip. */
     stage2: ModelParityFixture & { initFromStage1: boolean };
-};
-const contextParity = JSON.parse(readFileSync(join(fixtures, "itemTypeContextParity.json"), "utf8")) as ContextParityFixture;
+}
 
-describe("item-type model parity with the training pipeline", () => {
-    it("ships weights for the current feature set", () => {
-        expect(ITEM_TYPE_MODEL.featureSet).toBe(FEATURE_SET);
-        expect(ITEM_TYPE_MODEL.featureVersion).toBe(FEATURE_VERSION);
-        expect(ITEM_TYPE_MODEL.stage1.features).toEqual([...FEATURES]);
-        expect(ITEM_TYPE_MODEL.stage2.features).toEqual([...FEATURES, ...contextFeatureNames(ITEM_TYPE_MODEL.classes)]);
-        expect(() => assertItemTypeModel(ITEM_TYPE_MODEL)).not.toThrow();
+const readFixture = <T>(name: string) => JSON.parse(readFileSync(join(fixtures, name), "utf8")) as T;
+
+/** The shipped models: the features version each reads and its fixtures' suffix. */
+const MODELS = [
+    { name: "m3 (schema 5)", model: ITEM_TYPE_MODEL, featureVersion: 2, suffix: "" },
+    { name: "m6 (schema 6)", model: ITEM_TYPE_MODEL_V6, featureVersion: 3, suffix: "V6" },
+];
+
+describe.each(MODELS)("item-type model parity with the training pipeline: $name", ({ model, featureVersion, suffix }) => {
+    const modelParity = readFixture<ModelParity>(`itemTypeModelParity${suffix}.json`);
+    const contextParity = readFixture<ContextParityFixture>(`itemTypeContextParity${suffix}.json`);
+    const features = itemTypeFeatureNames(featureVersion);
+
+    it("ships weights for its feature set", () => {
+        expect(model.featureSet).toBe(FEATURE_SET);
+        expect(model.featureVersion).toBe(featureVersion);
+        expect(model.stage1.features).toEqual([...features]);
+        expect(model.stage2.features).toEqual([...features, ...contextFeatureNames(model.classes)]);
+        expect(() => assertItemTypeModel(model)).not.toThrow();
     });
 
     it("emits captions as captions, furniture as margin and headings as section headers", () => {
-        expect(ITEM_TYPE_MODEL.publicKind).toEqual({
+        expect(model.publicKind).toEqual({
             caption: "caption",
             footnote: "footnote",
             furniture: "margin",
@@ -60,39 +72,39 @@ describe("item-type model parity with the training pipeline", () => {
     });
 
     it("rejects weights trained on another feature version", () => {
-        const stale: ItemTypeModel = { ...ITEM_TYPE_MODEL, stage1: { ...ITEM_TYPE_MODEL.stage1, featureVersion: FEATURE_VERSION - 1 } };
+        const stale: ItemTypeModel = { ...model, stage1: { ...model.stage1, featureVersion: featureVersion - 1 } };
         expect(() => assertItemTypeModel(stale)).toThrow(/feature version/);
     });
 
     it("reproduces stage-1 probabilities", () => {
-        expectModelParity(ITEM_TYPE_MODEL.stage1, modelParity.stage1);
+        expectModelParity(model.stage1, modelParity.stage1);
     });
 
     it("reproduces stage-2 probabilities, stage-1 scores included", () => {
         const fixture = modelParity.stage2;
-        expect(ITEM_TYPE_MODEL.stage2.format).toBe(fixture.format);
-        expect(ITEM_TYPE_MODEL.stage2.classes).toEqual(fixture.classes);
-        expect(Boolean(ITEM_TYPE_MODEL.stage2.initFromStage1)).toBe(fixture.initFromStage1);
+        expect(model.stage2.format).toBe(fixture.format);
+        expect(model.stage2.classes).toEqual(fixture.classes);
+        expect(Boolean(model.stage2.initFromStage1)).toBe(fixture.initFromStage1);
         expect(fixture.inputs.length).toBeGreaterThan(0);
         fixture.inputs.forEach((row, i) => {
             const x = row.map((v) => (v === null ? NaN : v));
-            expect(x).toHaveLength(ITEM_TYPE_MODEL.stage2.features.length);
-            const stage1Scores = modelScores(ITEM_TYPE_MODEL.stage1, x.slice(0, FEATURES.length));
-            const probs = stage2Probabilities(ITEM_TYPE_MODEL, x, stage1Scores);
+            expect(x).toHaveLength(model.stage2.features.length);
+            const stage1Scores = modelScores(model.stage1, x.slice(0, features.length));
+            const probs = stage2Probabilities(model, x, stage1Scores);
             probs.forEach((p, k) => expect(p, `row ${i} class ${k}`).toBeCloseTo(fixture.expected[i][k], 9));
         });
     });
 
     it("rejects stages in another tree format and a non-boolean initFromStage1", () => {
-        const v1 = { ...ITEM_TYPE_MODEL, stage1: { ...ITEM_TYPE_MODEL.stage1, format: "bxm-trees-v1" } } as unknown as ItemTypeModel;
+        const v1 = { ...model, stage1: { ...model.stage1, format: "bxm-trees-v1" } } as unknown as ItemTypeModel;
         expect(() => assertItemTypeModel(v1)).toThrow(/bxm-trees-packed-v1/);
-        const flag = { ...ITEM_TYPE_MODEL, stage2: { ...ITEM_TYPE_MODEL.stage2, initFromStage1: 1 } } as unknown as ItemTypeModel;
+        const flag = { ...model, stage2: { ...model.stage2, initFromStage1: 1 } } as unknown as ItemTypeModel;
         expect(() => assertItemTypeModel(flag)).toThrow(/initFromStage1/);
     });
 
     it("reproduces the context features", () => {
-        expect(contextParity.classes).toEqual([...ITEM_TYPE_MODEL.classes]);
-        expect(contextParity.names).toEqual(contextFeatureNames(ITEM_TYPE_MODEL.classes));
+        expect(contextParity.classes).toEqual([...model.classes]);
+        expect(contextParity.names).toEqual(contextFeatureNames(model.classes));
         expect(contextParity.documents.length).toBeGreaterThan(0);
         for (const doc of contextParity.documents) {
             const rows = contextFeatures(doc.units, doc.units.map((unit) => unit.proba));

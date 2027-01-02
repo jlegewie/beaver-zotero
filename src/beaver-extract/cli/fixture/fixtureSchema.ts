@@ -329,6 +329,7 @@ function validateDocumentItem(value: unknown, source: string): DocumentItem {
             kind,
             text: expectString(v.text, `${source}.text`),
             level: expectFiniteNumber(v.level, `${source}.level`),
+            ...(v.role === undefined ? {} : { role: validateHeadingRole(v.role, `${source}.role`) }),
         };
     }
 
@@ -350,6 +351,11 @@ function validateDocumentItem(value: unknown, source: string): DocumentItem {
     }
 
     return { ...base, kind } as DocumentItem;
+}
+
+function validateHeadingRole(value: unknown, source: string): "title" | "doubtful" {
+    if (value === "title" || value === "doubtful") return value;
+    throw new FixtureValidationError(`${source}: expected "title" or "doubtful"`);
 }
 
 function validateSentence(value: unknown, source: string): Sentence {

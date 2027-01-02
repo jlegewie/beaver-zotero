@@ -76,6 +76,49 @@ export function buildPdf(content: string, withImage: boolean, rotate = 0): Uint8
                 `/Filter /ASCIIHexDecode /Length ${pixels.length + 1} >>\nstream\n${pixels}>\nendstream`,
         );
     }
+    return assemblePdf(objects);
+}
+
+/** A row of a PDF's outline: where it leads (`/Dest` or `/A`), and the rows below it. */
+export interface OutlineNode {
+    title: string;
+    /** Page index. */
+    page?: number;
+    /** A target in PDF syntax instead of a page ("/A << /S /URI /URI (https://example.org) >>"). */
+    target?: string;
+    children?: OutlineNode[];
+}
+
+/** A PDF with a page per content stream (612 x 792 pt, font `/F1`). */
+export function buildPagesPdf(contents: readonly string[], outline: readonly OutlineNode[] = []): Uint8Array {
+    const pageObject = (i: number) => 4 + 2 * i;
+    const root = pageObject(contents.length);
+    const rows: string[] = [];
+    /** Writes the rows below `parent` and returns its links to them. */
+    const list = (nodes: readonly OutlineNode[], parent: number): string => {
+        if (nodes.length === 0) return "";
+        const at = nodes.map((node) => root + rows.push(node.title));
+        nodes.forEach((node, k) => {
+            const target = node.target ?? (node.page === undefined ? "" : `/Dest [${pageObject(node.page)} 0 R /Fit]`);
+            const links = [k > 0 ? `/Prev ${at[k - 1]} 0 R` : "", k + 1 < at.length ? `/Next ${at[k + 1]} 0 R` : "", list(node.children ?? [], at[k])];
+            rows[at[k] - root - 1] = `<< /Title (${node.title}) /Parent ${parent} 0 R ${target} ${links.join(" ")} >>`;
+        });
+        return `/First ${at[0]} 0 R /Last ${at[at.length - 1]} 0 R /Count ${at.length}`;
+    };
+    const top = list(outline, root);
+    return assemblePdf([
+        `<< /Type /Catalog /Pages 2 0 R${top && ` /Outlines ${root} 0 R`} >>`,
+        `<< /Type /Pages /Kids [${contents.map((_, i) => `${pageObject(i)} 0 R`).join(" ")}] /Count ${contents.length} >>`,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ...contents.flatMap((content, i) => [
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${pageObject(i) + 1} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+            `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+        ]),
+        ...(top ? [`<< /Type /Outlines ${top} >>`, ...rows] : []),
+    ]);
+}
+
+function assemblePdf(objects: readonly string[]): Uint8Array {
     let pdf = "%PDF-1.4\n";
     const offsets: number[] = [];
     objects.forEach((body, i) => {

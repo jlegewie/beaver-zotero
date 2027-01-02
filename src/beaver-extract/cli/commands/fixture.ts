@@ -863,6 +863,7 @@ function internalPageFromStructuredPage(page: StructuredPage): InternalProcessed
             kind: item.kind,
             ...("text" in item ? { text: item.text, lines: [] } : {}),
             ...("level" in item ? { level: item.level } : {}),
+            ...("role" in item ? { role: item.role } : {}),
         })) as InternalProcessedPage["items"],
         sentences: page.items.flatMap((item) =>
             "sentences" in item

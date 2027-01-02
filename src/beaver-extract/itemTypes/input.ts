@@ -10,6 +10,7 @@
 import type { MarginAnalysis } from "@beaver/agent-core/extract/types";
 import { buildInputPage, type InputItem, type InputLine, type InputPage } from "../features/itemInput";
 import { lineFace } from "../features/style";
+import { marginEvidence, type PageMarginEvidence } from "../margins/marginEvidence";
 import type { DraftDocument } from "../pipeline/itemPasses";
 import type { RegionItemKind } from "../regions/regionItems";
 
@@ -40,6 +41,11 @@ export interface TypedPage extends InputPage {
     columns: Box[];
     /** Region items of the page (pictures, tables, formulas). */
     regions: { kind: RegionItemKind; bbox: Box }[];
+    /**
+     * What the document study says about the page's items as page furniture,
+     * for features version 3; absent without a margin study.
+     */
+    margin?: PageMarginEvidence;
 }
 
 export interface TypedDocument {
@@ -88,15 +94,19 @@ function marginTextPages(analysis: MarginAnalysis): Map<string, Set<number>> {
     return pages;
 }
 
-/** The item-type input of a document's draft items. */
-export function buildTypedDocument(doc: DraftDocument): TypedDocument {
+/**
+ * The item-type input of a document's draft items. `margin` adds the margin
+ * evidence that features version 3 reads (`usesMarginEvidence`).
+ */
+export function buildTypedDocument(doc: DraftDocument, { margin: withMargin = false } = {}): TypedDocument {
+    const evidence = withMargin ? marginEvidence(doc) : undefined;
     const margin = marginTextPages(doc.marginAnalysis);
     const otherPages = (key: string, pageIndex: number) => {
         const set = key ? margin.get(key) : undefined;
         return set ? set.size - (set.has(pageIndex) ? 1 : 0) : 0;
     };
     const body = doc.styleProfile.primaryBodyStyle;
-    const pages = doc.pages.map((draft): TypedPage => {
+    const pages = doc.pages.map((draft, p): TypedPage => {
         const input = buildInputPage(draft, doc.styleProfile);
         const items = input.items.map((item, i): TypedItem => {
             const lines = item.lines.map((line, k): TypedLine => {
@@ -118,6 +128,7 @@ export function buildTypedDocument(doc: DraftDocument): TypedDocument {
             items,
             columns: (draft.columns ?? []).map(box),
             regions: (draft.regions ?? []).map((region) => ({ kind: region.kind, bbox: box(region.bbox) })),
+            ...(evidence ? { margin: evidence[p] } : {}),
         };
     });
     return {

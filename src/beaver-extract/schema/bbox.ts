@@ -38,3 +38,16 @@ export function roundRect(rect: Rect, precision: number): Rect {
         round(rect[3], precision),
     ];
 }
+
+/** Clip a rect to the page: glyphs and the boxes around them can reach past its edges. */
+export function clipRect(rect: Rect, page: { width: number; height: number }): Rect {
+    if (!rect.every(Number.isFinite) || rect[0] > rect[2] || rect[1] > rect[3]) {
+        throw new Error("Invalid extraction rectangle");
+    }
+    return [
+        Math.max(0, Math.min(page.width, rect[0])),
+        Math.max(0, Math.min(page.height, rect[1])),
+        Math.max(0, Math.min(page.width, rect[2])),
+        Math.max(0, Math.min(page.height, rect[3])),
+    ];
+}

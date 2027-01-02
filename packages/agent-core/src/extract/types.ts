@@ -545,6 +545,8 @@ export interface TextItem extends TextBearingItem {
 export interface SectionHeaderItem extends TextBearingItem {
     kind: "section_header";
     level: number;
+    /** See the public `SectionHeaderItem`. */
+    role?: "title" | "doubtful";
 }
 
 export interface FootnoteItem extends TextBearingItem {
@@ -890,6 +892,8 @@ export interface StructuredPagePhaseTimings {
     itemTypeContextMs?: number;
     /** Item-type stage 2 (part of `itemTypesMs`). */
     itemTypeStage2Ms?: number;
+    /** An equal share of the heading-level pass (presets with the `headingLevels` item pass). */
+    headingLevelsMs?: number;
     /** Total character count on the target page (post-detailed-walk). */
     charCount: number;
     /** Total line count on the target page (post-detailed-walk). */
@@ -951,6 +955,12 @@ export interface InternalExtractionResult {
      * `derivePageLabels`. Set by full-document structured extraction only.
      */
     derivedPageLabels?: Record<number, string>;
+    /**
+     * Set when the schema works out heading levels; null if that failed and
+     * every heading has level 1. `poor` is the chance, 0–1, that under 70% of
+     * the headings have their right place.
+     */
+    headingLevels?: { poor: number } | null;
     /** Extraction metadata */
     metadata: {
         extractedAt: string;

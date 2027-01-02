@@ -89,6 +89,7 @@ function compactPdfItem(item: DocumentItem, pageIndex: number, index: number): R
     if ('level' in item && item.level !== undefined) {
         out.level = item.level;
     }
+    if ('role' in item && item.role !== undefined) out.role = item.role;
 
     if ('text' in item && item.text !== undefined && !isRedundantSentenceText(item.kind, item.text, sentences)) {
         out.text = item.text;

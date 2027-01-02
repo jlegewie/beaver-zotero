@@ -26,6 +26,27 @@ describe('toBackendDocumentPayload', () => {
         expect(document).toHaveProperty('citationIndex');
     });
 
+    it('keeps the level and role of PDF headings in the compact form, and that levels are missing', () => {
+        const heading = { kind: 'section_header', pageIndex: 0, bbox: [0, 0, 10, 10] };
+        const document = {
+            content_kind: 'pdf', mode: 'structured', schemaVersion: '6',
+            document: {
+                pageCount: 1, bboxOrigin: 'top-left', bboxPrecision: 1, headingLevelsMissing: true,
+                pages: [{ index: 0, width: 10, height: 10, viewBox: [0, 0, 10, 10], rotation: 0, items: [
+                    { ...heading, id: 'heading1.1', order: 0, text: '## A Title', level: 1, role: 'title' },
+                    { ...heading, id: 'heading1.2', order: 1, text: '## Methods', level: 2 },
+                ] }],
+            },
+        } as any;
+
+        const payload = toBackendDocumentPayload(document, { compact: true }) as any;
+
+        expect(payload.document.headingLevelsMissing).toBe(true);
+        expect(payload.document.pages[0].items[0]).toMatchObject({ level: 1, role: 'title' });
+        expect(payload.document.pages[0].items[1]).toMatchObject({ level: 2 });
+        expect(payload.document.pages[0].items[1]).not.toHaveProperty('role');
+    });
+
     it('passes PDF, markdown and text documents through unchanged when compact is not requested', () => {
         const structured = {
             content_kind: 'pdf', mode: 'structured', schemaVersion: '4',

@@ -18,8 +18,8 @@
  * barrel (see `worker/ops.ts`).
  */
 
-import { MarginFilter, pageNumberObservations } from "../MarginFilter";
-import { derivePageLabels, pageEdgeRowObservations } from "../derivedPageLabels";
+import { MarginFilter } from "../MarginFilter";
+import { numberingLabels } from "../derivedPageLabels";
 import { PageExtractor } from "../PageExtractor";
 import { detectColumns, logColumnDetection } from "../ColumnDetector";
 import { setAnalyzerLogging } from "../logging";
@@ -95,6 +95,7 @@ interface EnginePages {
     perPageMs: number[];
     /** Structured engine only. */
     perPagePhases?: StructuredPagePhaseTimings[];
+    headingLevels?: InternalExtractionResult["headingLevels"];
 }
 
 /**
@@ -126,7 +127,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         // keeps the prefix byte-identical between extract and analyze.
         const structuredStudy = engine === "structured" ? analyzeDocument(run, targetIndices) : undefined;
         const study = structuredStudy ?? buildAnalysisFromDoc(run);
-        const { analysisPages, analysisPageByIndex, styleProfile, marginAnalysis, marginRemoval, walkMs, analysisMs } = study;
+        const { analysisPageByIndex, styleProfile, marginAnalysis, walkMs, analysisMs } = study;
 
         // Drop any target page that failed to walk (unresolvable leaf in a
         // malformed page tree). `buildAnalysisFromDoc` skips such pages, so they
@@ -142,7 +143,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         }
 
         const paragraphSettings = presetParagraphSettings(preset, run.paragraphSettings);
-        const { pages, perPageMs, perPagePhases } =
+        const { pages, perPageMs, perPagePhases, headingLevels } =
             engine === "paragraph"
                 ? extractParagraphPages(doc, run, study, paragraphSettings, effectiveTargetIndices)
                 : engine === "structured"
@@ -158,20 +159,9 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         };
 
         const totalMs = performance.now() - tStart;
-        // Printed page numbers need the margins of every page, which only
-        // full-document structured extraction analyzes.
-        const derivedPageLabels = preset.derivedPageLabels
-            && engine === "structured"
-            && analysisPageByIndex.size === pageCount
-            ? derivePageLabels(
-                [
-                    ...pageNumberObservations(marginAnalysis, marginRemoval.removalsByPage, analysisPageByIndex),
-                    ...pageEdgeRowObservations(analysisPages, undefined, opts.marginZone),
-                ],
-                pageCount,
-                Array.from({ length: pageCount }, (_, index) => analysisPageByIndex.get(index)),
-            )
-            : undefined;
+        const numbering = structuredStudy?.numbering;
+        const derivedPageLabels = numbering
+            && numberingLabels(numbering, Array.from({ length: pageCount }, (_, index) => analysisPageByIndex.get(index)));
 
         return {
             pages,
@@ -181,6 +171,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
             ...(derivedPageLabels && Object.keys(derivedPageLabels).length > 0
                 ? { derivedPageLabels }
                 : {}),
+            ...(headingLevels !== undefined ? { headingLevels } : {}),
             metadata: {
                 extractedAt: new Date().toISOString(),
                 version: preset.schemaVersion,
@@ -329,8 +320,11 @@ function extractStructuredPages(
     };
     const itemPasses = run.itemPasses ?? createItemPasses(run.preset);
     const segmented = segmentPages(ctx, study, targetIndices);
-    const passes = runItemPasses(segmented, study, run.pageCount, itemPasses, paragraphSettings);
-    return mapSentences(ctx, segmented, passes, study.compoundVocabulary);
+    const { timings, headingLevels } = runItemPasses(doc, segmented, study, run.pageCount, itemPasses, paragraphSettings);
+    return {
+        ...mapSentences(ctx, segmented, timings, study.compoundVocabulary),
+        ...(headingLevels !== undefined ? { headingLevels } : {}),
+    };
 }
 
 /** Block engine: column detection + the block-based PageExtractor. */

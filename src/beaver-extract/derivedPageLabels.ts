@@ -128,7 +128,8 @@ const RUN_EXTENSION_PAGES = 1;
  */
 const FIRST_PAGE_EXTENSION_PAGES = 3;
 
-interface Run {
+/** Pages numbered in step: `value - pageIndex` is the same on each. */
+export interface Run {
     /** Script, prefix and offset, shared by every run of one numbering. */
     key: string;
     roman: boolean;
@@ -152,6 +153,58 @@ interface Run {
     endsDocument: boolean;
 }
 
+/** The numberings a document prints on its pages (`findPageNumbering`). */
+export interface PageNumbering extends RunCandidates {
+    pageCount: number;
+    /** One numbering per stretch of pages, best attested first: the runs that label pages. */
+    accepted: Run[];
+}
+
+/**
+ * Runs of page numbers among the observations of a document. Found once per
+ * document: `numberingLabels` labels its pages by them, `printedPageNumbers`
+ * lists the numbers they consist of.
+ */
+export function findPageNumbering(observations: readonly PageNumberObservation[], pageCount: number): PageNumbering {
+    const candidates = candidateRuns(observations, pageCount);
+    return { ...candidates, pageCount, accepted: selectRuns(candidates.runs) };
+}
+
+/** A printed number that belongs to a run of page numbers. */
+export interface PrintedPageNumber {
+    /** The number as printed ("12", "xiv", "Page 3 of 9"), or a row read as one ("3 8" as "38"). */
+    text: string;
+    /** `PageNumberObservation.bbox`. */
+    bbox: BoundingBox;
+    /** Numbered pages of the run. */
+    runPages: number;
+    /** The run labels pages; otherwise it runs beside one that does, or is less well attested. */
+    labels: boolean;
+}
+
+/** The page numbers printed on each page, by page index: every number of a run. */
+export function printedPageNumbers(numbering: PageNumbering): Map<number, PrintedPageNumber[]> {
+    const accepted = new Set(numbering.accepted);
+    const runsByKey = new Map<string, { run: Run; first: number; last: number }[]>();
+    for (const run of numbering.runs) {
+        const entry = { run, first: run.pages[0], last: run.pages[run.pages.length - 1] };
+        const runs = runsByKey.get(run.key);
+        if (runs) runs.push(entry);
+        else runsByKey.set(run.key, [entry]);
+    }
+    const out = new Map<number, PrintedPageNumber[]>();
+    for (const obs of numbering.observations) {
+        if (!obs.bbox) continue;
+        const found = runsByKey.get(numberingKey(obs))?.find(({ first, last }) => first <= obs.pageIndex && obs.pageIndex <= last);
+        if (!found) continue;
+        const number = { text: obs.text, bbox: obs.bbox, runPages: found.run.pages.length, labels: accepted.has(found.run) };
+        const page = out.get(obs.pageIndex);
+        if (page) page.push(number);
+        else out.set(obs.pageIndex, [number]);
+    }
+    return out;
+}
+
 /**
  * Page labels derived from printed page numbers, keyed by 0-based page
  * index. Pages without a trusted numbering are absent.
@@ -161,8 +214,14 @@ export function derivePageLabels(
     pageCount: number,
     pageSizes?: readonly (PageSize | undefined)[],
 ): Record<number, string> {
-    const { runs, numberedPages, folioNumbers, lastPages } = candidateRuns(observations, pageCount);
-    const accepted = selectRuns(runs);
+    return numberingLabels(findPageNumbering(observations, pageCount), pageSizes);
+}
+
+/** `derivePageLabels` of a document whose numbering is known. */
+export function numberingLabels(
+    { accepted, numberedPages, folioNumbers, lastPages, pageCount }: PageNumbering,
+    pageSizes?: readonly (PageSize | undefined)[],
+): Record<number, string> {
     // A page that prints a number of another numbering is not unnumbered,
     // even when that numbering is too short to be a run of its own, nor one
     // that prints a number just off the run's (`printsShiftedNumber`). A
@@ -378,6 +437,24 @@ function withoutFurniture(
     });
 }
 
+/** What `candidateRuns` reads from a document's observations. */
+export interface RunCandidates {
+    /** The observations runs are made from, without page furniture. */
+    observations: readonly PageNumberObservation[];
+    runs: Run[];
+    /** Keys of the numberings each page prints. */
+    numberedPages: Map<number, Set<string>>;
+    /** Numbers each page prints as its folio (`printsShiftedNumber`). */
+    folioNumbers: Map<number, PageNumberObservation[]>;
+    /** Pages each numbering prints as its last ("3 of 3"). */
+    lastPages: Map<string, Set<number>>;
+}
+
+/** `Run.key` of the numbering an observation belongs to. */
+function numberingKey(obs: PageNumberObservation): string {
+    return `${obs.roman ? "r" : "a"}${obs.prefix ?? ""}\u0000${obs.value - obs.pageIndex}`;
+}
+
 /**
  * Observations grouped by script and offset into runs worth considering,
  * and the numberings each page prints: the keys of groups in which the page
@@ -388,7 +465,7 @@ function withoutFurniture(
 function candidateRuns(
     allObservations: readonly PageNumberObservation[],
     pageCount: number,
-): { runs: Run[]; numberedPages: Map<number, Set<string>>; folioNumbers: Map<number, PageNumberObservation[]>; lastPages: Map<string, Set<number>> } {
+): RunCandidates {
     const observations = withoutFurniture(withoutSpacedDigits(withHeadingRows(allObservations)), pageCount);
     // Numbers a page prints as its folio, for `printsShiftedNumber`: those
     // margin detection removed, and prefixed ("S5") and dash-wrapped
@@ -411,7 +488,7 @@ function candidateRuns(
         // the file; a counter already past 1 on the file's first page is a
         // volume and page ("92:1235"), whose folio is the page alone.
         if (COMPOUND_PREFIX_RE.test(prefix) && offset > 1) continue;
-        const key = `${obs.roman ? "r" : "a"}${prefix}\u0000${offset}`;
+        const key = numberingKey(obs);
         let group = groups.get(key);
         if (!group) {
             group = { roman: obs.roman, prefix, offset, pages: new Set(), removedPages: new Set(), finalPages: new Set(), counterPages: new Set(), upper: 0, lower: 0, paddedPages: new Map(), unpaddedPages: new Map(), ems: [], removedEms: [], folioEvidence: 0 };
@@ -478,9 +555,8 @@ function candidateRuns(
             start = k;
         }
     }
-    // Pages each numbering prints as its last ("3 of 3").
     const lastPages = new Map(Array.from(groups, ([key, group]) => [key, group.finalPages]));
-    return { runs, numberedPages, folioNumbers, lastPages };
+    return { observations, runs, numberedPages, folioNumbers, lastPages };
 }
 
 /**

@@ -3,7 +3,7 @@
  *
  * After every page is segmented, ordered passes see the draft items of the
  * whole document at once and may relabel, split or merge them (the
- * item-type model, then reference entry segmentation). Each schema preset
+ * item-type model, then reference entry segmentation and heading levels). Each schema preset
  * lists its passes by name (`PdfExtractionPreset.itemPasses`);
  * `createItemPasses` builds them.
  *
@@ -15,8 +15,12 @@
  * (`DraftPage.regions`).
  */
 
-import type { MarginAnalysis, StyleProfile } from "@beaver/agent-core/extract/types";
+import type { InternalExtractionResult, MarginAnalysis, RawPageDataDetailed, StyleProfile } from "@beaver/agent-core/extract/types";
+import type { PageLine } from "../LineDetector";
 import type { ParagraphDetectionSettings } from "../ParagraphDetector";
+import type { PageNumbering } from "../derivedPageLabels";
+import type { MarginStudy } from "../margins/marginStudy";
+import type { OutlineItem } from "../sectionLevels/outline";
 import type { DraftPage } from "./draftItems";
 
 /** The draft items of every target page, in page order. */
@@ -32,6 +36,29 @@ export interface DraftDocument {
      * Structured extraction reads every page of the document.
      */
     analysisPageIndices: readonly number[];
+    /** Where the pages keep their text and margins (`StructuredDocumentStudy.marginStudy`). */
+    marginStudy?: MarginStudy;
+    /** The page numbers the document prints (`StructuredDocumentStudy.numbering`). */
+    numbering?: PageNumbering;
+    /** What the PDF itself holds. */
+    source?: DocumentSource;
+    /** Names of `headingProbabilities`; set by the `itemTypes` pass. */
+    itemClasses?: readonly string[];
+    /**
+     * The item-type model's probabilities of each heading, by line, so that they
+     * stay known when items are joined; set by the `itemTypes` pass.
+     */
+    headingProbabilities?: ReadonlyMap<PageLine, readonly number[]>;
+    /** Set by the `headingLevels` pass (`InternalExtractionResult.headingLevels`). */
+    headingLevels?: InternalExtractionResult["headingLevels"];
+}
+
+/** The PDF as it is, before the pipeline removes or joins any text. */
+export interface DocumentSource {
+    /** The PDF's outline (bookmarks). */
+    outline(): OutlineItem[];
+    /** The page's walk. */
+    page(pageIndex: number): RawPageDataDetailed | undefined;
 }
 
 export interface PassContext {

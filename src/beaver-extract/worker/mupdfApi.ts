@@ -11,6 +11,7 @@ import {
     parseGraphicsSummary,
     type GraphicsSummary,
 } from "./graphicsSummary";
+import { isFatalWasmError, isHeapExhaustionError } from "../wasmFatal";
 
 /**
  * Minimal type for the libmupdf WASM module. We declare only the symbols
@@ -37,6 +38,14 @@ export interface LibMuPdf {
     _wasm_count_pages(ptr: number): number;
     _wasm_lookup_metadata(ptr: number, key: number): number;
     _wasm_load_page(ptr: number, index: number): number;
+    _wasm_load_outline(ptr: number): number;
+    _wasm_drop_outline(outline: number): void;
+    _wasm_outline_get_title(outline: number): number;
+    _wasm_outline_get_uri(outline: number): number;
+    _wasm_outline_get_page(ptr: number, outline: number): number;
+    _wasm_outline_get_next(outline: number): number;
+    _wasm_outline_get_down(outline: number): number;
+    _wasm_resolve_link(ptr: number, uri: number): number;
     _wasm_drop_page(ptr: number): void;
     _wasm_bound_page(ptr: number, boxIdx: number): number;
     _wasm_pdf_page_get_obj(page: number): number;
@@ -293,6 +302,8 @@ export interface DocumentLike {
     countPages(): number;
     getMetadata(key: string): string | undefined;
     loadPage(index: number): PageLike;
+    /** The outline (bookmarks) in document order; empty without one. */
+    loadOutline(): [depth: number, title: string, page: number][];
     destroy(): void;
 }
 
@@ -414,6 +425,10 @@ interface DeviceCallbacks {
  * sidebars/callouts" — real layouts emit 1–5 fill_path events for
  * background-tinted display boxes.
  */
+/** A link that opens with a scheme ("https:") leads out of the document. */
+// eslint-disable-next-line no-restricted-syntax -- URI schemes are ASCII
+const EXTERNAL_LINK = /^[A-Za-z0-9+.-]*:/;
+
 export const DEFAULT_MAX_FILL_RECTS = 15;
 export const DEFAULT_MAX_STROKE_LINES = 50;
 
@@ -1441,6 +1456,49 @@ export function makeDocumentApi(libmupdf: LibMuPdf): MuPDFApi {
                 throw new Error(`Failed to load page ${index}`);
             }
             return new Page(pagePtr);
+        }
+
+        /**
+         * Each row's depth and page count from 1. Without a target in the
+         * document the page is -1, with one that can't be found it is 0.
+         */
+        loadOutline() {
+            const rows: [depth: number, title: string, page: number][] = [];
+            const root = libmupdf._wasm_load_outline(this.pointer);
+            if (!root) return rows;
+            try {
+                const open: [node: number, depth: number][] = [[root, 1]];
+                for (let at = open.pop(); at; at = open.pop()) {
+                    const [node, depth] = at;
+                    const title = libmupdf._wasm_outline_get_title(node);
+                    const uri = libmupdf._wasm_outline_get_uri(node);
+                    const target = uri ? fromString(uri) : "";
+                    let page = -1;
+                    if (target && !EXTERNAL_LINK.test(target)) {
+                        page = libmupdf._wasm_outline_get_page(this.pointer, node);
+                        if (page < 0) page = this.resolveLink(uri);
+                        page += 1;
+                    }
+                    rows.push([depth, (title && fromString(title)) || " ", page]);
+                    const next = libmupdf._wasm_outline_get_next(node);
+                    const down = libmupdf._wasm_outline_get_down(node);
+                    if (next) open.push([next, depth]);
+                    if (down) open.push([down, depth + 1]);
+                }
+            } finally {
+                libmupdf._wasm_drop_outline(root);
+            }
+            return rows;
+        }
+
+        /** Page index of an internal link, -1 if it leads nowhere. */
+        private resolveLink(uri: number): number {
+            try {
+                return libmupdf._wasm_resolve_link(this.pointer, uri);
+            } catch (err) {
+                if (isFatalWasmError(err) || isHeapExhaustionError(err)) throw err;
+                return -1;
+            }
         }
 
         destroy() {

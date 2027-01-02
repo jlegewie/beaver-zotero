@@ -24,6 +24,7 @@ import {
     opExtractRawPageDetailed,
     opGetMetadata,
     opGetPageCount,
+    opHierarchyExport,
     opItemsExport,
     opRegionsExport,
     opReferenceInputs,
@@ -169,6 +170,22 @@ export async function itemsExport(
     await ensureExtractionRuntime();
     const { bboxPrecision, ...args } = input;
     const reply = await enqueue(() => opItemsExport({ ...args, structured: { bboxPrecision } }));
+    return reply.result;
+}
+
+/**
+ * Full-document structured extraction returning the document's headings
+ * (training export of the heading-level model; see
+ * `pipeline/hierarchyExport.ts`), with the plugin's extraction settings.
+ */
+export async function hierarchyExport(
+    input: Pick<ExtractInput, "pdfData" | "schemaVersion" | "presetOverrides"> & {
+        bboxPrecision?: number;
+    },
+): Promise<Awaited<ReturnType<typeof opHierarchyExport>>["result"]> {
+    await ensureExtractionRuntime();
+    const { bboxPrecision, ...args } = input;
+    const reply = await enqueue(() => opHierarchyExport({ ...args, structured: { bboxPrecision } }));
     return reply.result;
 }
 

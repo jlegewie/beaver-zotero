@@ -96,6 +96,11 @@ export interface FilteredParagraphContext {
      * `marginTextRows` when omitted.
      */
     marginProseRows?: boolean;
+    /**
+     * Keep the target page's margin text: nothing is filtered, and columns
+     * reach to the page's edges (`PdfExtractionPreset.isolatedMarginRows`).
+     */
+    keepMarginText?: boolean;
     /** Forwarded to `detectParagraphs`. */
     paragraphSettings?: ParagraphDetectionSettings;
     /**
@@ -288,16 +293,18 @@ export function detectFilteredParagraphs(
     const rotationMs = performance.now() - tRotation;
 
     const tMarginFilter = performance.now();
-    const filteredPage = MarginFilter.filterPageWithSmartRemoval(
-        targetPage,
-        margins,
-        marginZone,
-        marginRemoval,
-        styleProfile.bodyStyles,
-        styleProfile.primaryBodyStyle,
-        marginTextRows,
-        ctx.marginProseRows ?? marginTextRows,
-    );
+    const filteredPage = ctx.keepMarginText
+        ? targetPage
+        : MarginFilter.filterPageWithSmartRemoval(
+            targetPage,
+            margins,
+            marginZone,
+            marginRemoval,
+            styleProfile.bodyStyles,
+            styleProfile.primaryBodyStyle,
+            marginTextRows,
+            ctx.marginProseRows ?? marginTextRows,
+        );
     const marginFilterMs = performance.now() - tMarginFilter;
     const uprightMarginItems = collectMarginItemsFromFilteredPage(
         targetPage,
@@ -407,8 +414,8 @@ export function detectFilteredParagraphs(
 
     const tColumnDetect = performance.now();
     const columnResult = detectColumns(filteredPage, {
-        headerMargin: margins.top,
-        footerMargin: margins.bottom,
+        headerMargin: ctx.keepMarginText ? 0 : margins.top,
+        footerMargin: ctx.keepMarginText ? 0 : margins.bottom,
         bodyStyles: styleProfile.bodyStyles,
         fillBoundaries,
         dividerLines,

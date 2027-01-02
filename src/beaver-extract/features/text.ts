@@ -22,6 +22,9 @@ export const VOL_ISSUE_RE = /\b\d{1,4}\s?\(\s?\d{1,4}(?:\s?[–-]\s?\d{1,4})?\s?
 export const IN_EDS_RE = /(?:^|[\s.,])In:?\s+[A-ZÀ-Þ]|\(eds?\.?\)|\beds?\.\s|\bed\. by\b|\(Hrsg\.?\)|\bHrsg\.|\(Hg\.?\)|\(dir\.\)|\(coord\.\)/;
 export const VENUE_RE = /\b(?:Press|Publishers?|Publishing|Verlag|Journal|Review|Proceedings|Conference|Symposium|Quarterly|Annals|Bulletin|Letters|Transactions|Editions|Éditions|Books|Zeitschrift|Revista|Revue|Rivista|Thesis|Dissertation|Working Paper|Report|Univ\.|University)\b/;
 
+/** A letter of a script written without word spaces or, for Hangul, without case; inside a character class. */
+export const CJK_LETTERS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}`;
+
 const PROSE_WORDS = new Set([
     "we", "our", "us", "is", "are", "was", "were", "that", "this", "these", "those", "which",
     "has", "have", "had", "be", "been", "being", "can", "could", "may", "might", "will",

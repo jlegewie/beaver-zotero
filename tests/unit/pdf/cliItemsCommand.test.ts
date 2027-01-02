@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../../src/beaver-extract/node/runCli";
 import type { CliDeps } from "../../../src/beaver-extract/cli/runCliTypes";
 import type * as NodeApi from "../../../src/beaver-extract/node/api";
-import { FEATURES, FEATURE_VERSION } from "../../../src/beaver-extract/itemTypes/features";
+import { FEATURES, FEATURES_V3, FEATURE_VERSION } from "../../../src/beaver-extract/itemTypes/features";
 
 class Sink extends Writable {
     text = "";
@@ -268,5 +268,32 @@ describe("items export", () => {
         expect(await runCli(["items", "export", "--task", "nope", "--pdf-list", await writeList(docs), "--out", join(dir, "out")], deps)).toBe(1);
         expect((deps.stderr as Sink).text).toContain("unknown task");
         expect(itemsExport).not.toHaveBeenCalled();
+    });
+
+    it("writes features version 3 to the manifest under schema 6", async () => {
+        const itemsExport = vi.fn(async ({ pdfData }: { pdfData: Uint8Array }) => row(pdfData));
+        const out = join(dir, "out");
+        expect(await runCli(["items", "export", "--task", "item-type", "--pdf-list", await writeList(docs), "--out", out, "--schema", "6"], makeDeps({ itemsExport }))).toBe(0);
+        expect(itemsExport.mock.calls[0][0]).toMatchObject({ schemaVersion: "6" });
+        const manifest = JSON.parse(await readFile(join(out, "manifest.json"), "utf8"));
+        expect(manifest).toMatchObject({ schema_version: "6", feature_version: 3, names: [...FEATURES_V3] });
+    });
+
+    it("exports headings through the hierarchy task, which needs the item-type model", async () => {
+        const hierarchyExport = vi.fn(async () => ({ format: "beaver-headings-v1", task: "hierarchy", pages: [], headings: [] }));
+        const itemsExport = vi.fn();
+        const deps = makeDeps({ hierarchyExport, itemsExport });
+        const list = await writeList(docs);
+        const out = join(dir, "out");
+        expect(await runCli(["items", "export", "--task", "hierarchy", "--pdf-list", list, "--out", out, "--schema", "6"], deps)).toBe(0);
+        expect(hierarchyExport).toHaveBeenCalledTimes(3);
+        expect(hierarchyExport).toHaveBeenLastCalledWith(expect.objectContaining({ schemaVersion: "6", bboxPrecision: 2 }));
+        expect(itemsExport).not.toHaveBeenCalled();
+        const manifest = JSON.parse(await readFile(join(out, "manifest.json"), "utf8"));
+        expect(manifest).toMatchObject({ format: "beaver-headings-v1", task: "hierarchy", schema_version: "6" });
+        expect(manifest).not.toHaveProperty("names");
+
+        expect(await runCli(["items", "export", "--task", "hierarchy", "--pdf-list", list, "--out", join(dir, "four"), "--schema", "4"], deps)).toBe(1);
+        expect((deps.stderr as Sink).text).toContain("item-type model");
     });
 });
