@@ -187,6 +187,8 @@ export interface Column {
      * option without a definition). See {@link questionHash}.
      */
     revision?: number;
+    /** When an edit added this column. Its id may be reused after removal. */
+    added_at?: string;
 }
 
 /** Who supplied an external row's record ("openalex", "pubmed", ...); an open string. */

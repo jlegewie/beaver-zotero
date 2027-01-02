@@ -622,7 +622,7 @@ describe('cell edits', () => {
         expect($('.rt-inspector-link')).toBeNull();
         await click($('.rt-inspector-edit'));
         await click(menuItem('Clear entry'));
-        expect(commands.editCells).toHaveBeenLastCalledWith(ref, [{ op: 'clear', row: 'r2', column: 'notes', expectedCell: table.rows[1].cells.notes }], expect.objectContaining({ seal: true }));
+        expect(commands.editCells).toHaveBeenLastCalledWith(ref, [{ op: 'clear', row: 'r2', column: 'notes', expectedColumn: table.columns[2], expectedCell: table.rows[1].cells.notes }], expect.objectContaining({ seal: true }));
         await click($('.rt-toast-action'));
         expect(commands.undo).toHaveBeenCalledWith(ref, { version: 6, sha256: 'hash-6' });
     });
@@ -651,7 +651,7 @@ describe('cell edits', () => {
         await click(Array.from(container!.querySelectorAll('.rt-cell-editor button')).find((b) => b.textContent === 'Save'));
         expect(commands.editCells).toHaveBeenCalledWith(
             ref,
-            [{ op: 'answer', row: 'r1', column: 'effect', expectedCell: spec().rows[0].cells.effect, value: { kind: 'text', text: 'Enrollment rose 3.4 points.' }, note: undefined }],
+            [{ op: 'answer', row: 'r1', column: 'effect', expectedColumn: spec().columns.find((c) => c.id === 'effect'), expectedCell: spec().rows[0].cells.effect, value: { kind: 'text', text: 'Enrollment rose 3.4 points.' }, note: undefined }],
             { session: expect.any(String), change: 'Edited a cell in “Effect”' },
         );
         expect($('.rt-cell-editor')).toBeNull();
@@ -663,7 +663,7 @@ describe('cell edits', () => {
         mount();
         await click(cellAt('r2', 'effect'));
         await click(Array.from(container!.querySelectorAll('.rt-inspector-link')).find((b) => b.textContent === 'Reset'));
-        expect(commands.editCells).toHaveBeenCalledWith(ref, [{ op: 'restore', row: 'r2', column: 'effect', expectedCell: spec().rows[1].cells.effect }], expect.objectContaining({ session: expect.any(String) }));
+        expect(commands.editCells).toHaveBeenCalledWith(ref, [{ op: 'restore', row: 'r2', column: 'effect', expectedColumn: spec().columns.find((c) => c.id === 'effect'), expectedCell: spec().rows[1].cells.effect }], expect.objectContaining({ session: expect.any(String) }));
         expect(container!.textContent).toContain('This row is no longer in the table.');
     });
 

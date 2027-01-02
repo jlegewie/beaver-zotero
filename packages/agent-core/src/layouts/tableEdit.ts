@@ -504,6 +504,7 @@ export function applyEdit(
         if (draft.after != null && !current.columns.some((c) => c.id === draft.after))
             return { ok: false, code: "unknown_column", message: `add_columns[${index}]: column ${draft.after} does not exist. Read the table again.` };
         const column = columnFromDraft(draft, new Set(current.columns.map((c) => c.id)));
+        column.added_at = now;
         if (draft.role === "manual") column.role = "manual";
         const result = step([{ op: "add_columns", columns: [column], ...(draft.after ? { after: draft.after } : {}) }], `add_columns[${index}]`);
         if (failed(result)) return result;
@@ -711,7 +712,7 @@ export function applyEdit(
  */
 export type TableCellEdit =
     | { op: "document"; row: string; document: string; expected: string[] }
-    | ({ row: string; column: string; expectedCell?: Cell | null } & (
+    | ({ row: string; column: string; expectedColumn?: Column; expectedCell?: Cell | null } & (
         | { op: "answer"; value: CellValue; note?: string | null }
         | { op: "not_reported"; note?: string | null }
         | { op: "clear" }
@@ -719,6 +720,17 @@ export type TableCellEdit =
     ));
 
 export const CELL_CHANGED = "This cell changed elsewhere. Check the latest entry before trying again.";
+
+/** A rename keeps the draft. A new question or a reused id does not. */
+export function cellColumnProblem(expected: Column, current: Column | undefined): string | null {
+    if (!current || current.id !== expected.id || current.added_at !== expected.added_at || current.role !== expected.role)
+        return "This column was removed.";
+    if (current.type !== expected.type) return "The column type changed.";
+    if ((current.revision ?? 0) !== (expected.revision ?? 0)) return "This column changed.";
+    // Older writers can replace a column without stamping it or advancing its revision.
+    if ((current.description ?? "") !== (expected.description ?? "")) return "This column was removed.";
+    return null;
+}
 
 /** The entry an edit can overwrite. Saving keeps the latest model evidence. */
 export function editableCellKey(cell?: Cell | null): string {
@@ -746,6 +758,8 @@ export function cellEditMutations(
     }
     const column = spec.columns.find((candidate) => candidate.id === edit.column);
     if (!column) return { ok: false, code: "unknown_column", message: "This column is no longer in the table." };
+    const problem = edit.expectedColumn && cellColumnProblem(edit.expectedColumn, column);
+    if (problem) return { ok: false, code: "invalid_edit", message: problem };
     if (!isUserWritableColumn(column))
         return { ok: false, code: "invalid_edit", message: `“${column.header}” is not editable.` };
     if (edit.expectedCell !== undefined && editableCellKey(edit.expectedCell) !== editableCellKey(row.cells[column.id]))

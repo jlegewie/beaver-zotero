@@ -241,12 +241,12 @@ export function useTableEditing({
         disabledReason,
         onEdit: (row: Row, column: Column, input: CellEditInput) =>
             editCells(
-                [{ ...input, row: row.id, column: column.id, expectedCell: row.cells[column.id] ?? null } as TableCellEdit],
+                [{ ...input, row: row.id, column: column.id, expectedColumn: column, expectedCell: row.cells[column.id] ?? null } as TableCellEdit],
                 input.op === 'clear' ? `Cleared an entry in “${column.header}”` : `Edited a cell in “${column.header}”`,
                 input.op === 'clear' && isManualColumn(column),
             ),
         onRestore: (row: Row, column: Column) =>
-            void editCells([{ op: 'restore', row: row.id, column: column.id, expectedCell: row.cells[column.id] ?? null }], `Reset “${column.header}” to Beaver’s answer`),
+            void editCells([{ op: 'restore', row: row.id, column: column.id, expectedColumn: column, expectedCell: row.cells[column.id] ?? null }], `Reset “${column.header}” to Beaver’s answer`),
         onChooseDocument: (row: Row) => setChooser({ row }),
     };
 

@@ -1177,6 +1177,7 @@ describe('editing cells and filling from rows and columns', () => {
             { op: 'answer', value: { kind: 'text', text: 'Enrollment rose 3.4 points.' }, note: 'Table 2' },
         );
         expect(editor()).toBeNull();
+        expect(document.activeElement === cell('r1', 'effect')).toBe(true);
     });
 
     it('keeps the editor open with the refusal, and Escape (not while composing) cancels', async () => {
@@ -1291,6 +1292,7 @@ describe('editing cells and filling from rows and columns', () => {
         await flush();
         expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'design' }), { op: 'not_reported' });
         expect(editor()).toBeNull();
+        expect(document.activeElement === pencil()).toBe(true);
     });
 
     it('closes the inspector editor when the inspector moves to another row', () => {
@@ -1492,6 +1494,147 @@ describe('editing cells and filling from rows and columns', () => {
         expect(editor()?.querySelector('textarea')?.value).toBe('Keep me');
         key(field, { key: 'Enter', ctrlKey: true });
         expect(cellEditing.onEdit).not.toHaveBeenCalled();
+    });
+
+    it.each(['grid', 'inspector'])('protects a %s draft when a column id is reused', (surface) => {
+        const spec = table();
+        const column = spec.columns.find((c) => c.id === 'amount')!;
+        if (surface === 'grid') {
+            column.role = 'manual';
+            delete column.description;
+        }
+        const cellEditing = editing();
+        const onCopy = vi.fn();
+        mount({ table: spec, cellEditing, onCopy });
+        click(cell('r1', 'amount'));
+        if (surface === 'inspector') click(pencil()!);
+        const field = editor()!.querySelector('textarea')!;
+        type(field, 'My draft');
+        const render = (change: Partial<typeof column>) => {
+            const next = structuredClone(spec);
+            Object.assign(next.columns.find((c) => c.id === 'amount')!, change);
+            act(() => root?.render(h(ResearchTable, { table: next, cellEditing, onCopy })));
+        };
+        render({ header: 'Transfer amount' });
+        expect(editor()!.getAttribute('aria-label')).toBe('Edit Transfer amount');
+        expect(editor()!.querySelector('[role="alert"]')).toBeNull();
+        render({ description: 'Different meaning', revision: 1 });
+        expect(editor()?.textContent).toContain('This column changed');
+        render(surface === 'grid' ? { added_at: '2026-12-30T12:00:00Z' } : { description: 'Different question' });
+        expect(editor()?.textContent).toContain('This column was removed');
+        expect(editor()?.textContent).toContain('Copy draft');
+        expect(editor()?.querySelector('textarea')).toBe(field);
+        click(Array.from<HTMLButtonElement>(editor()!.querySelectorAll('button')).find((button) => button.textContent === 'Copy draft')!);
+        expect(onCopy).toHaveBeenCalledWith('My draft');
+        key(field, { key: 'Enter', ctrlKey: true });
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+    });
+
+    it.each(['select', 'boolean'] as const)('invalidates a held %s option but keeps keyboard selection', async (kind) => {
+        const spec = table();
+        if (kind === 'boolean') {
+            Object.assign(spec.columns.find((c) => c.id === 'design')!, { type: kind, role: 'manual', options: undefined });
+            spec.rows[0].cells.design = { outcome: 'answered', provenance: 'user', value: { kind, value: true } };
+        }
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'design'));
+        click(inspector()!.querySelector('.rt-inspector-edit')!);
+        const list = editor()!;
+        const options = Array.from<HTMLElement>(list.querySelectorAll<HTMLElement>('[role="option"]'));
+        act(() => options[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+        const next = structuredClone(spec);
+        next.rows[0].cells.design = kind === 'boolean'
+            ? { outcome: 'answered', provenance: 'user', value: { kind, value: false } }
+            : { outcome: 'not_reported', provenance: 'user' };
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        click(options[0]);
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+        expect(options.every((option) => !option.isConnected)).toBe(true);
+        expect(document.activeElement === list).toBe(true);
+        key(list, { key: 'ArrowUp' });
+        expect(document.getElementById(list.getAttribute('aria-activedescendant')!)?.textContent).toContain('Clear');
+        key(list, { key: 'Enter' });
+        await flush();
+        expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.anything(), expect.anything(), { op: 'clear' });
+    });
+
+    it('does not turn a removed Clear entry into an answer on Enter', () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'design')!.role = 'manual';
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'design'));
+        click(inspector()!.querySelector('.rt-inspector-edit')!);
+        const list = editor()!;
+        key(list, { key: 'ArrowUp' });
+        expect(document.getElementById(list.getAttribute('aria-activedescendant')!)?.textContent).toBe('Clear entry');
+        const next = structuredClone(spec);
+        delete next.rows[0].cells.design;
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        key(list, { key: 'Enter' });
+        expect(cellEditing.onEdit).not.toHaveBeenCalled();
+        expect(list.hasAttribute('aria-activedescendant')).toBe(false);
+        key(list, { key: 'ArrowDown' });
+        expect(document.getElementById(list.getAttribute('aria-activedescendant')!)?.textContent).toBe('RCT');
+    });
+
+    it('keeps the highlighted label when options reorder under a stationary pointer', async () => {
+        const spec = table();
+        spec.columns.find((c) => c.id === 'design')!.options!.push({ label: 'Survey' });
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'design'));
+        click(pencil()!);
+        const list = editor()!;
+        key(list, { key: 'ArrowDown' });
+        const next = structuredClone(spec);
+        next.columns.find((c) => c.id === 'design')!.options!.reverse();
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        act(() => { list.querySelectorAll('[role="option"]')[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+        key(list, { key: 'Enter' });
+        await flush();
+        expect(cellEditing.onEdit).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+            { op: 'answer', value: { kind: 'select', label: 'Survey' } });
+    });
+
+    it('keeps inspector focus through the saved answer arriving unless the user moved on', async () => {
+        const spec = table();
+        const cellEditing = editing();
+        mount({ table: spec, cellEditing });
+        click(cell('r1', 'design'));
+        click(pencil()!);
+        // An inactive window updates activeElement without dispatching focus events.
+        const stopFocus = (event: Event) => event.stopPropagation();
+        document.addEventListener('focusin', stopFocus, true);
+        try {
+            click(editor()!.querySelector('[role="option"]')!);
+            await flush();
+        } finally {
+            document.removeEventListener('focusin', stopFocus, true);
+        }
+        expect(document.activeElement === pencil()).toBe(true);
+        const next = structuredClone(spec);
+        next.rows[0].cells.design = { outcome: 'answered', provenance: 'user', value: { kind: 'select', label: 'RCT' } };
+        act(() => root?.render(h(ResearchTable, { table: next, cellEditing })));
+        expect(document.activeElement === pencil()).toBe(true);
+        cell('r2', 'design').focus();
+        act(() => root?.render(h(ResearchTable, { table: spec, cellEditing })));
+        expect(document.activeElement === cell('r2', 'design')).toBe(true);
+    });
+
+    it('returns focus after the grid choice editor unmounts even if a frame runs before commit', async () => {
+        mount({ cellEditing: editing() });
+        click(expand(cell('r1', 'design'))!.querySelector('button[aria-label="Edit Design"]')!);
+        const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => { callback(0); return 1; });
+        try {
+            click(editor()!.querySelector('[role="option"]')!);
+            await flush();
+            expect(editor()).toBeNull();
+            expect(document.activeElement === cell('r1', 'design')).toBe(true);
+        } finally {
+            frame.mockRestore();
+        }
     });
 
     it('preserves an inspector draft across a type change and a row removal', () => {
