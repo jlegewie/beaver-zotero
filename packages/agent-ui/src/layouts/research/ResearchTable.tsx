@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { paperText } from "./PaperCell";
+import { cellColumnProblem } from "@beaver/agent-core/layouts/tableEdit";
 import { cellIdFor, isColumnSortable, isFillableColumn, isManualColumn, isUserWritableColumn, toPlainText, type Column, type Row, type TableSort, type TableSpec } from "@beaver/agent-core/layouts/table";
 import { cellsToFill } from "@beaver/agent-core/layouts/tableFill";
 import { addColumnBlockedReason } from "@beaver/agent-core/layouts/tableMutations";
@@ -441,10 +442,10 @@ export function ResearchTable({
     // Keep the original editor mounted if another writer removes its target
     // or changes its type. A protected draft remains available to copy.
     const liveRow = editingCell && table.rows.find((row) => row.id === editingCell.rowId);
-    const liveColumn = editingCell && columns.questions.find((column) => column.id === editingCell.columnId);
+    const liveColumn = editingCell ? columns.questions.find((column) => column.id === editingCell.columnId) : undefined;
     const editingRow = liveRow ?? editingCell?.row;
-    const compatible = liveColumn && liveColumn.type === editingCell?.column.type && liveColumn.role === editingCell.column.role;
-    const editingColumn = compatible ? liveColumn : editingCell?.column;
+    const columnProblem = editingCell && cellColumnProblem(editingCell.column, liveColumn);
+    const editingColumn = columnProblem ? editingCell?.column : liveColumn;
     const editingInInspector = editingCell?.surface === "inspector";
     const selectedRow = editingInInspector ? editingRow : selected ? table.rows.find((row) => row.id === selected.rowId) : undefined;
     const selectedColumn = editingInInspector ? editingColumn : selected
@@ -512,21 +513,34 @@ export function ResearchTable({
         if (row && column) setEditingCell({ ...address, surface, row, column });
         activityRef.current?.();
     }, [table.rows, columns.questions]);
+    const returnFocus = useRef<CellAddress | string | null>(null);
+    // The saved answer can arrive later and replace the inspector button.
+    // Check focus as React detaches it, even in windows without focus events.
+    const pencil = useRef<HTMLButtonElement | null>(null);
+    const setPencil = useCallback((button: HTMLButtonElement | null) => {
+        const previous = pencil.current;
+        if (!button && previous && previous.ownerDocument.activeElement === previous) returnFocus.current = selected;
+        pencil.current = button;
+    }, [selected]);
     const finishEdit = (restoreFocus = true) => {
         if (!editingCell || currentEdit.current !== editingCell) return;
+        if (restoreFocus) returnFocus.current = editingInInspector ? selected : cellIdFor(editingCell.rowId, editingCell.columnId);
         setEditingCell(null);
-        if (!restoreFocus) return;
-        const root = copyScopeRef.current;
-        const target = editingInInspector ? ".rt-inspector-edit" :
-            `[id="${cellIdFor(editingCell.rowId, editingCell.columnId).replace(/["\\]/g, "\\$&")}"]`;
-        root?.ownerDocument.defaultView?.requestAnimationFrame(() => {
-            const doc = root.ownerDocument;
-            if (!currentEdit.current && (!doc.activeElement || doc.activeElement === doc.body || doc.activeElement === doc.documentElement))
-                root.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
-        });
     };
-    const unavailable = !liveRow ? "This row was removed." : !liveColumn ? "This column was removed." :
-        !compatible ? "The column type changed." : !cellEditing ? "Editing is unavailable." : null;
+    useLayoutEffect(() => {
+        const target = returnFocus.current;
+        returnFocus.current = null;
+        const root = copyScopeRef.current;
+        if (!target || editingCell || !root) return;
+        if (typeof target !== "string" && target !== selected) return;
+        const doc = root.ownerDocument;
+        if (doc.activeElement && doc.activeElement !== doc.body && doc.activeElement !== doc.documentElement) return;
+        const element = typeof target === "string"
+            ? root.querySelector<HTMLElement>(`[id="${target.replace(/["\\]/g, "\\$&")}"]`)
+            : pencil.current;
+        element?.focus({ preventScroll: true });
+    });
+    const unavailable = !liveRow ? "This row was removed." : columnProblem ?? (!cellEditing ? "Editing is unavailable." : null);
     const cellEditor =
         editingCell && editingRow && editingColumn ? (
             <CellEditor
@@ -861,6 +875,7 @@ export function ResearchTable({
                       <button
                           type="button"
                           className="rt-icon-button rt-inspector-edit"
+                          ref={setPencil}
                           aria-label={editLabel}
                           disabled={disabled}
                           title={title ?? editLabel}

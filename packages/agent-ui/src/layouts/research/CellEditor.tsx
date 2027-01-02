@@ -337,8 +337,11 @@ function ChoiceEditor(props: EditorProps): React.ReactElement {
     const { column, cell, inline } = props;
     const { rootRef, saving, protectedEdit, feedback, save, cancel } = useEditor(props);
     const groups = choices(column, cell);
+    const latestKey = editableCellKey(cell);
     const flat = groups.flat();
-    const [active, setActive] = useState(() => Math.max(0, flat.findIndex((choice) => choice.current)));
+    // A removed action must not hand its keyboard selection to another answer.
+    const [activeKey, setActiveKey] = useState(() => (flat.find((choice) => choice.current) ?? flat[0])?.key);
+    const active = flat.findIndex((choice) => choice.key === activeKey);
     useLayoutEffect(() => {
         rootRef.current?.focus({ preventScroll: !inline });
     }, [rootRef, inline]);
@@ -358,7 +361,8 @@ function ChoiceEditor(props: EditorProps): React.ReactElement {
         } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const step = event.key === "ArrowDown" ? 1 : -1;
-            setActive((index) => (index + step + flat.length) % flat.length);
+            const start = active < 0 && step < 0 ? 0 : active;
+            setActiveKey(flat[(start + step + flat.length) % flat.length]?.key);
         } else if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             const choice = flat[active];
@@ -390,12 +394,12 @@ function ChoiceEditor(props: EditorProps): React.ReactElement {
                         const at = index;
                         return (
                             <div
-                                key={choice.key}
+                                key={`${latestKey}:${choice.key}`}
                                 id={`rt-choice-${at}`}
                                 role="option"
                                 aria-selected={choice.current}
                                 className={`rt-cell-choice${at === active ? " rt-active" : ""}${choice.muted ? " rt-cell-choice-muted" : ""}`}
-                                onMouseEnter={() => setActive(at)}
+                                onMouseMove={() => setActiveKey(choice.key)}
                                 onClick={() => pick(choice)}
                             >
                                 <span className="rt-cell-choice-label">{choice.label}</span>

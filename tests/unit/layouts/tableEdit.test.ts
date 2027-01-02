@@ -24,7 +24,10 @@ describe("the provider-contract apply_edit cases", () => {
             const result = applyEdit(fixture.before!, fixture.request.operations, { added: [], refreshed: new Map() }, NOW);
             expect(result.ok).toBe(true);
             if (!result.ok) return;
-            expect(content(result.spec)).toEqual(content(fixture.response.spec));
+            const expected = structuredClone(fixture.response.spec);
+            for (const column of expected.columns)
+                if (!fixture.before!.columns.some((c) => c.id === column.id)) column.added_at = NOW;
+            expect(content(result.spec)).toEqual(content(expected));
             expect(result.changes).toEqual(fixture.response.changes);
         });
     }
@@ -132,6 +135,21 @@ describe("editing a table", () => {
             { op: "remove_source", rows_removed: 1, user_cleared: 1 },
         ]);
         expect(result.spec.rows[0].cells.notes).toEqual(spec.rows[0].cells.notes);
+    });
+
+    it("checks the original column even when both cells are empty", () => {
+        const spec = base();
+        const column = spec.columns.find((c) => c.id === "n")!;
+        delete spec.rows[0].cells.n;
+        const edit = { op: "clear" as const, row: spec.rows[0].id, column: "n", expectedCell: null, expectedColumn: { ...column } };
+        column.header = "Number";
+        expect(cellEditMutations(spec, edit).ok).toBe(true);
+        const replaced = applyEdit(spec, { remove_columns: ["n"], add_columns: [{ header: "N", type: "text", description: column.description }] },
+            { added: [], refreshed: new Map() }, NOW);
+        if (!replaced.ok) throw new Error(replaced.message);
+        expect(cellEditMutations(replaced.spec, edit).ok).toBe(false);
+        column.description = "What is the population?";
+        expect(cellEditMutations(spec, edit).ok).toBe(false);
     });
 
     it("refuses a write when the cell changed after the last render", () => {
