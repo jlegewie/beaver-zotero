@@ -79,7 +79,7 @@ export function TableColumnEditor({
 
     // The rows a fill of this column would then read: every row for a new
     // column or type, all but the user's own answers for a new question.
-    const prices = useFillPricing();
+    const prices = useFillPricing(!manual);
     const typeChanged = !!column && draft.column.type !== column.type;
     const fillRows = !column || typeChanged
         ? spec.rows.length

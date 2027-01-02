@@ -18,6 +18,10 @@ function plural(count: number, noun: string): string {
     return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
 }
 
+export function removedEntries(count = 0): string {
+    return count ? ` · Removed ${count.toLocaleString("en-US")} of your entries` : "";
+}
+
 function quoted(text: string): string {
     return `“${text}”`;
 }
@@ -85,7 +89,7 @@ export function tableChangeLines(changes: readonly TableChange[]): TableChangeLi
             case "remove_source":
                 lines.push({
                     tone: "remove",
-                    text: `Removed ${sourceLabel(change)}${change.rows_removed ? ` · ${plural(change.rows_removed, "row")}` : ""}`,
+                    text: `Removed ${sourceLabel(change)}${change.rows_removed ? ` · ${plural(change.rows_removed, "row")}` : ""}${removedEntries(change.user_cleared)}`,
                 });
                 break;
             case "refresh_source": {
@@ -98,7 +102,7 @@ export function tableChangeLines(changes: readonly TableChange[]): TableChangeLi
                 break;
             }
             case "remove_rows":
-                lines.push({ tone: "remove", text: `Removed ${plural(change.rows, "row")}` });
+                lines.push({ tone: "remove", text: `Removed ${plural(change.rows, "row")}${removedEntries(change.user_cleared)}` });
                 break;
         }
     }

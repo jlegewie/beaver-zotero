@@ -26,9 +26,10 @@ const PRICING_RETRY_MS = 5_000;
  * the session; null until known. A failed fetch is retried while the card is
  * open, so a card that could not price an edit recovers on its own.
  */
-export function useFillPricing(): TableFillPricing | null {
+export function useFillPricing(enabled = true): TableFillPricing | null {
     const [prices, setPrices] = React.useState<TableFillPricing | null>(null);
     React.useEffect(() => {
+        if (!enabled) return;
         let live = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const fetch = () => {
@@ -45,7 +46,7 @@ export function useFillPricing(): TableFillPricing | null {
             live = false;
             if (timer) clearTimeout(timer);
         };
-    }, []);
+    }, [enabled]);
     return prices;
 }
 

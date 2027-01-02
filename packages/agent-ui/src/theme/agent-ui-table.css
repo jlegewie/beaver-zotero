@@ -2735,6 +2735,33 @@
     z-index: 6;
 }
 
+.beaver-root .rt-editor-paper {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+}
+
+.beaver-root .rt-cell-editor-layer[data-detached] {
+    overflow: auto;
+    background: var(--material-background);
+    border-radius: 0.65rem;
+    box-shadow: 0 0 0 1px var(--color-border50), 0 0.75rem 2rem rgba(20, 24, 40, 0.18);
+}
+
+.beaver-root .rt-editor-away {
+    display: none;
+}
+
+.beaver-root .rt-cell-editor-layer[data-detached] .rt-editor-away {
+    display: block;
+    padding: 0.55rem 0.85rem 0;
+    color: var(--fill-secondary);
+    font-size: 0.85rem;
+}
+
 .beaver-root .rt-cell-editor {
     display: flex;
     flex-direction: column;
@@ -2782,6 +2809,13 @@
 .beaver-root .rt-cell-editor-answer {
     min-height: 5.5rem;
     resize: vertical;
+}
+
+.beaver-root .rt-editor-latest {
+    max-height: 6rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .beaver-root .rt-cell-editor-hint {

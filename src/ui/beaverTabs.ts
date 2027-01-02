@@ -266,6 +266,32 @@ export function unregisterBeaverTabKind(kind: string): void {
 // Tab-type hooks
 // ---------------------------------------------------------------------------
 
+function retainEdit(entry: BeaverTabEntry): boolean {
+    const editor = entry.pane.querySelector('[data-protected-edit]');
+    if (!editor) return false;
+    selectBeaverTab(entry.tabID);
+    const event = editor.ownerDocument.createEvent('Event');
+    event.initEvent('beaver-keep-edit', false, false);
+    editor.dispatchEvent(event);
+    return true;
+}
+
+/** A table that disappeared closes once its last draft or pending write is released. */
+export function closeAfterCellEdit(pane: HTMLElement | null, close: () => void): void {
+    const editor = pane?.querySelector('[data-protected-edit]');
+    const win = pane?.ownerDocument.defaultView;
+    if (!pane || !editor || !win) return close();
+    if (pane.hasAttribute('data-close-after-edit')) return;
+    pane.setAttribute('data-close-after-edit', '');
+    const observer = new win.MutationObserver(() => {
+        if (pane.querySelector('[data-protected-edit]')) return;
+        observer.disconnect();
+        if (pane.isConnected && !win.closed) close();
+    });
+    observer.observe(pane, { childList: true, subtree: true, attributeFilter: ['data-protected-edit'] });
+    editor.dispatchEvent(new win.Event('beaver-table-removed'));
+}
+
 function installTabHooks(win: Window): boolean {
     const hooks = tabsOf(win)?.tabHooks;
     if (!hooks) return false;
@@ -455,14 +481,15 @@ export function closeBeaverTab(tabID: string): void {
 export async function moveBeaverTabToNewWindow(tabID: string): Promise<void> {
     const entry = entries.get(tabID);
     const kind = entry && active ? kinds.get(entry.kind) : undefined;
-    if (!entry || !kind?.moveToNewWindow) return;
+    if (!entry || !kind?.moveToNewWindow || retainEdit(entry)) return;
     try {
         const outcome = await kind.moveToNewWindow(entry.ref);
         if ('error' in outcome) {
             if (!entry.win.closed) Zotero.alert(entry.win as any, 'Beaver', outcome.error);
             return;
         }
-        closeBeaverTab(tabID);
+        // Opening a window can take long enough to start another edit.
+        if (entries.get(tabID) === entry && !retainEdit(entry)) closeBeaverTab(tabID);
     } catch (error) {
         logger(`beaverTabs: move to a new window failed: ${String(error)}`, 1);
     }

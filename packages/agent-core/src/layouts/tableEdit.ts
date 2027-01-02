@@ -11,6 +11,7 @@
  */
 
 import {
+    cellValueText,
     IDENTIFIER_COLUMN_ID,
     isManualColumn,
     isUserWritableColumn,
@@ -453,7 +454,7 @@ export function applyEdit(
         }
         const result = step([{ op: "remove_rows", rows: [...new Set(operations.remove_rows)], removed_at: now }], "remove_rows");
         if (failed(result)) return result;
-        changes.push({ op: "remove_rows", rows: result[0].rows_removed ?? 0 });
+        changes.push({ op: "remove_rows", rows: result[0].rows_removed ?? 0, user_cleared: result[0].user_cleared ?? 0 });
     }
     for (const [index, id] of (operations.remove_columns ?? []).entries()) {
         const column = current.columns.find((c) => c.id === id);
@@ -470,7 +471,7 @@ export function applyEdit(
             return { ok: false, code: "unknown_source", message: `remove_sources[${index}]: source ${id} does not exist. Read the table again.` };
         const result = step([{ op: "remove_sources", sources: [id] }], `remove_sources[${index}]`);
         if (failed(result)) return result;
-        changes.push({ op: "remove_source", source: id, type: entry.type, ...sourceName(entry), rows_removed: result[0].rows_removed ?? 0 });
+        changes.push({ op: "remove_source", source: id, type: entry.type, ...sourceName(entry), rows_removed: result[0].rows_removed ?? 0, user_cleared: result[0].user_cleared ?? 0 });
     }
 
     // Column updates, then additions.
@@ -709,11 +710,24 @@ export function applyEdit(
  * writer.
  */
 export type TableCellEdit =
-    | { op: "answer"; row: string; column: string; value: CellValue; note?: string | null }
-    | { op: "not_reported"; row: string; column: string; note?: string | null }
-    | { op: "clear"; row: string; column: string }
-    | { op: "restore"; row: string; column: string }
-    | { op: "document"; row: string; document: string; expected: string[] };
+    | { op: "document"; row: string; document: string; expected: string[] }
+    | ({ row: string; column: string; expectedCell?: Cell | null } & (
+        | { op: "answer"; value: CellValue; note?: string | null }
+        | { op: "not_reported"; note?: string | null }
+        | { op: "clear" }
+        | { op: "restore" }
+    ));
+
+export const CELL_CHANGED = "This cell changed elsewhere. Check the latest entry before trying again.";
+
+/** The entry an edit can overwrite. Saving keeps the latest model evidence. */
+export function editableCellKey(cell?: Cell | null): string {
+    return JSON.stringify([
+        cell?.outcome, cell?.provenance, cell?.stale, cell?.value?.kind,
+        cell?.value?.kind === "text" ? cell.value.text : cellValueText(cell?.value),
+        cell?.provenance === "user" ? cell.reasoning : undefined,
+    ]);
+}
 
 /** The engine mutations for a cell edit, checked against the table as it stands. */
 export function cellEditMutations(
@@ -733,7 +747,9 @@ export function cellEditMutations(
     const column = spec.columns.find((candidate) => candidate.id === edit.column);
     if (!column) return { ok: false, code: "unknown_column", message: "This column is no longer in the table." };
     if (!isUserWritableColumn(column))
-        return { ok: false, code: "invalid_edit", message: `“${column.header}” is not a question column.` };
+        return { ok: false, code: "invalid_edit", message: `“${column.header}” is not editable.` };
+    if (edit.expectedCell !== undefined && editableCellKey(edit.expectedCell) !== editableCellKey(row.cells[column.id]))
+        return { ok: false, code: "invalid_edit", message: CELL_CHANGED };
     if (isManualColumn(column) && edit.op === "not_reported")
         return { ok: false, code: "invalid_edit", message: "Manual columns have no Not reported option." };
     if (edit.op === "restore" || (edit.op === "clear" && isManualColumn(column)))

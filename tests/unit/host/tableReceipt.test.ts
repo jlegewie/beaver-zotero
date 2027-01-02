@@ -148,6 +148,13 @@ describe('the table receipt', () => {
 });
 
 describe('editHeadline', () => {
+    it('reports the total lost entries even when the first change was unrelated', () => {
+        expect(editHeadline({ edits: [
+            { op: 'title', title: 'Studies' },
+            { op: 'remove_rows', rows: 1, user_cleared: 1 },
+            { op: 'remove_source', source: 's2', type: 'items', rows_removed: 1, user_cleared: 2 },
+        ] })).toContain('Removed 3 of your entries');
+    });
     it('words the first change and counts the rest', () => {
         expect(editHeadline({ edits: [{ op: 'remove_rows', rows: 2 }] })).toBe('Removed 2 rows');
         expect(

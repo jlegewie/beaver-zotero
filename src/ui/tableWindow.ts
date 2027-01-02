@@ -46,6 +46,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { TableSpec } from '@beaver/agent-core/layouts/table';
 import type { TableRef } from '../services/artifacts/tableItemIdentity';
 import { getPref, setPref } from '../utils/prefs';
+import { closeAfterCellEdit } from './beaverTabs';
 import { loadRendererBundle } from './rendererBundle';
 import type {
     RenderTableTab,
@@ -507,7 +508,8 @@ export function initTableWindows(open: TableWindowOpener): void {
                 if (event !== 'trash' && event !== 'delete') return;
                 const itemIDs = new Set(ids.map(Number));
                 for (const entry of [...entries.values()]) {
-                    if (itemIDs.has(entry.itemID) && isOpen(entry.win)) entry.win.close();
+                    if (itemIDs.has(entry.itemID) && isOpen(entry.win))
+                        closeAfterCellEdit(entry.container, () => entry.win.close());
                 }
             },
         },

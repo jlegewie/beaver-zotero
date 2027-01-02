@@ -402,7 +402,12 @@ export function ResearchGrid({
                     <div className="rt-columns-guide-sticky">{guide}</div>
                 </div>
             ) : null}
-            {cellEditor ? <CellEditorLayer rootRef={rootRef} {...cellEditor} /> : null}
+            {cellEditor ? <CellEditorLayer
+                rootRef={rootRef}
+                away={state.hiddenColumns.has(cellEditor.address.columnId) ? "Column hidden" :
+                    state.rows.some((row) => row.id === cellEditor.address.rowId) ? "Row off screen" : "Row outside this view"}
+                {...cellEditor}
+            /> : null}
             {onMoveColumn ? (
                 <>
                     <div ref={dropIndicatorRef} className="rt-drop-indicator" aria-hidden="true" />
@@ -421,49 +426,55 @@ export function ResearchGrid({
  */
 function CellEditorLayer({
     rootRef,
+    away,
     address,
     content,
     list,
 }: {
     rootRef: React.RefObject<HTMLDivElement>;
+    away: string;
     address: CellAddress;
     content: React.ReactNode;
     list: boolean;
 }): React.ReactElement | null {
-    const [place, setPlace] = useState<{ top: number; left: number; width: number } | null>(null);
-    // A windowed row scrolled into view is drawn a frame or two later.
-    const [attempt, setAttempt] = useState(0);
+    const layerRef = useRef<HTMLDivElement>(null);
+    // Measure after each grid commit, including sort, column changes and
+    // virtual row swaps. Never unmount the editor when the anchor disappears.
     useLayoutEffect(() => {
         const root = rootRef.current;
+        const layer = layerRef.current;
+        const scroll = root?.parentElement;
+        if (!root || !layer || !scroll) return;
         const id = cellIdFor(address.rowId, address.columnId).replace(/["\\]/g, "\\$&");
-        const cell = root?.querySelector<HTMLElement>(`[id="${id}"]`);
-        if (!root || !cell) {
-            setPlace(null);
-            if (!root || attempt >= 5) return;
-            const frame = root.ownerDocument.defaultView?.requestAnimationFrame(() => setAttempt((n) => n + 1));
-            return () => {
-                if (frame != null) root.ownerDocument.defaultView?.cancelAnimationFrame(frame);
-            };
-        }
-        const rootBox = root.getBoundingClientRect();
-        const box = cell.getBoundingClientRect();
-        // A new column is often at the right edge. Keep Save in view
-        // even when the editor needs more room than the cell.
-        const viewport = root.parentElement!.getBoundingClientRect();
-        const width = Math.min(viewport.width, list ? 240 : Math.max(320, box.width));
-        const left = Math.max(viewport.left, Math.min(box.left, viewport.right - width));
-        setPlace({
-            top: box.top - rootBox.top + (list ? Math.min(box.height, 40) : 0),
-            left: left - rootBox.left,
-            width,
-        });
-    }, [rootRef, address.rowId, address.columnId, list, attempt]);
-    if (!place) return null;
+        const cell = root.querySelector<HTMLElement>(`[id="${id}"]`);
+        const place = () => {
+            const grid = root.getBoundingClientRect();
+            const viewport = scroll.getBoundingClientRect();
+            const box = cell?.getBoundingClientRect();
+            const width = Math.min(viewport.width, list ? 240 : Math.max(320, box?.width ?? 0));
+            const left = box ? Math.max(viewport.left, Math.min(box.left, viewport.right - width))
+                : viewport.left + (viewport.width - width) / 2;
+            const top = box ? box.top + (list ? Math.min(box.height, 40) : 0) : viewport.top + 48;
+            layer.style.width = `${width}px`;
+            layer.style.left = `${left - grid.left}px`;
+            layer.style.top = `${top - grid.top}px`;
+            layer.toggleAttribute("data-detached", !cell);
+            layer.style.maxHeight = box ? "" : `${Math.max(0, scroll.clientHeight - 56)}px`;
+        };
+        place();
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+        observer?.observe(root);
+        observer?.observe(scroll);
+        if (cell) observer?.observe(cell);
+        if (!cell) scroll.addEventListener("scroll", place);
+        return () => {
+            observer?.disconnect();
+            scroll.removeEventListener("scroll", place);
+        };
+    });
     return (
-        <div
-            className={`rt-cell-editor-layer${list ? " rt-cell-editor-layer-list" : ""}`}
-            style={{ top: place.top, left: place.left, width: place.width }}
-        >
+        <div ref={layerRef} className={`rt-cell-editor-layer${list ? " rt-cell-editor-layer-list" : ""}`}>
+            <div className="rt-editor-away">{away}</div>
             {content}
         </div>
     );
@@ -1067,13 +1078,13 @@ function QuestionCell({
                 footer={
                     onEdit || copyText ? (
                         <div className="rt-peek-footer">
-                            {copyText ? <CopyAction text={copyText} onCopy={onCopy!} /> : null}
+                            {copyText ? <CopyAction manual={isManualColumn(column)} text={copyText} onCopy={onCopy!} /> : null}
                             {onEdit ? (
                                 <button
                                     type="button"
                                     className="rt-peek-action"
                                     aria-label={`Edit ${column.header}`}
-                                    title={editDisabledReason ?? "Edit answer"}
+                                    title={editDisabledReason ?? (isManualColumn(column) ? "Edit entry" : "Edit answer")}
                                     disabled={!!editDisabledReason}
                                     onClick={(event) => {
                                         event.stopPropagation();
@@ -1144,7 +1155,7 @@ function answerText(cell: Cell | undefined): string {
 const COPIED_MS = 1400;
 
 /** The Copy in a cell's expansion: an icon, a tick for a moment once it copied. */
-function CopyAction({ text, onCopy }: { text: string; onCopy(text: string): void }): React.ReactElement {
+function CopyAction({ text, onCopy, manual }: { manual: boolean; text: string; onCopy(text: string): void }): React.ReactElement {
     const [copied, setCopied] = useState(false);
     const timer = useRef<ReturnType<typeof setTimeout>>();
     useEffect(() => () => clearTimeout(timer.current), []);
@@ -1152,8 +1163,8 @@ function CopyAction({ text, onCopy }: { text: string; onCopy(text: string): void
         <button
             type="button"
             className="rt-peek-action rt-peek-copy"
-            aria-label={copied ? "Copied" : "Copy answer"}
-            title={copied ? "Copied" : "Copy answer"}
+            aria-label={copied ? "Copied" : manual ? "Copy entry" : "Copy answer"}
+            title={copied ? "Copied" : manual ? "Copy entry" : "Copy answer"}
             onClick={(event) => {
                 // The expansion stays open; its click would open the cell.
                 event.stopPropagation();

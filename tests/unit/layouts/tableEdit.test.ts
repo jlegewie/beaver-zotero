@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import contract from "../../fixtures/artifacts/provider-contract.json";
-import { applyEdit, buildTable, previewFacts, type ResolvedSource } from "@beaver/agent-core/layouts/tableEdit";
+import { applyEdit, cellEditMutations, buildTable, previewFacts, type ResolvedSource } from "@beaver/agent-core/layouts/tableEdit";
 import type { Row, TableSpec } from "@beaver/agent-core/layouts/table";
 
 type Case = { name: string; before?: TableSpec; request: any; response: any };
@@ -119,6 +119,36 @@ describe("editing a table", () => {
             row.cells.n = { outcome: "answered", provenance: "model", value: { kind: "text", text: "1" }, ...(row.documents ? { documents: row.documents } : {}) };
         return spec;
     };
+    it("counts entries once across removals, skipping papers with a surviving source", () => {
+        const spec = base();
+        spec.columns.push({ id: "notes", header: "Notes", role: "manual", type: "text" });
+        for (const row of spec.rows)
+            row.cells.notes = { outcome: "answered", provenance: "user", value: { kind: "text", text: "Check" } };
+        spec.rows[0].origin!.push(...spec.rows[1].origin!);
+        const result = applyEdit(spec, { remove_rows: ["r-BBBBBBBB", "r-BBBBBBBB"], remove_sources: ["s2"] }, { added: [], refreshed: new Map() }, NOW);
+        if (!result.ok) throw new Error(result.message);
+        expect(result.changes).toMatchObject([
+            { op: "remove_rows", rows: 1, user_cleared: 1 },
+            { op: "remove_source", rows_removed: 1, user_cleared: 1 },
+        ]);
+        expect(result.spec.rows[0].cells.notes).toEqual(spec.rows[0].cells.notes);
+    });
+
+    it("refuses a write when the cell changed after the last render", () => {
+        const spec = base();
+        const edit = { op: "clear" as const, row: spec.rows[0].id, column: "n", expectedCell: spec.rows[0].cells.n };
+        expect(cellEditMutations(spec, edit).ok).toBe(true);
+        spec.rows[0].cells.n = { ...edit.expectedCell, reasoning: "Updated explanation", evidence: [] };
+        expect(cellEditMutations(spec, edit).ok).toBe(true);
+        const user = { ...edit.expectedCell, provenance: "user" as const, reasoning: "My note" };
+        spec.rows[0].cells.n = user;
+        expect(cellEditMutations(spec, edit).ok).toBe(false);
+        expect(cellEditMutations(spec, { ...edit, expectedCell: { ...user, reasoning: "Other note" } }).ok).toBe(false);
+        expect(cellEditMutations(spec, { ...edit, expectedCell: null }).ok).toBe(false);
+        delete spec.rows[0].cells.n;
+        expect(cellEditMutations(spec, edit).ok).toBe(false);
+    });
+
     it("adds papers to the items entry, restores a removed paper and merges a known one", () => {
         const removed = applyEdit(base(), { remove_rows: ["r-BBBBBBBB"] }, { added: [], refreshed: new Map() }, NOW);
         if (!removed.ok) throw new Error(removed.message);
@@ -146,7 +176,7 @@ describe("editing a table", () => {
         );
         if (!result.ok) throw new Error(result.message);
         expect(result.changes).toEqual([
-            { op: "remove_rows", rows: 2 },
+            { op: "remove_rows", rows: 2, user_cleared: 0 },
             { op: "add_source", source: "s3", type: "library", kind: "collection", name: "Labor", library_ref: "u", rows_added: 1, rows_restored: 0, removed_skipped: 2, duplicates: 0, rejected: [] },
         ]);
         expect(result.spec.rows.map((row) => row.id)).toEqual(["r-AAAAAAAA", "r-DDDDDDDD"]);

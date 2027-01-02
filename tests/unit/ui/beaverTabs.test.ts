@@ -17,6 +17,7 @@ import {
     addBeaverTab,
     beaverTabType,
     cleanupBeaverTabs,
+    closeAfterCellEdit,
     closeBeaverTabsForWindow,
     dropBeaverTabsFromSession,
     findBeaverTab,
@@ -100,6 +101,52 @@ afterEach(() => {
 });
 
 describe('Beaver tab kinds', () => {
+    it('waits for a protected editor to release a deleted table, then closes once', async () => {
+        const pane = document.createElement('div');
+        document.body.appendChild(pane);
+        const editor = document.createElement('div');
+        editor.dataset.protectedEdit = 'true';
+        pane.appendChild(editor);
+        const removed = vi.fn();
+        editor.addEventListener('beaver-table-removed', removed);
+        const close = vi.fn();
+        closeAfterCellEdit(pane, close);
+        closeAfterCellEdit(pane, close);
+        expect(removed).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        editor.remove();
+        await Promise.resolve();
+        expect(close).toHaveBeenCalledOnce();
+        pane.remove();
+    });
+
+    it('guards moves but leaves single and bulk tab closes to Zotero', async () => {
+        const win = windows[0];
+        const close = win.Zotero_Tabs.close;
+        notes.moveToNewWindow = vi.fn(async () => ({ ok: true as const }));
+        await notes.open({ id: 'N1' }, { window: win });
+        const [tab] = listBeaverTabs();
+        const field = tab.pane.ownerDocument.createElement('textarea');
+        field.dataset.protectedEdit = 'true';
+        const kept = vi.fn();
+        field.addEventListener('beaver-keep-edit', kept);
+        tab.pane.appendChild(field);
+        await win.Zotero_Tabs.tabHooks.moveToNewWindow.beaver({ id: tab.tabID });
+        expect(notes.moveToNewWindow).not.toHaveBeenCalled();
+        expect(kept).toHaveBeenCalledOnce();
+        field.remove();
+        const moving = win.Zotero_Tabs.tabHooks.moveToNewWindow.beaver({ id: tab.tabID });
+        tab.pane.appendChild(field);
+        await moving;
+        expect(notes.moveToNewWindow).toHaveBeenCalledOnce();
+        expect(kept).toHaveBeenCalledTimes(2);
+        expect(released).toEqual([]);
+        await notes.open({ id: 'N2' }, { window: win });
+        expect(win.Zotero_Tabs.close).toBe(close);
+        win.Zotero_Tabs.close(listBeaverTabs().map((entry) => entry.tabID));
+        expect(released).toEqual(['note:N1', 'note:N2']);
+    });
+
     it('types every kind as beaver-<kind>, which Zotero reads as the content type beaver', () => {
         expect(beaverTabType('note')).toBe('beaver-note');
         expect(isBeaverTabType('beaver-note')).toBe(true);

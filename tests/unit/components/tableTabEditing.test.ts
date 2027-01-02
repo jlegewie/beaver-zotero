@@ -463,10 +463,13 @@ describe('the column editor', () => {
         const table = spec();
         table.columns[2].role = 'manual';
         table.rows[1].cells.notes = answer('Keep', 'user');
+        const pricing = vi.fn();
+        (Zotero as any).Beaver = { tableFills: { pricing } };
         rerender({ table });
         await openColumnMenu('Notes');
         await click(menuItem('Edit column…'));
         expect($('.rt-dialog-title .rt-badge-manual')?.textContent).toBe('Manual');
+        expect(pricing).not.toHaveBeenCalled();
         expect($('input[name="column-fill"]')).toBeNull();
         type($<HTMLTextAreaElement>('textarea[aria-label="Column description"]')!, 'My notes');
         expect($('.rt-existing-answers')).toBeNull();
@@ -618,10 +621,26 @@ describe('cell edits', () => {
         await click(cellAt('r2', 'notes'));
         expect($('.rt-inspector-link')).toBeNull();
         await click($('.rt-inspector-edit'));
-        await click(menuItem('Clear cell'));
-        expect(commands.editCells).toHaveBeenLastCalledWith(ref, [{ op: 'clear', row: 'r2', column: 'notes' }], expect.objectContaining({ seal: true }));
+        await click(menuItem('Clear entry'));
+        expect(commands.editCells).toHaveBeenLastCalledWith(ref, [{ op: 'clear', row: 'r2', column: 'notes', expectedCell: table.rows[1].cells.notes }], expect.objectContaining({ seal: true }));
         await click($('.rt-toast-action'));
         expect(commands.undo).toHaveBeenCalledWith(ref, { version: 6, sha256: 'hash-6' });
+    });
+
+    it('retires the clear undo when a subsequent cell edit commits', async () => {
+        commands.editCells.mockResolvedValue(written);
+        const table = spec();
+        table.columns[2].role = 'manual';
+        table.rows[1].cells.notes = answer('Check appendix', 'user');
+        mount({ table });
+        await click(cellAt('r2', 'notes'));
+        await click($('.rt-inspector-edit'));
+        await click(menuItem('Clear entry'));
+        expect($('.rt-toast-action')).not.toBeNull();
+        await click(cellAt('r1', 'notes'));
+        type($<HTMLTextAreaElement>('.rt-cell-editor textarea')!, 'New entry');
+        await click(menuItem('Save'));
+        expect($('.rt-toast')).toBeNull();
     });
 
     it("writes the user's answer in the tab session, with no toast", async () => {
@@ -632,7 +651,7 @@ describe('cell edits', () => {
         await click(Array.from(container!.querySelectorAll('.rt-cell-editor button')).find((b) => b.textContent === 'Save'));
         expect(commands.editCells).toHaveBeenCalledWith(
             ref,
-            [{ op: 'answer', row: 'r1', column: 'effect', value: { kind: 'text', text: 'Enrollment rose 3.4 points.' }, note: undefined }],
+            [{ op: 'answer', row: 'r1', column: 'effect', expectedCell: spec().rows[0].cells.effect, value: { kind: 'text', text: 'Enrollment rose 3.4 points.' }, note: undefined }],
             { session: expect.any(String), change: 'Edited a cell in “Effect”' },
         );
         expect($('.rt-cell-editor')).toBeNull();
@@ -644,7 +663,7 @@ describe('cell edits', () => {
         mount();
         await click(cellAt('r2', 'effect'));
         await click(Array.from(container!.querySelectorAll('.rt-inspector-link')).find((b) => b.textContent === 'Reset'));
-        expect(commands.editCells).toHaveBeenCalledWith(ref, [{ op: 'restore', row: 'r2', column: 'effect' }], expect.objectContaining({ session: expect.any(String) }));
+        expect(commands.editCells).toHaveBeenCalledWith(ref, [{ op: 'restore', row: 'r2', column: 'effect', expectedCell: spec().rows[1].cells.effect }], expect.objectContaining({ session: expect.any(String) }));
         expect(container!.textContent).toContain('This row is no longer in the table.');
     });
 

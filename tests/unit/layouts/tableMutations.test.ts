@@ -553,7 +553,7 @@ describe("applyMutations", () => {
         expect(byRow.ok).toBe(true);
         const wide: TableSpec = { id: "t", columns: questions(20), rows: rows(250) };
         const grown = applyMutations(wide, [{ op: "add_rows", rows: [{ id: "r250", cells: {} }] }]);
-        expect(grown.ok ? null : grown.error.message).toMatch(/251 rows × 20 question columns = 5020 question cells/);
+        expect(grown.ok ? null : grown.error.message).toMatch(/251 rows × 20 manual and question columns = 5020 cells/);
         // A table already over the cap (written under older limits) may still shrink.
         const over: TableSpec = { id: "t", columns: questions(20), rows: rows(300) };
         expect(applyMutations(over, [{ op: "remove_rows", rows: ["r0"] }]).ok).toBe(true);
@@ -609,12 +609,12 @@ describe("addColumnBlockedReason", () => {
 
     it("names the column limit once the table has 20 question columns, not counting system columns", () => {
         expect(addColumnBlockedReason(sized(20, 1))).toBe(
-            "A table holds at most 20 question columns. Remove a column to add another.",
+            "A table holds at most 20 manual and question columns combined. Remove a column to add another.",
         );
     });
 
     it("names the question-cell limit another column would cross", () => {
-        expect(addColumnBlockedReason(sized(10, 500))).toContain("more than 5000 question cells");
+        expect(addColumnBlockedReason(sized(10, 500))).toContain("more than 5000 cells");
     });
 
     it("agrees with the write: a column the check allows is not refused as too large", () => {

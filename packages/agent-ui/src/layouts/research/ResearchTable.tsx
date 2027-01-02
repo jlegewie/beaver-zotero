@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isColumnSortable, isFillableColumn, isManualColumn, isUserWritableColumn, toPlainText, type Column, type Row, type TableSort, type TableSpec } from "@beaver/agent-core/layouts/table";
+import { paperText } from "./PaperCell";
+import { cellIdFor, isColumnSortable, isFillableColumn, isManualColumn, isUserWritableColumn, toPlainText, type Column, type Row, type TableSort, type TableSpec } from "@beaver/agent-core/layouts/table";
 import { cellsToFill } from "@beaver/agent-core/layouts/tableFill";
 import { addColumnBlockedReason } from "@beaver/agent-core/layouts/tableMutations";
 import type { TableFillCells } from "@beaver/agent-core/protocol/tableFillProtocol";
@@ -281,7 +282,7 @@ const NO_ROWS: ReadonlySet<string> = new Set();
 const ADDED_HIGHLIGHT_MS = 2000;
 
 /** The cell being edited, and where its editor is: over the grid cell or in the inspector. */
-type EditingCell = CellAddress & { surface: "grid" | "inspector" };
+type EditingCell = CellAddress & { surface: "grid" | "inspector"; row: Row; column: Column };
 
 /** The side panel: a selected cell (a question, or the Paper cell) or the version history. */
 type Panel = { kind: "cell"; address: CellAddress } | { kind: "history" };
@@ -333,7 +334,7 @@ function toolbarGroups(toolbar: HTMLElement): HTMLElement[] {
  * every edit control is a slot the host fills when it can make the edit.
  */
 export function ResearchTable({
-    table,
+    table: spec,
     renderText = renderPlainText,
     documents,
     updates,
@@ -362,6 +363,10 @@ export function ResearchTable({
     handleRef,
     className,
 }: ResearchTableProps): React.ReactElement {
+    // A past fill failure is irrelevant once there are no questions left.
+    const table = useMemo(() => spec.columns.some(isFillableColumn) ? spec : {
+        ...spec, rows: spec.rows.map((row) => row.failure ? { ...row, failure: undefined } : row),
+    }, [spec]);
     const columns = useMemo(() => researchColumns(table), [table]);
     const fill = table.columns.some(isFillableColumn) ? fillActions : undefined;
     // The paper and the year are system columns, which the shared view state
@@ -433,8 +438,16 @@ export function ResearchTable({
     // The inspector follows its cell: closed when the row or column is gone.
     // The Paper cell opens the row's paper view.
     const selected = panel?.kind === "cell" ? panel.address : null;
-    const selectedRow = selected ? table.rows.find((row) => row.id === selected.rowId) : undefined;
-    const selectedColumn = selected
+    // Keep the original editor mounted if another writer removes its target
+    // or changes its type. A protected draft remains available to copy.
+    const liveRow = editingCell && table.rows.find((row) => row.id === editingCell.rowId);
+    const liveColumn = editingCell && columns.questions.find((column) => column.id === editingCell.columnId);
+    const editingRow = liveRow ?? editingCell?.row;
+    const compatible = liveColumn && liveColumn.type === editingCell?.column.type && liveColumn.role === editingCell.column.role;
+    const editingColumn = compatible ? liveColumn : editingCell?.column;
+    const editingInInspector = editingCell?.surface === "inspector";
+    const selectedRow = editingInInspector ? editingRow : selected ? table.rows.find((row) => row.id === selected.rowId) : undefined;
+    const selectedColumn = editingInInspector ? editingColumn : selected
         ? columns.questions.find((column) => column.id === selected.columnId)
         : undefined;
     const selectedPaper = !!selected && !!columns.paper && selected.columnId === columns.paper.id;
@@ -488,65 +501,68 @@ export function ResearchTable({
         if (covered > 0) scroller.scrollLeft -= covered;
     }, [selected?.rowId, selected?.columnId]);
 
-    // One cell editor at a time: floated over its grid cell, or in the
-    // inspector in place of the answer. It follows its cell the same way, and
-    // closes when editing ends; in the inspector, also when the inspector
-    // shows another cell or closes.
-    const editingRow = editingCell ? table.rows.find((row) => row.id === editingCell.rowId) : undefined;
-    const editingColumn = editingCell ? columns.questions.find((column) => column.id === editingCell.columnId) : undefined;
-    const editingInInspector = editingCell?.surface === "inspector";
-    const inspectorShowsEditingCell =
-        selected?.rowId === editingCell?.rowId && selected?.columnId === editingCell?.columnId;
-    useEffect(() => {
-        if (
-            editingCell &&
-            (!editingRow ||
-                !editingColumn ||
-                !cellEditing ||
-                (editingInInspector && !inspectorShowsEditingCell))
-        )
-            setEditingCell(null);
-    }, [editingCell, editingRow, editingColumn, cellEditing, editingInInspector, inspectorShowsEditingCell]);
+    const currentEdit = useRef(editingCell);
+    currentEdit.current = editingCell;
     const openEditor = useCallback((address: CellAddress, surface: EditingCell["surface"] = "grid") => {
-        const same = editingCell?.surface === surface && editingCell.rowId === address.rowId && editingCell.columnId === address.columnId;
+        const current = currentEdit.current;
+        const same = current?.surface === surface && current.rowId === address.rowId && current.columnId === address.columnId;
         if (retainEditorFocus.current?.(same)) return;
-        setEditingCell({ ...address, surface });
+        const row = table.rows.find((item) => item.id === address.rowId);
+        const column = columns.questions.find((item) => item.id === address.columnId);
+        if (row && column) setEditingCell({ ...address, surface, row, column });
         activityRef.current?.();
-    }, [editingCell]);
+    }, [table.rows, columns.questions]);
+    const finishEdit = (restoreFocus = true) => {
+        if (!editingCell || currentEdit.current !== editingCell) return;
+        setEditingCell(null);
+        if (!restoreFocus) return;
+        const root = copyScopeRef.current;
+        const target = editingInInspector ? ".rt-inspector-edit" :
+            `[id="${cellIdFor(editingCell.rowId, editingCell.columnId).replace(/["\\]/g, "\\$&")}"]`;
+        root?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+            const doc = root.ownerDocument;
+            if (!currentEdit.current && (!doc.activeElement || doc.activeElement === doc.body || doc.activeElement === doc.documentElement))
+                root.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+        });
+    };
+    const unavailable = !liveRow ? "This row was removed." : !liveColumn ? "This column was removed." :
+        !compatible ? "The column type changed." : !cellEditing ? "Editing is unavailable." : null;
     const cellEditor =
-        editingCell && editingRow && editingColumn && cellEditing ? (
+        editingCell && editingRow && editingColumn ? (
             <CellEditor
                 key={`${editingCell.surface}/${editingCell.rowId}/${editingCell.columnId}`}
                 inline={editingInInspector}
                 retainFocus={retainEditorFocus}
-                disabledReason={cellEditing.disabledReason}
+                onCopy={onCopy}
+                paper={paperText(editingRow, columns.paper?.id).title}
+                disabledReason={unavailable ? `${unavailable} Copy your draft before cancelling.` : cellEditing?.disabledReason}
                 column={editingColumn}
                 cell={editingRow.cells[editingColumn.id]}
-                onCancel={() => setEditingCell(null)}
+                onCancel={finishEdit}
                 onSave={async (input) => {
+                    if (!cellEditing || unavailable) return unavailable;
                     const refused = await cellEditing.onEdit(editingRow, editingColumn, input);
-                    if (!refused) setEditingCell((current) => (current === editingCell ? null : current));
+                    if (!refused) finishEdit();
                     return refused;
                 }}
             />
         ) : null;
     // Scrolled to a frame after the editor opens, once the view with the row
     // in it (and a windowed grid's spacers) has rendered.
-    const viewRows = useRef(state.rows);
-    viewRows.current = state.rows;
+    const editIndex = editingCell?.surface === "grid" && !state.hiddenColumns.has(editingCell.columnId)
+        ? state.rows.findIndex((row) => row.id === editingCell.rowId) : -1;
     useEffect(() => {
         const scroller = scrollRef.current;
         const win = scroller?.ownerDocument.defaultView;
-        if (!editingCell || editingCell.surface !== "grid" || !scroller || !win) return;
+        if (!editingCell || editIndex < 0 || !scroller || !win) return;
         const frame = win.requestAnimationFrame(() => {
-            const index = viewRows.current.findIndex((row) => row.id === editingCell.rowId);
-            scrollRowIntoView(scroller, editingCell.rowId, index >= 0 ? index : undefined);
+            scrollRowIntoView(scroller, editingCell.rowId, editIndex);
             // The editor can extend below the last row.
-            scroller.querySelector<HTMLElement>(".rt-cell-editor-layer")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            scroller.querySelector<HTMLElement>(".rt-cell-editor-layer:not([data-detached])")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
         });
         return () => win.cancelAnimationFrame(frame);
-        // Only when the editor opens on a cell, not on every view change.
-    }, [editingCell]);
+        // Follow a reordering, while leaving deliberate scrolling alone.
+    }, [editingCell, editIndex]);
     // What Fill this column would fill, by column: its pending cells.
     const fillable = useMemo(() => {
         const counts = new Map<string, number>();
@@ -837,18 +853,17 @@ export function ResearchTable({
               if (!isUserWritableColumn(column)) return {};
               const disabled = !!cellEditing.disabledReason;
               const title = cellEditing.disabledReason;
+              const editLabel = isManualColumn(column) ? "Edit entry" : "Edit answer";
               const cell = row.cells[column.id];
               const mine = cell?.provenance === "user";
-              if (editingCell?.surface === "inspector" && editingCell.rowId === row.id && editingCell.columnId === column.id && cellEditor)
-                  return { editor: cellEditor };
               return {
                   edit: (
                       <button
                           type="button"
                           className="rt-icon-button rt-inspector-edit"
-                          aria-label="Edit answer"
+                          aria-label={editLabel}
                           disabled={disabled}
-                          title={title ?? "Edit answer"}
+                          title={title ?? editLabel}
                           onClick={() => openEditor({ rowId: row.id, columnId: column.id }, "inspector")}
                       >
                           <Icon icon={EditIcon} size={13} />
@@ -1324,7 +1339,7 @@ export function ResearchTable({
                                 onClose={() => setPanel(null)}
                                 renderText={renderText}
                                 documents={documents}
-                                cellActions={cellActions}
+                                cellActions={editingInInspector ? () => ({ editor: cellEditor }) : cellActions}
                                 documentAction={documentAction}
                             />
                         ) : panel?.kind === "history" && renderVersionHistory ? (

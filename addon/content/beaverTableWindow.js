@@ -24,7 +24,20 @@ function registerCommands() {
         const command = event.target.getAttribute("data-table-command");
         if (command) Zotero.Beaver?.hooks.onTableWindowCommand(window, command);
     });
-    onCommand("cmd_close", () => window.close());
+    const keepEdit = () => {
+        const editor = document.querySelector("[data-protected-edit]");
+        if (!editor) return false;
+        editor.dispatchEvent(new Event("beaver-keep-edit"));
+        return true;
+    };
+    const guardClose = (event) => {
+        if (keepEdit()) event.preventDefault();
+    };
+    window.addEventListener("close", guardClose);
+    window.addEventListener("DOMWindowClose", guardClose);
+    onCommand("cmd_close", () => {
+        if (!keepEdit()) window.close();
+    });
     onCommand("minimizeWindow", () => window.minimize());
     // zoomWindow() comes from macWindowMenu.js, loaded above on macOS only.
     onCommand("zoomWindow", () => {

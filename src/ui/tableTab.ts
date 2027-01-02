@@ -41,6 +41,7 @@ import { setTableReaderRedirect } from '../services/artifacts/view/readerTableVi
 import {
     addBeaverTab,
     beaverTabWindow,
+    closeAfterCellEdit,
     closeBeaverTab,
     moveBeaverTabToNewWindow,
     findBeaverTab,
@@ -305,7 +306,7 @@ async function onTabAdded(tabID: string, extra: { type?: string; itemID?: number
 function closeTableTabsForItems(ids: Array<string | number>): void {
     const itemIDs = new Set(ids.map(Number));
     for (const entry of [...entries.values()]) {
-        if (itemIDs.has(entry.itemID)) closeBeaverTab(entry.tabID);
+        if (itemIDs.has(entry.itemID)) closeAfterCellEdit(entry.pane, () => closeBeaverTab(entry.tabID));
     }
 }
 
