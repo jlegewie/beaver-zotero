@@ -24,6 +24,7 @@ describe("PDF extraction presets", () => {
             marginTextRows: false,
             itemPasses: [],
             itemTypeModel: "m3",
+            noticeRule: false,
             idScheme: "document",
             regions: false,
             pageNumberRuns: false,
@@ -52,6 +53,7 @@ describe("PDF extraction presets", () => {
             marginTextRows: true,
             itemPasses: ["itemTypes", "references"],
             itemTypeModel: "m3",
+            noticeRule: false,
             idScheme: "page",
             regions: true,
             pageNumberRuns: true,
@@ -67,7 +69,7 @@ describe("PDF extraction presets", () => {
         });
     });
 
-    it("isolates margin rows, ends display headings before the text and runs the item-type model trained on them in schema 6 and otherwise extracts like schema 5", () => {
+    it("isolates margin rows, ends display headings before the text and runs the item-type model trained on them with the notice rule in schema 6 and otherwise extracts like schema 5", () => {
         expect(pdfExtractionPreset("6")).toEqual({
             ...pdfExtractionPreset("5"),
             schemaVersion: "6",
@@ -75,6 +77,7 @@ describe("PDF extraction presets", () => {
             displayHeadings: true,
             itemPasses: ["itemTypes", "isolatedRows", "references"],
             itemTypeModel: "m6",
+            noticeRule: true,
         });
     });
 

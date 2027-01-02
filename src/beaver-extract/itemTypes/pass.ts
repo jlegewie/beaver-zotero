@@ -5,6 +5,7 @@
  * notes `footnote`, figure and table captions `caption`, reference-list
  * entries `reference`, page furniture the margin filter let through `margin`
  * (internal, like the margin filter's items), and everything else `text`.
+ * With `noticeRule`, notices printed once become `margin` too (`notices.ts`).
  *
  * It runs first in step 3. The model decides which items are references;
  * the reference pass that follows (`references/pass.ts`) only splits and
@@ -19,6 +20,7 @@ import { isNonEntryLabel } from "../references/entries";
 import { PAGE_NUMBER_RE, usesMarginEvidence } from "./features";
 import { buildTypedDocument } from "./input";
 import { argmax, classifyItemTypes, type ItemTypeClass, type ItemTypeModel } from "./model";
+import { noticeRows, type NoticeRow } from "./notices";
 import { CURRENT_PDF_EXTRACTION_PRESET } from "../schema/presets";
 
 export const ITEM_TYPE_PASS = "itemTypes";
@@ -59,6 +61,25 @@ function textWithLeadMarkerApart(item: DraftItem): string {
 /** A lead run set below this share of its line's size is a superscript marker. */
 const SUPERSCRIPT_LEAD_RATIO = 0.85;
 
+/** Rows above / below these shares of the page height are at its top / bottom, not at its side. */
+const TOP_BAND = 0.14;
+const BOTTOM_BAND = 0.86;
+/** Rows within this share of the page width from its left or right edge are in the side margin. */
+const SIDE_SHARE = 0.1;
+
+/** An item as the notice rule reads it (`notices.ts`). */
+function noticeRow(item: DraftItem, itemClass: ItemTypeClass, page: { width: number; height: number }): NoticeRow {
+    const box = [item.bbox.l / page.width, item.bbox.t / page.height, item.bbox.r / page.width, item.bbox.b / page.height] as const;
+    const beside = item.isolated?.side === "left" || item.isolated?.side === "right";
+    const inside = box[3] > TOP_BAND && box[1] < BOTTOM_BAND;
+    return {
+        text: item.text,
+        box,
+        side: beside || (inside && (box[2] <= SIDE_SHARE || box[0] >= 1 - SIDE_SHARE)),
+        open: itemClass === "text" || itemClass === "footnote",
+    };
+}
+
 /**
  * Receives each page's items as the model read them, before they are
  * relabeled, with the class probabilities of each (`classes` order). For
@@ -71,10 +92,12 @@ export interface ItemTypeObserver {
 export interface ItemTypePassOptions {
     /** The preset's model (`ITEM_TYPE_MODELS`). */
     model: ItemTypeModel;
+    /** Also remove notices printed once (`PdfExtractionPreset.noticeRule`). */
+    noticeRule: boolean;
     observer?: ItemTypeObserver;
 }
 
-export function itemTypePass({ model, observer }: ItemTypePassOptions): ItemPass {
+export function itemTypePass({ model, noticeRule, observer }: ItemTypePassOptions): ItemPass {
     return {
         name: ITEM_TYPE_PASS,
         run(doc, ctx) {
@@ -86,8 +109,11 @@ export function itemTypePass({ model, observer }: ItemTypePassOptions): ItemPass
             // Copies: `items export` keeps the step-2 items as its units.
             const noteMarkers = ctx.paragraphSettings?.noteMarkers ?? CURRENT_PDF_EXTRACTION_PRESET.noteMarkers;
             doc.pages.forEach((page, k) => {
+                const classes = page.items.map((item, i) => passClass(model, probs[k][i], item.text));
+                const notices = noticeRule ? noticeRows(page.items.map((item, i) => noticeRow(item, classes[i], page))) : undefined;
                 page.items = page.items.map((item, i) => {
-                    const kind = model.publicKind[passClass(model, probs[k][i], item.text)];
+                    if (notices?.has(i)) return { ...item, kind: "margin" };
+                    const kind = model.publicKind[classes[i]];
                     // Keep a lone vertical body line, but respect page numbers and
                     // labels repeated in the margins of other pages.
                     if (kind === "margin" && page.items.length === 1 && item.lines.length === 1

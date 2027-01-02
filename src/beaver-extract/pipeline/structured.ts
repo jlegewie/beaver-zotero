@@ -80,7 +80,7 @@ import { pageLabelsToStringKeys, projectColumnRect, replaceControlCharsInResult 
 
 /** Item pass factories, by the name presets list them under. */
 const ITEM_PASSES: Record<ItemPassName, (preset: PdfExtractionPreset, observers: ItemPassObservers) => ItemPass> = {
-    itemTypes: (preset, { itemTypes }) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], observer: itemTypes }),
+    itemTypes: (preset, { itemTypes }) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], noticeRule: preset.noticeRule, observer: itemTypes }),
     isolatedRows: () => isolatedRowsPass(),
     references: () => referencePass(),
 };

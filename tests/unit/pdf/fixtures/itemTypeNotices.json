@@ -1,0 +1,1053 @@
+[
+ {
+  "name": "copyright line of an article",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "0123-4567/© 2019 Example Press Ltd. All rights reserved.",
+    "box": [
+     0.12,
+     0.93,
+     0.88,
+     0.945
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "DOI alone",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "https://doi.org/10.1000/example.2019.01.002",
+    "box": [
+     0.12,
+     0.91,
+     0.88,
+     0.925
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "DOI with zero-width spaces",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "DOI: 10.1093/​oso/​9780000000000.003.0004",
+    "box": [
+     0.12,
+     0.94,
+     0.88,
+     0.955
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "chapter notice with the page number in it",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© The Author(s), under exclusive license to Example Nature 313 Switzerland AG 2022",
+    "box": [
+     0.12,
+     0.87,
+     0.88,
+     0.9
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "end of a notice on the next row",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© The Author(s), under exclusive license to Example Nature",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "footnote",
+    "side": false
+   },
+   {
+    "text": "Switzerland AG 2022",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1,
+   2
+  ]
+ },
+ {
+  "name": "book line above its DOI",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "A. Author, A Short Book on Examples,",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   },
+   {
+    "text": "DOI 10.1007/978-3-000-00000-3_9",
+    "box": [
+     0.12,
+     0.936,
+     0.88,
+     0.951
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1,
+   2
+  ]
+ },
+ {
+  "name": "sign lost by the text layer",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "V C The Author(s) 2021. Published by Example University Press.",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "sign read as a number sign",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Topics in Examples, Volume 105 # 2013 Example Inc.",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "price code",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "0123-4567/92 $9.00",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "open-access license",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "This is an open access article under the CC BY license (http://creativecommons.org/licenses/by/4.0/).",
+    "box": [
+     0.12,
+     0.93,
+     0.88,
+     0.945
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "ISSN",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Example Studies Vol. 24, No. 1 January 2010 ISSN 0123-4567 print",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "too high on the page",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© 2019 Example Press Ltd.",
+    "box": [
+     0.12,
+     0.7,
+     0.88,
+     0.715
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "picture credit",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Source: Example Atlas, © The Example Trust, 1975. Reprinted by permission of the Example Trust.",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.93
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "photo credit without a source",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Photo: © 2012 Example Museum, Florence",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "read as a caption",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© 2012 Example Museum, Florence",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "caption",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "read as a reference",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© Example Science B.V., 1995",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "reference",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "copyright page of a book",
+  "rows": [
+   {
+    "text": "© 2017 by A. Author. All rights reserved.",
+    "box": [
+     0.12,
+     0.82,
+     0.88,
+     0.835
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "ISBN 978-0-000-00000-0",
+    "box": [
+     0.12,
+     0.85,
+     0.88,
+     0.865
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Printed in the United States of America",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "list of picture credits",
+  "rows": [
+   {
+    "text": "1: © 2010 Example Agency 1",
+    "box": [
+     0.12,
+     0.8200000000000001,
+     0.88,
+     0.835
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "2: © 2010 Example Agency 2",
+    "box": [
+     0.12,
+     0.8400000000000001,
+     0.88,
+     0.855
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "3: © 2010 Example Agency 3",
+    "box": [
+     0.12,
+     0.8600000000000001,
+     0.88,
+     0.875
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "4: © 2010 Example Agency 4",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "5: © 2010 Example Agency 5",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "footnote whose marker was read as the sign",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "‘© R. Example, “A Title in Quotes,” Example Journal 34: 3 (2004): 381-414.",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.91
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "footnote with a DOI",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "12 See A. Author, Example Journal 4 (2010), https://doi.org/10.1000/ex.12",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "reference entry with a DOI",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Author AB, Writer CD (2008) A title. Exam Biol 134(1):9–13. doi:10.1016/j.ex.2008.06.029",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "page of references",
+  "rows": [
+   {
+    "text": "A title of a work. https://doi.org/10.1000/ex.0",
+    "box": [
+     0.12,
+     0.86,
+     0.88,
+     0.875
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "A title of a work. https://doi.org/10.1000/ex.1",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "A title of a work. https://doi.org/10.1000/ex.2",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "A title of a work. https://doi.org/10.1000/ex.3",
+    "box": [
+     0.12,
+     0.9199999999999999,
+     0.88,
+     0.935
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "dates of the article",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Received 20 January 2020; Accepted 6 March 2020",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   },
+   {
+    "text": "https://doi.org/10.1000/ex.7",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   2
+  ]
+ },
+ {
+  "name": "body text that mentions a license",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "Where a firm imitates the product of a competitor, whether licensed to do so or not, it will often try to improve it.",
+    "box": [
+     0.12,
+     0.85,
+     0.88,
+     0.91
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "body text at the bottom with a short DOI above",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "https://doi.org/10.1000/ex.7",
+    "box": [
+     0.12,
+     0.87,
+     0.88,
+     0.885
+    ],
+    "class": "footnote",
+    "side": false
+   },
+   {
+    "text": "typically differ, and the text goes on with a line of normal length that is not a notice because it is far too long to be the rest of one",
+    "box": [
+     0.12,
+     0.89,
+     0.88,
+     0.92
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "dirt read as signs",
+  "rows": [
+   {
+    "text": "©© h x ^ ©©oo co m",
+    "box": [
+     0.12,
+     0.8,
+     0.88,
+     0.815
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "©© h x ^ ©©oo co m",
+    "box": [
+     0.12,
+     0.8300000000000001,
+     0.88,
+     0.845
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "©© h x ^ ©©oo co m",
+    "box": [
+     0.12,
+     0.8600000000000001,
+     0.88,
+     0.875
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "mojibake is no sign",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "speech to the Economics Society, University CollÃ©ge, published in 1970",
+    "box": [
+     0.12,
+     0.88,
+     0.88,
+     0.895
+    ],
+    "class": "text",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "stamp down the side",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "© 2019 Example Press Ltd.",
+    "box": [
+     0.95,
+     0.82,
+     0.97,
+     0.92
+    ],
+    "class": "footnote",
+    "side": true
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "no notice",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "3 A footnote without any of the words.",
+    "box": [
+     0.12,
+     0.9,
+     0.88,
+     0.915
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": []
+ },
+ {
+  "name": "sign and year two spaces apart",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "#  2019 Example Press Ltd. All rights reserved.",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "non-breaking spaces between the words",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "This is an open access article under the terms of its publisher.",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ },
+ {
+  "name": "byte-order mark inside a DOI line",
+  "rows": [
+   {
+    "text": "The first paragraph of the article runs over several lines.",
+    "box": [
+     0.12,
+     0.4,
+     0.88,
+     0.6
+    ],
+    "class": "text",
+    "side": false
+   },
+   {
+    "text": "﻿DOI: 10.1000/﻿example.7",
+    "box": [
+     0.12,
+     0.92,
+     0.88,
+     0.935
+    ],
+    "class": "footnote",
+    "side": false
+   }
+  ],
+  "removed": [
+   1
+  ]
+ }
+]

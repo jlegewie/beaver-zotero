@@ -106,7 +106,7 @@ src/beaver-extract/
 │   ├── geometry.ts                # Line-block geometry in em
 │   ├── headingNumber.ts           # Numbering a heading's text opens with
 │   └── context.ts                 # Document context (page position, list headings so far)
-├── itemTypes/                     # Item-type model: input, features (incl. reference item features), models (`models.ts`, selected by the preset), item pass, generated weights
+├── itemTypes/                     # Item-type model: input, features (incl. reference item features), models (`models.ts`, selected by the preset), item pass, notices printed once (`notices.ts`, preset switch `noticeRule`), generated weights
 ├── boundaries/                    # Item boundaries: startNewItem reason codes, per-block input, feature rows, model (preset switch `learnedBoundaries`), generated weights
 ├── references/                    # Reference entries: line model, entry planning, item pass (splits and joins the item-type model's references), generated weights
 ├── margins/                       # Margin study, isolated margin rows and margin evidence (preset switch `isolatedMarginRows`)
@@ -345,6 +345,10 @@ Schema 6 also ends a heading before the paragraph below it where only the change
 of style separates them (switch `displayHeadings`, `headingEndsBeforeBodyLine` in
 `ParagraphDetector.ts`). The learned boundary model often joins the two when the
 heading fills its line.
+
+After the model has run, its item-type pass also takes notices printed once
+(copyright, license, DOI, ISSN and price lines at the bottom of a page) out of the
+text, by their wording (switch `noticeRule`, `itemTypes/notices.ts`).
 
 `margins/marginEvidence.ts` turns the study into input of the item-type features,
 version 3 (`itemTypes/features.ts`), which schema 6's item-type model reads. Schema
