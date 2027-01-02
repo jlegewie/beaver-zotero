@@ -33,6 +33,7 @@ import type { IsolatedSide } from "../margins/isolatedRows";
 import type { PdfExtractionPreset, Rect, StructuredExtractResult } from "../schema";
 import type { DraftItem, DraftItemKind, DraftPage } from "./draftItems";
 import type { DraftDocument, ItemPass } from "./itemPasses";
+import { publicRect } from "./sectionHeading";
 import type { BoundaryObserver } from "./structured";
 import type { BoundaryPage } from "../boundaries/input";
 import {
@@ -242,14 +243,6 @@ export function pairDraftItems(
         throw new Error(`items export: page ${publicPage.index} has ${fromDrafts.length} text items for ${drafts.length} draft items`);
     }
     return { published, draftOf: new Map(fromDrafts.map((item, i) => [item, drafts[i]])) };
-}
-
-/** A box of a draft page in the page's public frame. */
-export function publicRect(bbox: DraftItem["bbox"], { frame }: DraftPage, bboxPrecision: number): Rect {
-    const turned = frame && frame.rotation !== 0
-        ? inverseRotateBBox(bbox, frame.rotation, frame.sourceWidth, frame.sourceHeight)
-        : bbox;
-    return bboxToRect(turned, bboxPrecision);
 }
 
 /** Collects what `items export` needs from the item passes of one run. */

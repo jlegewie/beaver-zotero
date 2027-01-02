@@ -95,6 +95,7 @@ interface EnginePages {
     perPageMs: number[];
     /** Structured engine only. */
     perPagePhases?: StructuredPagePhaseTimings[];
+    headingLevels?: InternalExtractionResult["headingLevels"];
 }
 
 /**
@@ -142,7 +143,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
         }
 
         const paragraphSettings = presetParagraphSettings(preset, run.paragraphSettings);
-        const { pages, perPageMs, perPagePhases } =
+        const { pages, perPageMs, perPagePhases, headingLevels } =
             engine === "paragraph"
                 ? extractParagraphPages(doc, run, study, paragraphSettings, effectiveTargetIndices)
                 : engine === "structured"
@@ -170,6 +171,7 @@ export function runExtraction(doc: DocumentLike, run: ExtractionRun): InternalEx
             ...(derivedPageLabels && Object.keys(derivedPageLabels).length > 0
                 ? { derivedPageLabels }
                 : {}),
+            ...(headingLevels !== undefined ? { headingLevels } : {}),
             metadata: {
                 extractedAt: new Date().toISOString(),
                 version: preset.schemaVersion,
@@ -318,8 +320,11 @@ function extractStructuredPages(
     };
     const itemPasses = run.itemPasses ?? createItemPasses(run.preset);
     const segmented = segmentPages(ctx, study, targetIndices);
-    const passes = runItemPasses(segmented, study, run.pageCount, itemPasses, paragraphSettings);
-    return mapSentences(ctx, segmented, passes, study.compoundVocabulary);
+    const { timings, headingLevels } = runItemPasses(doc, segmented, study, run.pageCount, itemPasses, paragraphSettings);
+    return {
+        ...mapSentences(ctx, segmented, timings, study.compoundVocabulary),
+        ...(headingLevels !== undefined ? { headingLevels } : {}),
+    };
 }
 
 /** Block engine: column detection + the block-based PageExtractor. */

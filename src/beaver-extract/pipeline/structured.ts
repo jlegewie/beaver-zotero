@@ -51,8 +51,9 @@ import {
 import { findIsolatedRows, isolatedRowsPass, type IsolatedRow } from "../margins/isolatedRows";
 import { studyMargins, type MarginStudy } from "../margins/marginStudy";
 import { ITEM_TYPE_MODELS } from "../itemTypes/models";
-import { ITEM_TYPE_PASS, itemTypePass, type ItemTypeObserver } from "../itemTypes/pass";
+import { ITEM_TYPE_PASS, itemTypePass } from "../itemTypes/pass";
 import { REFERENCE_PASS, referencePass } from "../references/pass";
+import { HEADING_LEVELS_PASS, headingLevelsPass } from "../sectionLevels/pass";
 import { detectRegions, type RegionDetection } from "../regions/RegionDetector";
 import { pageImageHashes, pageRegionDocContext } from "../regions/docContext";
 import type { RegionDocContext } from "../regions/features";
@@ -75,26 +76,22 @@ import {
     type PageWalkCache,
     type ResolvedExtractionSettings,
 } from "./documentAnalysis";
-import { runPasses, type ItemPass, type PagePassTimings } from "./itemPasses";
+import { runPasses, type DraftDocument, type ItemPass, type PagePassTimings } from "./itemPasses";
 import { pageLabelsToStringKeys, projectColumnRect, replaceControlCharsInResult } from "./output";
 
 /** Item pass factories, by the name presets list them under. */
-const ITEM_PASSES: Record<ItemPassName, (preset: PdfExtractionPreset, observers: ItemPassObservers) => ItemPass> = {
-    itemTypes: (preset, { itemTypes }) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], noticeRule: preset.noticeRule, observer: itemTypes }),
+const ITEM_PASSES: Record<ItemPassName, (preset: PdfExtractionPreset) => ItemPass> = {
+    itemTypes: (preset) => itemTypePass({ model: ITEM_TYPE_MODELS[preset.itemTypeModel], noticeRule: preset.noticeRule }),
     isolatedRows: () => isolatedRowsPass(),
     references: () => referencePass(),
+    headingLevels: () => headingLevelsPass(),
 };
 
 export type ItemPassName = PdfExtractionPreset["itemPasses"][number];
 
-/** Observers of the item passes (training exports); none in production. */
-export interface ItemPassObservers {
-    itemTypes?: ItemTypeObserver;
-}
-
 /** The item passes of a preset, in order. */
-export function createItemPasses(preset: PdfExtractionPreset, observers: ItemPassObservers = {}): ItemPass[] {
-    return preset.itemPasses.map((name) => ITEM_PASSES[name](preset, observers));
+export function createItemPasses(preset: PdfExtractionPreset): ItemPass[] {
+    return preset.itemPasses.map((name) => ITEM_PASSES[name](preset));
 }
 
 /** Inputs shared by the per-page phases of one structured run. */
@@ -188,6 +185,13 @@ export interface SegmentedPage {
     regions?: Pick<PageSentenceArgs, "regionItems" | "regionMargin" | "regionsMs">;
     /** Page time so far: its detailed walk and segmentation. */
     ms: number;
+}
+
+/** Step 3 result; the passes edit the draft items in place. */
+export interface ItemPassResult {
+    /** Each page's pass timings. */
+    timings: PagePassTimings[];
+    headingLevels?: InternalExtractionResult["headingLevels"];
 }
 
 /** Step 4 result. */
@@ -437,16 +441,17 @@ export function segmentPages(
 /**
  * Step 3. Runs the item passes in order over the draft items of every page;
  * they edit them in place, and join the lines of items they rebuild with the
- * document's line-break vocabulary. Returns each page's pass timings.
+ * document's line-break vocabulary.
  */
 export function runItemPasses(
+    source: Pick<DocumentLike, "loadOutline">,
     pages: SegmentedPage[],
-    study: Pick<StructuredDocumentStudy, "styleProfile" | "marginAnalysis" | "analysisPages" | "compoundVocabulary" | "marginStudy" | "numbering">,
+    study: StructuredDocumentStudy,
     pageCount: number,
     passes: readonly ItemPass[],
     paragraphSettings: ParagraphDetectionSettings,
-): PagePassTimings[] {
-    const doc = {
+): ItemPassResult {
+    const doc: DraftDocument = {
         pages: pages.map(({ paragraphs }) => paragraphs.draft),
         pageCount,
         styleProfile: study.styleProfile,
@@ -454,8 +459,13 @@ export function runItemPasses(
         analysisPageIndices: study.analysisPages.map((page) => page.pageIndex),
         ...(study.marginStudy ? { marginStudy: study.marginStudy } : {}),
         ...(study.numbering ? { numbering: study.numbering } : {}),
+        source: {
+            outline: () => source.loadOutline(),
+            page: (pageIndex) => study.detailedTargets.get(pageIndex),
+        },
     };
-    return runPasses(passes, doc, { ...paragraphSettings, lineJoinVocabulary: study.compoundVocabulary });
+    const timings = runPasses(passes, doc, { ...paragraphSettings, lineJoinVocabulary: study.compoundVocabulary });
+    return { timings, ...(doc.headingLevels !== undefined ? { headingLevels: doc.headingLevels } : {}) };
 }
 
 /**
@@ -480,6 +490,7 @@ export function mapSentences(
         const passTimings: Partial<StructuredPagePhaseTimings> = {
             ...(byPass[REFERENCE_PASS] !== undefined ? { referencesMs: byPass[REFERENCE_PASS] } : {}),
             ...(byPass[ITEM_TYPE_PASS] !== undefined ? { itemTypesMs: byPass[ITEM_TYPE_PASS], ...parts } : {}),
+            ...(byPass[HEADING_LEVELS_PASS] !== undefined ? { headingLevelsMs: byPass[HEADING_LEVELS_PASS] } : {}),
         };
         const { sentenceResult, phaseTimings } = mapPageSentences(
             { ...sentenceArgs, ...regions },
@@ -562,6 +573,7 @@ export function project(
                     engine: "structured",
                     timings: result.metadata.timings,
                     ...(degradation ? { degradation } : {}),
+                    ...(result.headingLevels ? { headingLevels: result.headingLevels } : {}),
                 },
             }
             : {}),
@@ -571,6 +583,7 @@ export function project(
             ...(result.derivedPageLabels
                 ? { derivedPageLabels: pageLabelsToStringKeys(result.derivedPageLabels) }
                 : {}),
+            ...(result.headingLevels === null ? { headingLevelsMissing: true as const } : {}),
             bboxOrigin: "top-left",
             bboxPrecision,
             pages,

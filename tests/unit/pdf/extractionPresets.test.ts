@@ -69,13 +69,13 @@ describe("PDF extraction presets", () => {
         });
     });
 
-    it("isolates margin rows, ends display headings before the text and runs the item-type model trained on them with the notice rule in schema 6 and otherwise extracts like schema 5", () => {
+    it("isolates margin rows, ends display headings before the text, runs the item-type model trained on them with the notice rule and gives headings levels in schema 6 and otherwise extracts like schema 5", () => {
         expect(pdfExtractionPreset("6")).toEqual({
             ...pdfExtractionPreset("5"),
             schemaVersion: "6",
             isolatedMarginRows: true,
             displayHeadings: true,
-            itemPasses: ["itemTypes", "isolatedRows", "references"],
+            itemPasses: ["itemTypes", "isolatedRows", "references", "headingLevels"],
             itemTypeModel: "m6",
             noticeRule: true,
         });

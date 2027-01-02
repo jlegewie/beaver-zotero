@@ -94,6 +94,7 @@ src/beaver-extract/
 │   ├── structured.ts              # Structured extraction phases (analyze → segment → item passes → sentences → project)
 │   ├── draftItems.ts              # Draft items between segmentation and sentence mapping
 │   ├── itemPasses.ts              # Step 3: `ItemPass` interface; presets list their passes
+│   ├── sectionHeading.ts          # Box, column and typography of a heading, for the heading-level model and its training export
 │   ├── itemsExport.ts             # `items export` rows (items, lines, filtered lines, task features; flow lines for `boundaries`)
 │   ├── hierarchyExport.ts         # `items export --task hierarchy` rows (headings with typography, numbering, class probabilities)
 │   ├── regionsExport.ts           # `items export --task regions-v2` rows (region pass observed in `segmentPages`)
@@ -107,6 +108,7 @@ src/beaver-extract/
 │   ├── headingNumber.ts           # Numbering a heading's text opens with
 │   └── context.ts                 # Document context (page position, list headings so far)
 ├── itemTypes/                     # Item-type model: input, features (incl. reference item features), models (`models.ts`, selected by the preset), item pass, notices printed once (`notices.ts`, preset switch `noticeRule`), generated weights
+├── sectionLevels/                 # Heading levels: outline and contents page matching, inputs, search, item pass (`pass.ts`, preset pass `headingLevels`), generated weights
 ├── boundaries/                    # Item boundaries: startNewItem reason codes, per-block input, feature rows, model (preset switch `learnedBoundaries`), generated weights
 ├── references/                    # Reference entries: line model, entry planning, item pass (splits and joins the item-type model's references), generated weights
 ├── margins/                       # Margin study, isolated margin rows and margin evidence (preset switch `isolatedMarginRows`)
@@ -354,6 +356,29 @@ text, by their wording (switch `noticeRule`, `itemTypes/notices.ts`).
 version 3 (`itemTypes/features.ts`), which schema 6's item-type model reads. Schema
 5's model reads version 2 (presets select the model, `itemTypes/models.ts`), and
 `items export --task item-type` writes the version of the schema it runs.
+
+#### Heading Levels (schema 6, in development)
+
+The last item pass (`headingLevels`, `sectionLevels/pass.ts`) gives every heading its
+`level`, 1 to 8; older schemas give every heading level 1. `levelHeadings` reads the
+headings of the whole document (place, style, number, words), the PDF's outline and the
+printed contents page:
+
+1. Trees say of each heading whether it has a level, is the document's title or no heading.
+2. A search in reading order picks the levels. It scores every level a heading can have
+   against the headings before it and keeps the best sequences. Numbers decide where they
+   leave no choice ("2.4" after "2.3").
+
+The title gets level 1 and `role: "title"`. What may be no heading stays one, a level below
+the heading before it, with `role: "doubtful"`, so that an outline can leave it out.
+
+All levels of a document come from one run. If it fails, every heading keeps level 1, the
+error is logged and `document.headingLevelsMissing` is true. An outline or contents page
+that can't be read counts as missing. The chance that the levels are poor is in
+`diagnostics.headingLevels`.
+
+The inputs repeat what the training code computes in Python, so `sectionLevels/python.ts`
+follows Python where its rounding, digits and word characters differ from JavaScript's.
 
 ### 6. Column Detection Algorithm
 

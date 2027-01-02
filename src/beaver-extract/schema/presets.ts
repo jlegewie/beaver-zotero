@@ -69,8 +69,11 @@ export interface PdfExtractionPreset {
      * into one item per entry (`references/pass.ts`); it reads the kinds
      * `itemTypes` gave. `isolatedRows` puts the isolated margin rows that
      * `itemTypes` read as content in their place (see `isolatedMarginRows`).
+     * `headingLevels` gives the headings their levels, marks the document's
+     * title and what may be no heading (`sectionLevels/pass.ts`); without it
+     * every heading has level 1. It reads the finished headings, so it is last.
      */
-    itemPasses: readonly ("itemTypes" | "isolatedRows" | "references")[];
+    itemPasses: readonly ("itemTypes" | "isolatedRows" | "references" | "headingLevels")[];
     /**
      * Weights the `itemTypes` pass runs (`itemTypes/models.ts`). `m6` is
      * trained on the units of `isolatedMarginRows` and reads their margin
@@ -172,7 +175,7 @@ const PDF_EXTRACTION_PRESETS: Record<string, PdfExtractionPreset> = {
     "5": SCHEMA_5_PRESET,
     // In development: the CLI can extract with it, the plugin does not produce it
     // (`PRODUCIBLE_PDF_SCHEMA_VERSIONS`), and its output may change at any time.
-    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, displayHeadings: true, itemPasses: ["itemTypes", "isolatedRows", "references"], itemTypeModel: "m6", noticeRule: true },
+    "6": { ...SCHEMA_5_PRESET, schemaVersion: "6", isolatedMarginRows: true, displayHeadings: true, itemPasses: ["itemTypes", "isolatedRows", "references", "headingLevels"], itemTypeModel: "m6", noticeRule: true },
 };
 
 /** Preset for a PDF schema version, or `undefined` when it can't be produced. */

@@ -1,7 +1,7 @@
 import type { DocItem, SentenceItem } from "@beaver/agent-core/extract/types";
-import { bboxToRect } from "./bbox";
+import { bboxToRect, clipRect } from "./bbox";
 import { kindCarriesSentences } from "./itemKinds";
-import type { DocumentItem, Sentence, StructuredPage } from "@beaver/agent-core/extract/schema";
+import type { DocumentItem, Rect, Sentence, StructuredPage } from "@beaver/agent-core/extract/schema";
 
 interface InternalPageForProjection {
     index: number;
@@ -79,6 +79,7 @@ export function projectStructuredPage(
                     kind: "section_header",
                     text: item.text,
                     level: item.level,
+                    ...(item.role ? { role: item.role } : {}),
                 };
             case "margin":
                 return {
@@ -119,17 +120,8 @@ export function projectStructuredPage(
         }
     });
 
-    // Glyphs and aggregate boxes may extend beyond the visible source page.
-    // Clip published locators while retaining text and the original page frame.
-    const clip = (rect: [number, number, number, number]): [number, number, number, number] => {
-        if (!rect.every(Number.isFinite) || rect[0] > rect[2] || rect[1] > rect[3]) {
-            throw new Error('Invalid extraction rectangle');
-        }
-        return [Math.max(0, Math.min(page.width, rect[0])),
-            Math.max(0, Math.min(page.height, rect[1])),
-            Math.max(0, Math.min(page.width, rect[2])),
-            Math.max(0, Math.min(page.height, rect[3]))];
-    };
+    // Published locators are clipped; the text and the page frame stay as they are.
+    const clip = (rect: Rect) => clipRect(rect, page);
     for (const item of items) {
         item.bbox = clip(item.bbox);
         if ('sentences' in item && item.sentences) {

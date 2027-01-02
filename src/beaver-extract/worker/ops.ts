@@ -905,7 +905,7 @@ export async function opHierarchyExport(args: StructuredRunArgs): Promise<OpRepl
         args,
         "structured",
         (internal) => ({ result: collector.row(internal, project(internal, preset, bboxPrecision), bboxPrecision) }),
-        { itemPasses: () => collector.passes(createItemPasses(preset, { itemTypes: collector.itemTypes })) },
+        { itemPasses: () => collector.passes(createItemPasses(preset)) },
     );
 }
 

@@ -12,7 +12,7 @@
  * items, whose public text carries it too.
  */
 
-import type { BoundingBox } from "@beaver/agent-core/extract/types";
+import type { BoundingBox, SectionHeaderItem } from "@beaver/agent-core/extract/types";
 import type { PageLine } from "../LineDetector";
 import type { HangingRole, PageParagraphResult } from "../ParagraphDetector";
 import type { RotationAngle } from "../PageRotationNormalizer";
@@ -48,6 +48,9 @@ export interface DraftItem {
     bbox: BoundingBox;
     /** Item text, without the detector's heading marker. */
     text: string;
+    /** A heading's level and role (`SectionHeaderItem`); level 1 without them. */
+    level?: number;
+    role?: SectionHeaderItem["role"];
     /** Set on an item made from an isolated margin row (`margins/isolatedRows.ts`). */
     isolated?: IsolatedPlace;
 }

@@ -14,6 +14,7 @@
 
 import { DEFAULT_MARGIN_ZONE } from "@beaver/agent-core/extract/types";
 import { leadMarkerRun, lineSize } from "../features/style";
+import type { PageLine } from "../LineDetector";
 import type { DraftItem } from "../pipeline/draftItems";
 import type { ItemPass } from "../pipeline/itemPasses";
 import { isNonEntryLabel } from "../references/entries";
@@ -80,24 +81,14 @@ function noticeRow(item: DraftItem, itemClass: ItemTypeClass, page: { width: num
     };
 }
 
-/**
- * Receives each page's items as the model read them, before they are
- * relabeled, with the class probabilities of each (`classes` order). For
- * training exports; it must not modify what it is given.
- */
-export interface ItemTypeObserver {
-    page(items: readonly DraftItem[], probs: readonly (readonly number[])[], classes: readonly ItemTypeClass[]): void;
-}
-
 export interface ItemTypePassOptions {
     /** The preset's model (`ITEM_TYPE_MODELS`). */
     model: ItemTypeModel;
     /** Also remove notices printed once (`PdfExtractionPreset.noticeRule`). */
     noticeRule: boolean;
-    observer?: ItemTypeObserver;
 }
 
-export function itemTypePass({ model, noticeRule, observer }: ItemTypePassOptions): ItemPass {
+export function itemTypePass({ model, noticeRule }: ItemTypePassOptions): ItemPass {
     return {
         name: ITEM_TYPE_PASS,
         run(doc, ctx) {
@@ -105,7 +96,6 @@ export function itemTypePass({ model, noticeRule, observer }: ItemTypePassOption
             const input = buildTypedDocument(doc, { margin: usesMarginEvidence(model.featureVersion) });
             const inputMs = performance.now() - t0;
             const { probs, timings } = classifyItemTypes(input, model);
-            if (observer) doc.pages.forEach((page, k) => observer.page(page.items, probs[k], model.classes));
             // Copies: `items export` keeps the step-2 items as its units.
             const noteMarkers = ctx.paragraphSettings?.noteMarkers ?? CURRENT_PDF_EXTRACTION_PRESET.noteMarkers;
             doc.pages.forEach((page, k) => {
@@ -127,6 +117,12 @@ export function itemTypePass({ model, noticeRule, observer }: ItemTypePassOption
                     return { ...item, kind, text };
                 });
             });
+            const headings = new Map<PageLine, readonly number[]>();
+            doc.pages.forEach((page, k) => page.items.forEach((item, i) => {
+                if (item.kind === "section_header") for (const line of item.lines) headings.set(line, probs[k][i]);
+            }));
+            doc.itemClasses = model.classes;
+            doc.headingProbabilities = headings;
             const passMs = performance.now() - t0;
             // Shared by item count, like the reference pass's time.
             const itemTotal = probs.reduce((n, page) => n + page.length, 0);

@@ -12,52 +12,22 @@
 import type { InternalExtractionResult } from "@beaver/agent-core/extract/types";
 import type { PageLine } from "../LineDetector";
 import { parseHeadingNumber, type HeadingNumber } from "../features/headingNumber";
-import { lineFace, lineSize, visibleLength } from "../features/style";
-import type { ItemTypeClass } from "../itemTypes/model";
-import type { ItemTypeObserver } from "../itemTypes/pass";
-import type { Rect, StructuredExtractResult } from "../schema";
+import type { StructuredExtractResult } from "../schema";
 import type { DraftItem, DraftPage } from "./draftItems";
 import type { ItemPass } from "./itemPasses";
-import { pairDraftItems, publicRect } from "./itemsExport";
+import { pairDraftItems } from "./itemsExport";
+import { sectionHeading, type SectionHeading } from "./sectionHeading";
 
 export const HIERARCHY_EXPORT_TASK = "hierarchy";
 export const HIERARCHY_EXPORT_FORMAT = "beaver-headings-v1";
 
-export interface HierarchyExportStyle {
-    /** Font and size most glyphs are set in. */
-    font: string;
-    size: number;
-    /** Shares of glyphs set bold and italic, 0–1. */
-    bold: number;
-    italic: number;
-    /** Share of the cased letters that are capitals, 0–1; null without any. */
-    upper: number | null;
-}
-
-export interface HierarchyExportHeading {
+export interface HierarchyExportHeading extends SectionHeading {
     id: string;
     /** Page index. */
     page: number;
-    bbox: Rect;
     column: number;
-    /**
-     * `bbox` widened to the left and right edge of the text column it stands
-     * in (on a page set sideways, along its lines), which tells a centered
-     * heading; null where no wider text shows the column.
-     */
-    column_bbox: Rect | null;
-    /** Text without the "## " marker of the structured result. */
-    text: string;
-    /** Printed lines. */
-    lines: number;
-    style: HierarchyExportStyle;
     /** The numbering the text opens with; null without one. */
     number: HeadingNumber | null;
-    /**
-     * The item-type model's probabilities (`classes` order); the mean over the
-     * lines of a heading joined from several units.
-     */
-    probs: number[] | null;
 }
 
 export interface HierarchyExportRow {
@@ -66,7 +36,7 @@ export interface HierarchyExportRow {
     schema_version: string;
     page_count: number;
     /** Order of `probs`. */
-    classes: readonly ItemTypeClass[];
+    classes: readonly string[];
     /** The document's primary body style. */
     body: { font: string; size: number; bold: boolean; italic: boolean } | null;
     /** Every extracted page, headings or not. */
@@ -75,75 +45,13 @@ export interface HierarchyExportRow {
     headings: HierarchyExportHeading[];
 }
 
-const round = (v: number, digits: number) => Math.round(v * 10 ** digits) / 10 ** digits;
-
-function headingStyle(lines: readonly PageLine[]): HierarchyExportStyle {
-    let total = 0;
-    let bold = 0;
-    let italic = 0;
-    const weights = new Map<string, { font: string; size: number; chars: number }>();
-    for (const line of lines) {
-        const chars = visibleLength(line.text);
-        const face = lineFace(line);
-        const size = lineSize(line);
-        total += chars;
-        bold += face.bold * chars;
-        italic += face.italic * chars;
-        const key = `${face.font}|${size}`;
-        const seen = weights.get(key);
-        if (seen) seen.chars += chars;
-        else weights.set(key, { font: face.font, size, chars });
-    }
-    const main = [...weights.values()].reduce((a, b) => (b.chars > a.chars ? b : a), { font: "", size: 0, chars: -1 });
-    const text = lines.map((line) => line.text).join("");
-    const upper = text.match(/\p{Lu}/gu)?.length ?? 0;
-    const cased = upper + (text.match(/\p{Ll}/gu)?.length ?? 0);
-    return {
-        font: main.font,
-        size: round(main.size, 2),
-        bold: total > 0 ? round(bold / total, 2) : 0,
-        italic: total > 0 ? round(italic / total, 2) : 0,
-        upper: cased > 0 ? round(upper / cased, 2) : null,
-    };
-}
-
-/** A block of text wider than the heading by this many points shows its column. */
-const COLUMN_MARGIN = 6;
-/** Column edges may cut this many points into a heading. */
-const COLUMN_SLACK = 2;
-
-/**
- * The left and right edge of the column a heading stands in. A heading apart
- * from the text is a block of its own, so the nearest block above or below that
- * spans it shows the column then.
- */
-function columnEdges({ bbox, columnIndex }: DraftItem, { columns = [] }: DraftPage): { l: number; r: number } | null {
-    const wider = columns.filter(
-        (block) => block.l <= bbox.l + COLUMN_SLACK && block.r >= bbox.r - COLUMN_SLACK && block.r - block.l >= bbox.r - bbox.l + COLUMN_MARGIN,
-    );
-    const own = columns[columnIndex];
-    if (wider.includes(own)) return own;
-    const distance = (block: { t: number; b: number }) => Math.max(block.t - bbox.b, bbox.t - block.b, 0);
-    return wider.length > 0 ? wider.reduce((best, block) => (distance(block) < distance(best) ? block : best)) : null;
-}
-
 /** Collects what the hierarchy export needs from the item passes of one run. */
 export class HierarchyExportCollector {
-    private readonly probsByLine = new Map<PageLine, readonly number[]>();
-    private classes: readonly ItemTypeClass[] = [];
+    private probabilities: ReadonlyMap<PageLine, readonly number[]> | undefined;
+    private classes: readonly string[] = [];
     /** Per page: its items after every pass, without margin items. */
     private finalItems: DraftItem[][] = [];
     private pages: DraftPage[] = [];
-
-    /** Observer for the run's item-type pass. */
-    readonly itemTypes: ItemTypeObserver = {
-        page: (items, probs, classes) => {
-            this.classes = classes;
-            items.forEach((item, i) => {
-                for (const line of item.lines) this.probsByLine.set(line, probs[i]);
-            });
-        },
-    };
 
     /** The passes to run: the preset's own and a collector after them. */
     passes(presetPasses: readonly ItemPass[]): ItemPass[] {
@@ -153,6 +61,8 @@ export class HierarchyExportCollector {
                 name: "hierarchyExportItems",
                 run: (doc) => {
                     this.pages = doc.pages;
+                    this.classes = doc.itemClasses ?? [];
+                    this.probabilities = doc.headingProbabilities;
                     this.finalItems = doc.pages.map((page) => page.items.filter((item) => item.kind !== "margin"));
                 },
             },
@@ -166,18 +76,18 @@ export class HierarchyExportCollector {
             return publicPage.items.flatMap((item, j): HierarchyExportHeading[] => {
                 const draft = draftOf.get(published[j]);
                 if (item.kind !== "section_header" || !draft) return [];
-                const edges = columnEdges(draft, this.pages[k]);
+                const { bbox, column_bbox, text, lines, style, probs } = sectionHeading(draft, this.pages[k], this.probabilities, bboxPrecision);
                 return [{
                     id: item.id,
                     page: publicPage.index,
-                    bbox: item.bbox,
+                    bbox,
                     column: published[j].columnIndex,
-                    column_bbox: edges && publicRect({ ...draft.bbox, l: edges.l, r: edges.r }, this.pages[k], bboxPrecision),
-                    text: draft.text,
-                    lines: draft.lines.length,
-                    style: headingStyle(draft.lines),
-                    number: parseHeadingNumber(draft.text),
-                    probs: this.probabilities(draft),
+                    column_bbox,
+                    text,
+                    lines,
+                    style,
+                    number: parseHeadingNumber(text),
+                    probs,
                 }];
             });
         });
@@ -192,14 +102,5 @@ export class HierarchyExportCollector {
             pages: projected.document.pages.map(({ index, width, height }) => ({ index, width, height })),
             headings,
         };
-    }
-
-    private probabilities(item: DraftItem): number[] | null {
-        const rows = item.lines.flatMap((line) => {
-            const probs = this.probsByLine.get(line);
-            return probs ? [probs] : [];
-        });
-        if (rows.length === 0) return null;
-        return rows[0].map((_, c) => round(rows.reduce((sum, row) => sum + row[c], 0) / rows.length, 4));
     }
 }

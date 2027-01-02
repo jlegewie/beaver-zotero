@@ -741,7 +741,7 @@ function itemFromDraft(
         case "reference":
             return { ...base, kind: "reference" };
         case "section_header":
-            return { ...base, kind: "section_header", level: 1 };
+            return { ...base, kind: "section_header", level: item.level ?? 1, ...(item.role ? { role: item.role } : {}) };
         case "text":
             return { ...base, kind: "text" };
         case "caption":

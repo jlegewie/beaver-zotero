@@ -24,6 +24,8 @@ export interface ExtractionDiagnostics {
         totalCount: number;
         pageCount: number;
     };
+    /** `poor`: the chance, 0–1, that under 70% of the headings have their right place. */
+    headingLevels?: { poor: number };
 }
 
 export interface MarkdownExtractResult extends ExtractResultBase {
@@ -91,6 +93,11 @@ export interface StructuredDocument {
      * page labels (`resolvePrintedPageLabels`).
      */
     derivedPageLabels?: Record<string, string>;
+    /**
+     * The heading levels could not be worked out: every heading has level 1,
+     * which says nothing about the document. Absent otherwise. PDF schema 6 on.
+     */
+    headingLevelsMissing?: true;
     /**
      * Origin for all public extraction rects on `pages[].items[].bbox` and
      * `pages[].items[].sentences[].bboxes`.
@@ -178,7 +185,14 @@ export interface TextItem extends TextBearingItem {
 
 export interface SectionHeaderItem extends TextBearingItem {
     kind: "section_header";
+    /** 1 is the document's largest division. PDF schemas before 6 give every heading level 1. */
     level: number;
+    /**
+     * `title`: the title of the document, not one of its sections. `doubtful`:
+     * probably no heading (a running head, a byline, a label). An outline can
+     * leave both out. Absent for section headings. PDF schema 6 on.
+     */
+    role?: "title" | "doubtful";
 }
 
 export interface ListItem extends TextBearingItem {
